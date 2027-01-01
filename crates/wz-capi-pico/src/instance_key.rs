@@ -21,25 +21,30 @@
 //! judging and protecting doors hold the keyer's lock and then the receiver's or the sender's, and
 //! no door takes them the other way round.
 
+use core::alloc::Layout;
 use core::ffi::{c_char, c_void};
-use core::ptr::NonNull;
 
 use wz_app_frame::instance_key::{
-    Dropped, Keyer, LastValues, Limits, NewError, Refusal, Report, StorageRefusal,
+    last_values_bytes, Dropped, Keyer, LastValues, Limits, NewError, Refusal, Report,
+    StorageRefusal,
 };
 use wz_app_frame::proto_decode::SchemaSet;
 
 use crate::abi::z_owned_string_t;
 use crate::e2e::{adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg};
-use crate::ffi::{guard_val, guarded};
+use crate::ffi::{guard_val, guarded, size_into};
+use crate::lent::Lent;
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 #[cfg(feature = "proto-text")]
 use crate::proto_file::{proto_files, zext_proto_file_t};
 use crate::refusal_slot::refuse_document;
 #[cfg(any(feature = "e2e-receiver", feature = "e2e-sender"))]
 use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK, Z_RES_CHANNEL_NODATA};
-use crate::sized::{Out, SizedOut};
+use crate::result::{
+    ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    Z_OK, Z_RES_CHANNEL_NODATA,
+};
+use crate::sized::Out;
 
 /// What became of one sample (`zext_instance_key_t::status`).
 pub type zext_instance_key_status_t = u8;
@@ -89,12 +94,6 @@ pub struct zext_moved_instance_keyer_t {
 pub struct zext_instance_keyer_options_t {
     /// The bytes of the struct the program was compiled with (`crate::sized_options`).
     pub struct_size: usize,
-    /// The storage of the last values: `value_capacity` bytes for each instance, the first
-    /// instance's first. The PROGRAM's, and it must stay valid and untouched until the keyer is
-    /// dropped. Read only when `value_capacity` is not 0.
-    pub storage: *mut u8,
-    /// How many bytes `storage` has.
-    pub storage_len: usize,
     /// The room each instance's last value has; 0 keeps no last values.
     pub value_capacity: usize,
 }
@@ -103,17 +102,13 @@ impl Default for zext_instance_keyer_options_t {
     fn default() -> Self {
         Self {
             struct_size: core::mem::size_of::<Self>(),
-            storage: core::ptr::null_mut(),
-            storage_len: 0,
             value_capacity: 0,
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the defaults.
-unsafe impl crate::sized_in::SizedIn for zext_instance_keyer_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_instance_keyer_options_t);
 
 /// What became of one sample, as C reads it, written into a struct the program sized
 /// (`crate::sized`).
@@ -123,49 +118,41 @@ pub struct zext_instance_key_t {
     /// The bytes of the struct the program was compiled with; a door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
-    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
-    /// on every target.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// For `_INDEXED`, the instance.
+    pub instance: usize,
+    /// When `reported` is true, how many samples were dropped since the last report, this one
+    /// included.
+    pub dropped: u64,
+    /// For `_ABSENT` and `_NOT_LISTED`, the key field, in the order the description lists them.
+    pub field: u32,
     /// A `ZEXT_INSTANCE_KEY_*` status.
     pub status: zext_instance_key_status_t,
     /// True when this drop carries the report of the drops since the last one (`dropped`).
     pub reported: bool,
     /// A `ZEXT_INSTANCE_KEY_LAST_*` value: what became of the instance's last value.
     pub last: zext_instance_key_last_t,
+    /// Zero.
     pub reserved: u8,
-    /// For `_ABSENT` and `_NOT_LISTED`, the key field, in the order the description lists them.
-    pub field: u32,
-    /// When `reported` is true, how many samples were dropped since the last report, this one
-    /// included.
-    pub dropped: u64,
-    /// For `_INDEXED`, the instance.
-    pub instance: usize,
-    /// Zero: the size a whole number of 8 bytes on a 32-bit target, where it has 4 bytes; none
-    /// on a 64-bit one.
-    pub reserved_tail: [u8; 8 - core::mem::size_of::<usize>()],
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    const W: usize = size_of::<usize>();
-    assert!(offset_of!(zext_instance_key_t, status) == 8);
-    assert!(offset_of!(zext_instance_key_t, reported) == 9);
-    assert!(offset_of!(zext_instance_key_t, last) == 10);
-    assert!(offset_of!(zext_instance_key_t, reserved) == 11);
-    assert!(offset_of!(zext_instance_key_t, field) == 12);
-    assert!(offset_of!(zext_instance_key_t, dropped) == 16);
-    assert!(offset_of!(zext_instance_key_t, instance) == 24);
-    assert!(offset_of!(zext_instance_key_t, reserved_tail) == 24 + W);
-    assert!(size_of::<zext_instance_key_t>() == 32);
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_instance_key_t, instance) == WORD);
+    assert!(offset_of!(zext_instance_key_t, dropped) == 2 * WORD);
+    assert!(offset_of!(zext_instance_key_t, field) == 8 + 2 * WORD);
+    assert!(offset_of!(zext_instance_key_t, status) == 12 + 2 * WORD);
+    assert!(offset_of!(zext_instance_key_t, reported) == 13 + 2 * WORD);
+    assert!(offset_of!(zext_instance_key_t, last) == 14 + 2 * WORD);
+    assert!(offset_of!(zext_instance_key_t, reserved) == 15 + 2 * WORD);
+    assert!(size_of::<zext_instance_key_t>() == 16 + 2 * WORD);
 };
 
 impl Default for zext_instance_key_t {
     /// Nothing said, in a struct of this build's size.
     fn default() -> Self {
         Self {
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-            reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
             reserved: 0,
             struct_size: core::mem::size_of::<Self>(),
             status: 0,
@@ -220,41 +207,16 @@ impl Default for zext_instance_keyer_counts_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_instance_keyer_counts_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_instance_keyer_counts_t);
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_instance_key_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
-
-/// The program's storage of the last values.
-struct CallerStorage {
-    ptr: NonNull<u8>,
-    len: usize,
-}
-
-impl AsRef<[u8]> for CallerStorage {
-    fn as_ref(&self) -> &[u8] {
-        // SAFETY: the contract of the doors that make a keyer: `storage` is writable for
-        // `storage_len` bytes until the keyer is dropped, and only the keyer, under its lock,
-        // touches it.
-        unsafe { core::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
-    }
-}
-
-impl AsMut<[u8]> for CallerStorage {
-    fn as_mut(&mut self) -> &mut [u8] {
-        // SAFETY: as for `as_ref`.
-        unsafe { core::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
-    }
-}
+crate::sized::sized_out!(unsafe zext_instance_key_t);
 
 /// What a keyer handle holds.
 struct Held {
     keyer: Keyer,
-    last: Option<LastValues<CallerStorage>>,
+    /// The last values, in the program's storage.
+    last: Option<LastValues<&'static mut [u8]>>,
 }
 
 /// The handle word of a loaned keyer.
@@ -319,8 +281,6 @@ fn dropped(sample: Dropped) -> zext_instance_key_t {
 /// The C form of a sample indexed as `instance`.
 fn indexed(instance: usize, last: u8) -> zext_instance_key_t {
     zext_instance_key_t {
-        reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
-        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
         status: ZEXT_INSTANCE_KEY_INDEXED,
         last,
         instance,
@@ -353,24 +313,69 @@ fn limits() -> Result<Limits, ZResult> {
     })
 }
 
-/// Write the keyer made, with the last values `options` asks for, to `this_`, or the reason it is
-/// refused to `refusal`.
+/// The options at `options`, the defaults for none.
 ///
 /// # Safety
-/// `this_` is writable and holds the gravestone; `options` is null or valid, its `storage`
-/// writable for `storage_len` bytes until the keyer is dropped; `refusal` is null or writable.
+/// `options` is null or valid.
+unsafe fn options_at(
+    options: *const zext_instance_keyer_options_t,
+) -> Result<zext_instance_keyer_options_t, ZResult> {
+    if options.is_null() {
+        return Ok(Default::default());
+    }
+    // SAFETY: the caller's.
+    unsafe { crate::sized_in::read_in(options) }
+}
+
+/// What a keyer of `instances` lays in the program's storage under `options`: the room of each one's
+/// last value. `None` for a size past what an object may take.
+fn table_of(instances: usize, options: &zext_instance_keyer_options_t) -> Option<Layout> {
+    let bytes = last_values_bytes(instances, options.value_capacity)?;
+    Layout::array::<u8>(bytes).ok()
+}
+
+/// How many bytes of storage a keyer of `instances` made as `options` says (null: no last values)
+/// takes, wherever they start, written to `out`, which is 0 on every error. A keyer that keeps no last
+/// values takes none. The instances are the product of the lists its description states, which
+/// `zext_instance_keyer_get_instances` answers of a keyer made with no last values.
+///
+/// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`; `Z_EINVAL` for no instance or a `struct_size` short
+/// of the options; `ZEXT_ERR_UNSUPPORTED` for longer options with a member this build does not have;
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a size past what an object may take.
+///
+/// # Safety
+/// `options` is null or valid; `out` is null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn zext_instance_keyer_storage_size(
+    instances: usize,
+    options: *const zext_instance_keyer_options_t,
+    out: *mut usize,
+) -> ZResult {
+    guarded(|| {
+        let size = options_at(options).and_then(|options| {
+            if instances == 0 {
+                return Err(Z_EINVAL);
+            }
+            Ok(table_of(instances, &options).map(Lent::told))
+        });
+        size_into(out, size)
+    })
+}
+
+/// Write the keyer made, with the last values `options` asks for in `storage`, to `this_`, or the
+/// reason it is refused to `refusal`.
+///
+/// # Safety
+/// `this_` is writable and holds the gravestone; `options` is null or valid; `refusal` is null or
+/// writable.
 unsafe fn adopt_keyer(
     this_: *mut zext_owned_instance_keyer_t,
+    storage: Option<Lent<'static>>,
     made: Result<Keyer, NewError>,
     options: *const zext_instance_keyer_options_t,
     refusal: *mut z_owned_string_t,
 ) -> ZResult {
-    let read = if options.is_null() {
-        Ok(Default::default())
-    } else {
-        crate::sized_in::read_in(options)
-    };
-    let options = match read {
+    let options = match options_at(options) {
         Ok(options) => options,
         Err(code) => return code,
     };
@@ -383,19 +388,19 @@ unsafe fn adopt_keyer(
     let last = if options.value_capacity == 0 {
         None
     } else {
-        let Some(ptr) = NonNull::new(options.storage) else {
+        let Some(mut storage) = storage else {
             return Z_ERR_NULL;
         };
-        let storage = CallerStorage {
-            ptr,
-            len: options.storage_len,
+        let len = storage.span().len();
+        // A size past what an object may take is more than any storage has.
+        let need = table_of(keyer.instances(), &options).map_or(usize::MAX, |table| table.size());
+        let Some(values) = storage.carve(need, || 0u8) else {
+            return crate::ffi::short_storage(need, len);
         };
-        match LastValues::new(storage, keyer.instances(), options.value_capacity) {
+        match LastValues::new(values, keyer.instances(), options.value_capacity) {
             Ok(last) => Some(last),
-            Err(why) => {
-                let no_room = why == StorageRefusal::NoRoom;
-                return refuse_document(refusal, "storage: ", &why, no_room);
-            }
+            Err(StorageRefusal::TooSmall { .. }) => return Z_EINVAL,
+            Err(StorageRefusal::NoRoom) => return Z_ERR_SYSTEM_OUT_OF_MEMORY,
         }
     };
     adopt(&mut (*this_).handle, Held { keyer, last })
@@ -403,7 +408,8 @@ unsafe fn adopt_keyer(
 
 /// A keyer of the message `description` names, over the schema in the `len` bytes at `bytes`, a
 /// `FileDescriptorSet` (what `protoc --include_imports -o` writes for the program's `.proto`
-/// files when it is built), made as `options` says (null: no last values).
+/// files when it is built), made in the `storage_len` bytes at `storage`, where it keeps the last
+/// values `options` asks for (null: none, and no storage is read).
 ///
 /// `description` is JSON: `{"message": "<full name>", "fields": [{"path": "<field>", "values":
 /// [...]}, ...], "report_interval_ms": <n>}`. A path names a field, and a field inside a message
@@ -413,22 +419,26 @@ unsafe fn adopt_keyer(
 ///
 /// `this_` holds the gravestone on every error. `refusal` may be null; when it is not, it holds the
 /// gravestone on success and, on `_Z_ERR_CONFIG_INVALID_VALUE`, the reason, beginning `schema`
-/// (why the bytes are refused), `description` or `storage`, or naming the limit exceeded.
+/// (why the bytes are refused) or `description`, or naming the limit exceeded.
 ///
 /// Returns `Z_ERR_NULL` for a null `this_` or `description`, a null `bytes` with a length, or a
-/// null `storage` with a `value_capacity`; `Z_EINVAL` for a description that is not UTF-8;
-/// `_Z_ERR_CONFIG_INVALID_VALUE` for a schema, a description or storage that is refused;
+/// null `storage` with a `value_capacity`; `Z_EINVAL` for a description that is not UTF-8,
+/// or a `storage_len` short of what `zext_instance_keyer_storage_size` answers for the keyer's
+/// instances; `_Z_ERR_CONFIG_INVALID_VALUE` for a schema or a description that is refused;
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the keyer or for the reason; `Z_OK`
 /// otherwise.
 ///
 /// # Safety
-/// `this_` is writable; `bytes` is null or readable for `len` bytes; `description` is null or a
-/// NUL-terminated C string; `options` is null or valid, its `storage` writable for `storage_len`
-/// bytes until the keyer is dropped and touched by nothing else meanwhile; `refusal` is null or
-/// writable.
+/// `this_` is writable; `storage` is null or writable for `storage_len` bytes until the keyer is
+/// dropped and touched by nothing else meanwhile; `bytes` is null or readable for `len` bytes;
+/// `description` is null or a NUL-terminated C string; `options` is null or valid; `refusal` is null
+/// or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_instance_keyer_from_descriptor_set(
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn zext_instance_keyer_from_descriptor_set_in(
     this_: *mut zext_owned_instance_keyer_t,
+    storage: *mut c_void,
+    storage_len: usize,
     bytes: *const u8,
     len: usize,
     description: *const c_char,
@@ -454,32 +464,36 @@ pub unsafe extern "C" fn zext_instance_keyer_from_descriptor_set(
         let made = SchemaSet::from_descriptor_set(bytes_arg(bytes, len))
             .map_err(NewError::Schema)
             .and_then(|schema| Keyer::with_schema(schema, description, limits));
-        adopt_keyer(this_, made, options, refusal)
+        let storage = Lent::new(storage, storage_len);
+        adopt_keyer(this_, storage, made, options, refusal)
     })
 }
 
 /// A keyer of the message `description` names, over the `file_count` schema files `files` (every
-/// one is read, with what it imports), made as `options` says (null: no last values). In a build
-/// with `proto-text`, which links the text reader.
+/// one is read, with what it imports), made in the `len` bytes at `storage`, where it keeps the last
+/// values `options` asks for (null: none, and no storage is read). In a build with `proto-text`, which links the text reader.
 ///
-/// `description`, `this_` and `refusal` are as for [`zext_instance_keyer_from_descriptor_set`],
+/// `description`, `this_` and `refusal` are as for [`zext_instance_keyer_from_descriptor_set_in`],
 /// a schema refusal being the text reader's diagnostic: the file, the line and why.
 ///
 /// Returns `Z_ERR_NULL` for a null `this_` or `description`, a null `files` with a count, a file
 /// with a null name or text, or a null `storage` with a `value_capacity`; `Z_EINVAL` for text that
-/// is not UTF-8; `_Z_ERR_CONFIG_INVALID_VALUE` for schema files, a description or storage that is
-/// refused (too few bytes for every instance's room); `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap
+/// is not UTF-8, or a `len` short of what `zext_instance_keyer_storage_size` answers for the keyer's
+/// instances; `_Z_ERR_CONFIG_INVALID_VALUE` for schema files or a description that is refused; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap
 /// has no room for the keyer or for the reason; `Z_OK` otherwise.
 ///
 /// # Safety
-/// `this_` is writable; `files` is null or readable for `file_count` entries, each holding
-/// NUL-terminated C strings; `description` is null or a NUL-terminated C string; `options` is null
-/// or valid, its `storage` writable for `storage_len` bytes until the keyer is dropped and touched
-/// by nothing else meanwhile; `refusal` is null or writable.
+/// `this_` is writable; `storage` is null or writable for `len` bytes until the keyer is dropped and
+/// touched by nothing else meanwhile; `files` is null or readable for `file_count` entries, each
+/// holding NUL-terminated C strings; `description` is null or a NUL-terminated C string; `options` is
+/// null or valid; `refusal` is null or writable.
 #[cfg(feature = "proto-text")]
 #[no_mangle]
-pub unsafe extern "C" fn zext_instance_keyer_new(
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn zext_instance_keyer_new_in(
     this_: *mut zext_owned_instance_keyer_t,
+    storage: *mut c_void,
+    len: usize,
     files: *const zext_proto_file_t,
     file_count: usize,
     description: *const c_char,
@@ -506,12 +520,8 @@ pub unsafe extern "C" fn zext_instance_keyer_new(
             Ok(limits) => limits,
             Err(code) => return code,
         };
-        adopt_keyer(
-            this_,
-            Keyer::new(&proto, description, limits),
-            options,
-            refusal,
-        )
+        let made = Keyer::new(&proto, description, limits);
+        adopt_keyer(this_, Lent::new(storage, len), made, options, refusal)
     })
 }
 
@@ -542,7 +552,7 @@ pub unsafe extern "C" fn zext_instance_keyer_get_instances(
 /// instance is counted, and `out` says why and whether it carries a report.
 ///
 /// Returns `Z_OK` whatever `out` says; `Z_ERR_NULL` for a null keyer or `out`, the gravestone, or a
-/// null payload with a length; `Z_EINVAL` for a `struct_size` short of the struct, nothing
+/// null payload with a length; `Z_EINVAL` for a `struct_size` short of the base, nothing
 /// written or counted then.
 ///
 /// # Safety
@@ -589,9 +599,10 @@ pub unsafe extern "C" fn zext_instance_keyer_index(
 }
 
 /// The report of the drops held since the last one, when the description's interval has passed at
-/// `now_ms`: `true`, with `out` saying why the latest of them was dropped and how many there were.
-/// `false`, with `out` zeroed, when none is due, and for a null argument or the gravestone; `false`
-/// with nothing written or taken for a `struct_size` short of the struct.
+/// `now_ms`, written to `out`: why the latest of them was dropped and how many there were.
+/// `ZEXT_ERR_NOT_FOUND` when none is due and `Z_ERR_NULL` for a null keyer or the gravestone, `out`
+/// zeroed then; `Z_ERR_NULL` for a null `out` and `Z_EINVAL` for a `struct_size` short of the base,
+/// nothing written or taken then.
 ///
 /// # Safety
 /// `this_` is null or a loaned keyer; `out` is null or a struct of `struct_size` writable bytes.
@@ -600,28 +611,29 @@ pub unsafe extern "C" fn zext_instance_keyer_flush(
     this_: *const zext_loaned_instance_keyer_t,
     now_ms: u64,
     out: *mut zext_instance_key_t,
-) -> bool {
-    guard_val(|| {
-        let Ok(out) = Out::of(out) else {
-            return false;
+) -> ZResult {
+    guarded(|| {
+        let out = match Out::of(out) {
+            Ok(out) => out,
+            Err(code) => return code,
         };
         out.put(&zext_instance_key_t::default());
         let Some(held) = behind::<Held>(word(this_)) else {
-            return false;
+            return Z_ERR_NULL;
         };
         let Some(due) = locked(held).keyer.flush(now_ms) else {
-            return false;
+            return ZEXT_ERR_NOT_FOUND;
         };
         let mut key = zext_instance_key_t::default();
         refused(&mut key, due.latest);
         write_report(&mut key, due);
         out.put(&key);
-        true
+        Z_OK
     })
 }
 
 /// How many samples were dropped, by reason, written to `out`. `Z_ERR_NULL` for a null keyer, the
-/// gravestone or a null `out`; `Z_EINVAL` for a `struct_size` short of the struct, nothing
+/// gravestone or a null `out`; `Z_EINVAL` for a `struct_size` short of the base, nothing
 /// written then.
 ///
 /// # Safety
@@ -742,7 +754,7 @@ pub unsafe extern "C" fn zext_instance_keyer_set_last(
 /// that keeps its streams per sender (instance keys and sender slots are exclusive on one message)
 /// or keeps fewer streams than the keyer has instances; `Z_EINVAL` for a frame the receiver cannot
 /// judge (a counter of another profile's width), and for a `struct_size` of `key` or `verdict`
-/// short of its struct, neither written then; `Z_ERR_NULL` for a null keyer, receiver, `key` or
+/// short of its base, neither written then; `Z_ERR_NULL` for a null keyer, receiver, `key` or
 /// `verdict`, the gravestone, or a null frame with a length. A call that does not return `Z_OK`
 /// counts nothing.
 ///
@@ -828,7 +840,7 @@ pub unsafe extern "C" fn zext_instance_keyer_judge(
 ///
 /// Returns `Z_OK`; `Z_EINVAL` when the payload is no instance of the keyer (`key` says why; it was
 /// counted, no frame was built and no counter value consumed) or the sender refuses the frame, and
-/// for a `struct_size` of `key` short of its struct, nothing written then; `Z_ERR_OVERFLOW` when `capacity` is less than the frame (`zext_e2e_sender_get_frame_size`);
+/// for a `struct_size` of `key` short of its base, nothing written then; `Z_ERR_OVERFLOW` when `capacity` is less than the frame (`zext_e2e_sender_get_frame_size`);
 /// `_Z_ERR_CONFIG_INVALID_VALUE` for a sender that keeps fewer streams than the keyer has
 /// instances; `Z_ERR_NULL` for a null keyer, sender, `out`, `written` or `key`, the gravestone, or
 /// a null payload with a length. A call that does not return `Z_OK` writes nothing to `out`.
@@ -1044,7 +1056,7 @@ mod tests {
                 // SAFETY: as above.
                 unsafe { zext_instance_keyer_flush(core::ptr::null(), 0, out) }
             },
-            false,
+            Z_EINVAL,
         );
     }
 
@@ -1067,8 +1079,6 @@ mod tests {
     fn a_judgement_with_a_short_struct_writes_neither() {
         use crate::e2e_verdict::zext_e2e_verdict_t;
         let mut verdict = zext_e2e_verdict_t {
-            reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             counter: 7,
             ..zext_e2e_verdict_t::default()
         };
@@ -1094,8 +1104,6 @@ mod tests {
             "the full verdict was not written either"
         );
         let mut key = zext_instance_key_t {
-            reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             field: 7,
             ..zext_instance_key_t::default()
         };

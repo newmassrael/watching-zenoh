@@ -259,6 +259,7 @@
 "axis_reachable wz-runtime-coop serial" = ""
 "axis_reachable wz-runtime-coop session-slot" = ""
 "axis_reachable wz-runtime-coop session-unicast" = ""
+"axis_reachable wz-runtime-coop session-unicast-accept" = ""
 "axis_reachable wz-runtime-coop stream-socket-buffers" = ""
 "axis_reachable wz-runtime-coop switchboard" = ""
 
@@ -425,7 +426,7 @@
 "off_axis wz-capi-c advanced" = ""
 
 # `app-transport` the same: it gates `pub mod app_transport`, whose public items are the
-# `wz_capi_c_transport_*` doors, `wz_capi_c_config_transport` and the structs, constants and
+# `wz_capi_c_transport_*` doors, `wz_capi_c_config_set_transport` and the structs, constants and
 # function types they take, declared in `wz_capi_c.h`; off by default, as upstream opens its links
 # on the system's sockets.
 "off_axis wz-capi-c app-transport" = ""
@@ -437,10 +438,10 @@
 "off_axis wz-capi-c clock-source" = ""
 
 # `config-verdict` gates `pub mod config_verdict`, `pub mod config_verdict_rows`, `pub mod
-# acl_verdict` and `wz_capi_c_config_device_requires`, wz's own config verdict doors declared in
+# acl_verdict` and `wz_capi_c_config_get_device_requires`, wz's own config verdict doors declared in
 # `wz_capi_c.h`; off by default, as zenoh-c has no such doors.
 # `config-drive` the same: it gates `pub mod drive_mode`, whose public items are
-# `wz_capi_c_config_drive` and the drive constants, declared in `wz_capi_c.h`; off by default, as
+# `wz_capi_c_config_set_drive` and the drive constants, declared in `wz_capi_c.h`; off by default, as
 # upstream's runtime drives every session.
 "off_axis wz-capi-c config-drive" = ""
 "off_axis wz-capi-c config-surface" = ""
@@ -480,13 +481,13 @@
 "off_axis wz-capi-c supervision" = ""
 
 # `switch-doors` the same: it gates `pub mod switch_doors`, whose public items are the
-# ten `wz_capi_c_*_ext` doors (the liveliness get's with `liveliness-get` too), the three
+# ten doors of `switch_doors` (the liveliness get's with `liveliness-get` too), the three
 # `_default` functions and the three statement structs, declared in `wz_capi_c.h`; off by
 # default, as upstream has no such statements.
 "off_axis wz-capi-c switch-doors" = ""
 
 # `time-base` the same: it gates `pub mod time_base`, whose public items are the
-# `wz_capi_c_time_base_*` doors, `wz_capi_c_config_time_base` and the structs and function
+# `wz_capi_c_time_base_*` doors, `wz_capi_c_config_set_time_base` and the structs and function
 # types they take, declared in `wz_capi_c.h`; off by default, as upstream times its sessions
 # by the system's clock alone.
 "off_axis wz-capi-c time-base" = ""
@@ -521,6 +522,7 @@
 "off_axis wz-capi-coop lease-beside-read" = "`lease-beside-read` gates `CoopDrive::start_own_lease_task`, `stop_own_lease_task` and `own_lease_task_runs`, the doors of the lease task a session whose policy of the same name is on runs beside its read, which the crate's own `tests::own_lease` runs over the simulated world and the pico ABI's capability of the same name turns on"
 "off_axis wz-capi-coop link-accessors" = "`link-accessors` gates `CoopEngine::with_said_link` and `SaidLink`, the NICs a link said as it came up, the common name of the certificate its peer presented and the priorities its handshake settled, read back by where its row names them, and `EngineHandle::at` and `EngineHandle::at_row`, the two words a value that keeps no count of the engine reaches it by, which the pico ABI's `link-accessors` turns on for its link values and the crate's own `tests::link_accessors` (the simulated world) and `tests::link_accessors_host` (loopback) run"
 "off_axis wz-capi-coop link-dtls" = "`link-dtls` gates `tls::dtls` (`HostDtls`, `DtlsSockets`, `WithDtls`, `with_dtls`), the host's `dtls/` links over its UDP sockets, each made of the pre-shared key its endpoint states, which the pico ABI's `link-dtls` builds the session's links from and the crate's `tls::dtls::tests` and `tests::host_dtls` run over loopback sockets"
+"off_axis wz-capi-coop link-facts" = "`link-facts` gates `CloseReport` and `Session::close_report`, what a session's close left that its program was told went, which the pico ABI's `zext_close` writes in the report it was given and the crate's own `tests::close_rest`, `tests::close_drain` and `tests::close_beside` read"
 "off_axis wz-capi-coop link-history-gate" = "`link-history-gate` gates `Session::gate_write_filter_links`, a publisher gated on each link by a history queryable of its session, its gates kept in `wz_session_core::link_gate::publishers`' table beside the write filters'; the crate's own `tests::history_gate` tests run it"
 "off_axis wz-capi-coop link-peer" = "`link-peer` gates `LINK_PEER_CARRIED`, whether the engine's messages name the node at the far end of their link, which the pico ABI's link-peer doors read and `tests::link_peer` asserts"
 "off_axis wz-capi-coop link-sets" = "`link-sets` gates `Session::name_peers`, the table of peers handed to an assembled engine that names each face by its peer's slot, and `OpenError::PeerSlots`, its refusal, which the pico ABI's `zext_config_set_peer_slots` hands at the open, and the crate's own `link_sets` world tests run between a node and two peers of its port"
@@ -585,7 +587,7 @@
 # `pub mod additional`, whose public item is wz's own door `zext_additional_interface`.
 # Each of the following gates wz's own doors, declared in `zext.h` and off by default, as
 # upstream has no such doors, and the types and constants they take: `encoding-parts`
-# `pub mod encoding_parts` (`zext_encoding_get_parts`, `zext_encoding_name`); `key-set-closed` `pub mod key_set`
+# `pub mod encoding_parts` (`zext_encoding_get_parts`, `zext_encoding_get_name`); `key-set-closed` `pub mod key_set`
 # (`zext_config_set_key_set`); `link-facts` `pub mod link_facts` (`zext_link_get_facts`,
 # `zext_session_get_links`); `link-peer` `pub mod link_peer` (`zext_sample_get_link_peer`,
 # `zext_query_get_link_peer`, `zext_reply_get_link_peer`); `link-settings`
@@ -608,8 +610,8 @@
 # `zext_get_options_default` and, beside `liveliness-get`, `zext_liveliness_get`) with the
 # `ZEXT_GET_*` ends; `locality-check` the two doors
 # `zext_locality_allows_local` and `_remote` of `pub mod locality`; `tls-mbedtls`
-# `pub mod tls_memory` (`zext_tls_memory_place`, `zext_tls_memory_release`), the memory
-# of the TLS library's arena; `token-state` `pub mod token_state`
+# `pub mod tls_memory` (`zext_tls_memory_storage_size`, `zext_tls_memory_place`,
+# `zext_tls_memory_release`), the memory of the TLS library's arena; `token-state` `pub mod token_state`
 # (`zext_liveliness_token_get_state`); and `testing-doors` `pub mod transmit_hold`
 # (`zext_session_hold_transmit`), a test door of `zext_testing.h` which no release has,
 # where `transmit-hold` is the engine's hold behind it and gates no item of this crate.
@@ -628,7 +630,7 @@
 "off_axis wz-capi-pico advanced-lent-storage" = ""
 
 # `app-transport` gates `pub mod app_transport`, whose public items are wz's own doors
-# `zext_transport_new`, `_received`, `_event`, `_accepted`, `_loan`, `_move`, `_drop`,
+# `zext_transport_storage_size`, `_new_in`, `_received`, `_event`, `_accepted`, `_loan`, `_move`, `_drop`,
 # `zext_config_set_transport` and the two `zext_internal_transport_*` doors, and the types
 # and constants they take, declared in `zext.h`; off by default, as upstream has no such
 # doors.
@@ -686,7 +688,7 @@
 "off_axis wz-capi-pico config-policy" = ""
 
 # `conformance-digest` gates `pub mod conformance`, whose public item is wz's own door
-# `zext_conformance_digest`, declared in `zext.h`; off by default, as upstream has no such door.
+# `zext_library_get_conformance_digest`, declared in `zext.h`; off by default, as upstream has no such door.
 "off_axis wz-capi-pico conformance-digest" = ""
 
 # `connectivity` gates `pub mod connectivity`, zenoh-pico's own connectivity doors, which its
@@ -712,7 +714,7 @@
 "off_axis wz-capi-pico e2e-sender-demux" = ""
 
 # `e2e-supervision` gates `pub mod stream_supervision`, whose public items are wz's own
-# doors `zext_stream_supervisor_new`, `_add`, `_received`, `_set_condition`,
+# doors `zext_stream_supervisor_storage_size`, `_new_in`, `_add`, `_received`, `_set_condition`,
 # `_set_sender_present`, `_set_callback`, `_poll`, `_get_stream_errors`,
 # `_get_node_errors`, `_get_phase`, `_get_notify`, `_start_task`, `_stop_task`, `_loan`,
 # `_loan_mut`, `_move`, `_drop` and the two
@@ -728,7 +730,7 @@
 "off_axis wz-capi-pico entity-settings" = ""
 
 # `entropy-source` gates `pub mod entropy`, whose public items are wz's own doors
-# `zext_entropy_new`, `_loan`, `_move`, `_drop`, `zext_config_set_entropy` and the two
+# `zext_entropy_storage_size`, `_new_in`, `_loan`, `_move`, `_drop`, `zext_config_set_entropy` and the two
 # `zext_internal_entropy_*` doors, and the types they take, declared in `zext.h`; off by
 # default, as upstream has no such doors.
 "off_axis wz-capi-pico entropy-source" = ""
@@ -751,7 +753,7 @@
 "off_axis wz-capi-pico get-to-peer" = ""
 
 # `instance-key` gates `pub mod instance_key`, whose public items are wz's own doors
-# `zext_instance_keyer_from_descriptor_set`, `_get_instances`, `_index`, `_flush`,
+# `zext_instance_keyer_from_descriptor_set_in`, `_get_instances`, `_index`, `_flush`,
 # `_get_counts`, `_get_last`, `_set_last`, `_loan`, `_move`, `_drop`,
 # `zext_instance_keyer_options_default` and the
 # two `zext_internal_instance_keyer_*` doors, and the types and constants they take,
@@ -795,7 +797,7 @@
 "off_axis wz-capi-pico message-catalog" = ""
 
 # `message-payload` gates `pub mod message_payload`, whose public items are wz's own doors
-# `zext_payload_schema_from_descriptor_set`, `_loan`, `_move`, `_drop`, `zext_message_payload_new`,
+# `zext_payload_schema_from_descriptor_set`, `_loan`, `_move`, `_drop`, `zext_message_payload_new_in`,
 # `_options_default`, `_storage_size`, `_get_key_expr`, the six `_set_*` and six `_get_*`
 # doors, `_get_count`, `_clear`, `_reset`, `_encode`, `_decode`, `_refusal`, `_loan`, `_move`, `_drop`, the four `zext_internal_*`
 # doors of the two handles, and the types they take, declared in `zext.h`; off by
@@ -823,7 +825,7 @@
 "off_axis wz-capi-pico placed-channels" = ""
 
 # `proto-text` gates the doors `zext_payload_schema_new` (inside `message-payload`'s
-# module) and `zext_instance_keyer_new` (inside `instance-key`'s), which read a schema
+# module) and `zext_instance_keyer_new_in` (inside `instance-key`'s), which read a schema
 # from `.proto` text, and, beside either of those two, `pub mod proto_file`, whose one
 # public item is the `zext_proto_file_t` struct both take, declared in `zext.h`; off
 # by default, as upstream has no such doors and a schema is otherwise read from the
@@ -929,7 +931,7 @@
 "off_axis wz-capi-pico shared-key-ids" = ""
 
 # `supervision` gates `pub mod supervision`, whose public items are wz's own doors
-# `zext_supervision_set_hook`, `_start`, `_feed`, `_stop`, `_check`, `_get_healthy` and
+# `zext_supervision_set_callback`, `_start`, `_feed`, `_stop`, `_check`, `_get_healthy` and
 # `_get_state`, declared in `zext.h`, off by default as `event-ring` is.
 # `supervision`, `e2e-supervision`, `replay-cache`, `link-event-cause` and either of
 # `remote-declaration-watch` and `declarations-synced-event` each gate in `pub mod
@@ -958,7 +960,7 @@
 "off_axis wz-capi-pico testing-doors" = ""
 
 # `time-base` gates `pub mod time_base`, whose public items are wz's own doors
-# `zext_time_base_new`, `_advanced`, `_loan`, `_move`, `_drop`,
+# `zext_time_base_storage_size`, `_new_in`, `_advanced`, `_loan`, `_move`, `_drop`,
 # `zext_config_set_time_base` and the two `zext_internal_time_base_*` doors, and the types
 # they take, declared in `zext.h`; off by default, as upstream has no such doors.
 "off_axis wz-capi-pico time-base" = ""
@@ -1022,6 +1024,7 @@
 "off_axis wz-capi-pico-ext instance-key" = ""
 "off_axis wz-capi-pico-ext link-peer" = ""
 "off_axis wz-capi-pico-ext locality-options-sub" = ""
+"off_axis wz-capi-pico-ext log-sink" = ""
 "off_axis wz-capi-pico-ext message-catalog" = ""
 "off_axis wz-capi-pico-ext message-payload" = ""
 "off_axis wz-capi-pico-ext proto-text" = ""
@@ -1072,7 +1075,7 @@
 "off_axis wz-ext-pubsub owed-answers" = ""
 "off_axis wz-ext-pubsub publisher-host" = ""
 "off_axis wz-ext-pubsub transport-shm" = ""
-"off_axis wz-heap" = "the one body every block of the session core, the cooperative runtime and the engine is taken through, and the one form every pool of fixed blocks takes, below the diagnostic axis: no consumer names it. `commit-rows` gates the late commits of a reserved block and of a table of chunks laid in it; `test-doors` gates the door a test's memory commits through, which only tests name"
+"off_axis wz-heap" = "the one body every block of the session core, the cooperative runtime and the engine is taken through, and the one form every pool of fixed blocks takes, below the diagnostic axis: no consumer names it. `commit-rows` gates the late commits of a reserved block and of a table of chunks laid in it; `test-doors` gates the door a test's memory commits through and the allocator a test binary counts and refuses by, which only tests name"
 "off_axis wz-heap commit-rows" = ""
 "off_axis wz-heap test-doors" = ""
 "off_axis wz-host-net" = "the host's network facts and the multicast sockets built from them, reached through the tokio runtime's `link-interfaces` and `locator-iface` (which forward here) and by the cooperative host; it is not a surface the analyzer's diagnostic axis probes, and its one feature, `locator-iface`, is run by this crate's own tests on the host's interface table"
@@ -1347,6 +1350,7 @@
 "off_axis wz-runtime-coop serial" = ""
 "off_axis wz-runtime-coop session-slot" = ""
 "off_axis wz-runtime-coop session-unicast" = ""
+"off_axis wz-runtime-coop session-unicast-accept" = ""
 "off_axis wz-runtime-coop stream-socket-buffers" = ""
 "off_axis wz-runtime-coop switchboard" = ""
 "off_axis wz-runtime-coop time-base" = ""

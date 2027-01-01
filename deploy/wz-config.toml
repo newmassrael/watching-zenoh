@@ -1234,7 +1234,7 @@ os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
 implies = ["advanced", "advanced-lent-storage", "connectivity", "link-peer"]
-help = "The history of each new link of an advanced subscriber (the link_history member of zext_advanced_subscriber_options_t, wz-own): a link that comes up after the declaration has its far node's history asked of that node alone, and its live samples are held until that history is in; a second link to the node has it asked again. And each new link of an advanced publisher gated on its cache (the link_history_ms member of zext_advanced_publisher_options_t, wz-own): a link that comes up after the declaration takes none of its puts until the cache has answered a query that came over it or the wait has passed, while another link to the same node takes each of them. The zenoh-c ABI states the publisher's gate through wz_capi_c_declare_advanced_publisher_ext (the link_history_ms member of wz_capi_c_advanced_publisher_ext_t, wz-own), and the Rust API through AdvancedPublisherBuilder::link_history."
+help = "The history of each new link of an advanced subscriber (the link_history member of zext_advanced_subscriber_options_t, wz-own): a link that comes up after the declaration has its far node's history asked of that node alone, and its live samples are held until that history is in; a second link to the node has it asked again. And each new link of an advanced publisher gated on its cache (the link_history_ms member of zext_advanced_publisher_options_t, wz-own): a link that comes up after the declaration takes none of its puts until the cache has answered a query that came over it or the wait has passed, while another link to the same node takes each of them. The zenoh-c ABI states the publisher's gate through wz_capi_c_declare_advanced_publisher (the link_history_ms member of wz_capi_c_advanced_publisher_options_t, wz-own), and the Rust API through AdvancedPublisherBuilder::link_history."
 
 # The node clock an advanced publisher stamps its samples from (upstream zenoh's HLC, under the
 # `clock-quality-stamping` policy). Off in a build that names nothing, as in the zenoh-pico preset:
@@ -1928,7 +1928,7 @@ abis = ["core", "pico", "c"]
 implies = []
 help = "One step of a session the program runs on its own cycle, and what it left (zext_session_step and wz_capi_c_session_step and their reports, wz-own doors)."
 
-# How the session a config opens is driven (zext_config_set_drive, wz_capi_c_config_drive): by the
+# How the session a config opens is driven (zext_config_set_drive, wz_capi_c_config_set_drive): by the
 # library's read task, or by the application on the one thread that opened it. Off in a build that
 # names nothing, as in the zenoh-pico, zenoh-c and zenoh presets, which have no such door. The
 # zenoh-c ABI carries it, and the step, on the cooperative engine alone. Either threading arm of
@@ -1942,7 +1942,7 @@ os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
 implies = []
-help = "A session driven by the application on the thread that opened it, chosen per config (zext_config_set_drive and wz_capi_c_config_drive, wz-own doors)."
+help = "A session driven by the application on the thread that opened it, chosen per config (zext_config_set_drive and wz_capi_c_config_set_drive, wz-own doors)."
 
 # A session's declarations told to its peers again (zext_session_redeclare), for a program that
 # holds that a peer lost them. Off in a build that names nothing, as in the zenoh-pico preset, which
@@ -2121,7 +2121,7 @@ abis = ["core", "pico"]
 implies = ["unstable-api", "query"]
 help = "A get told how it ended (the ended member of zext_get's options, and zext_liveliness_get, wz-own doors)."
 
-# What became of each send of a get, link by link: the report member of zext_get's options, an
+# What became of each send of a get, link by link: the link_report member of zext_get's options, an
 # array the program owns that the engine fills with one entry per link or group it decided a send
 # for, by the link's slot and the node at its far end. Off by default: zenoh-pico reports no link
 # apart. Its entries hold the write doors' send outcomes and it is a member of the get's options,
@@ -2135,7 +2135,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["get-options", "publication-options"]
-help = "What became of each send of a get, link by link, in an array the program owns (the report member of zext_get's options, zext_link_report_t, wz-own)."
+help = "What became of each send of a get, link by link, in an array the program owns (the link_report member of zext_get's options, zext_link_report_t, wz-own)."
 
 # How many of the program's callbacks the library did not run (zext_callbacks_get_refused): none in
 # every build, as the mark of the threads inside callbacks has no room to fill; the door stays for
@@ -2208,7 +2208,7 @@ implies = ["unstable-api"]
 help = "zenoh-pico's two predicates of a locality, exported, and whether a value is one it names (zext_locality_allows_local, zext_locality_allows_remote, zext_locality_is_valid, wz-own doors)."
 
 # An encoding read as its id, the id's text and its schema where they lie
-# (zext_encoding_get_parts), and the id's text alone as a C string (zext_encoding_name), for a program
+# (zext_encoding_get_parts), and the id's text alone as a C string (zext_encoding_get_name), for a program
 # without a heap, which zenoh-pico's z_encoding_to_string allocates for. Off by default
 # (docs/design/zext-publication-options.md, section 5).
 [[capability]]
@@ -2219,7 +2219,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_get_parts, zext_encoding_name, wz-own doors)."
+help = "An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_get_parts, zext_encoding_get_name, wz-own doors)."
 
 # What one write states beside upstream's options: a QoS of its own for this write, an attachment
 # on a delete, the one node it goes to (admitted by the session's targeted-publication policy) and a
@@ -2348,7 +2348,7 @@ os_needs = ["filesystem", "wall-clock"]
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["link-tls"]
-help = "The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_place, zext_tls_memory_release, wz-own doors)."
+help = "The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_storage_size, zext_tls_memory_place, zext_tls_memory_release, wz-own doors)."
 
 # A `tls/` endpoint whose link is made of a pre-shared key in place of certificates,
 # stated on the endpoint alone; a wz extension, off by default. It asks the operating system for
@@ -2601,7 +2601,7 @@ os_needs = []
 upstream_off = ["zenoh", "zenoh-c"]
 abis = ["core", "c"]
 implies = []
-help = "A configuration judged, emitted and costed without opening it: the defects of one node and of a topology, the config a stock node would start with, the link schemes of the build, and what an open of it asks of the operating system (wz_capi_c_config_validate*, wz_capi_c_config_to_json5, wz_capi_c_config_*link_scheme*, wz_capi_c_config_verdict_*, wz_capi_c_config_device_requires, wz-own doors)."
+help = "A configuration judged, emitted and costed without opening it: the defects of one node and of a topology, the config a stock node would start with, the link schemes of the build, and what an open of it asks of the operating system (wz_capi_c_config_validate*, wz_capi_c_config_to_json5, wz_capi_c_config_*link_scheme*, wz_capi_c_config_verdict_*, wz_capi_c_config_get_device_requires, wz-own doors)."
 
 [[capability]]
 id = "identity-make"
@@ -2655,7 +2655,7 @@ os_needs = []
 upstream_off = ["zenoh", "zenoh-c"]
 abis = ["core", "c"]
 implies = []
-help = "Which keys of a stock zenoh config this build honours, and what it does with one asked by name, read out of the library by a tool in another language (wz_capi_c_config_honoured, wz_capi_c_config_honoured_count, wz_capi_c_config_disposition, wz-own doors)."
+help = "Which keys of a stock zenoh config this build honours, and what it does with one asked by name, read out of the library by a tool in another language (wz_capi_c_config_honoured, wz_capi_c_config_honoured_count, wz_capi_c_config_get_disposition, wz-own doors)."
 
 [[capability]]
 id = "segment-sender"
@@ -2817,7 +2817,7 @@ implies = ["unstable-api"]
 # `proto_file`), so alone it builds nothing: a configuration that asks for it with neither is
 # refused, and its size is read over each of them.
 rides_on_any = ["message-payload", "instance-key"]
-help = "The message payload and instance key doors that read a schema from .proto text at run time (zext_payload_schema_new, zext_instance_keyer_new, wz-own doors); without it a schema is read only from the FileDescriptorSet protoc compiled."
+help = "The message payload and instance key doors that read a schema from .proto text at run time (zext_payload_schema_new, zext_instance_keyer_new_in, wz-own doors); without it a schema is read only from the FileDescriptorSet protoc compiled."
 
 [[capability]]
 id = "app-transport"
@@ -2834,7 +2834,7 @@ os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
 implies = ["unstable-api", "reader-never-waits"]
-help = "A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz_capi_c_transport_* and wz_capi_c_config_transport, wz-own doors)."
+help = "A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz_capi_c_transport_* and wz_capi_c_config_set_transport, wz-own doors)."
 
 [[capability]]
 id = "app-transport-lend"
@@ -2867,7 +2867,7 @@ os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
 implies = ["unstable-api"]
-help = "A time base the program supplies in place of the system's clock: the timers of a session opened from a config that names it (lease, keep-alive, handshake and the other deadlines) run on the program's time, which the program reads to the library and says when it has moved on (zext_time_base_* and zext_config_set_time_base, wz_capi_c_time_base_* and wz_capi_c_config_time_base, wz-own doors)."
+help = "A time base the program supplies in place of the system's clock: the timers of a session opened from a config that names it (lease, keep-alive, handshake and the other deadlines) run on the program's time, which the program reads to the library and says when it has moved on (zext_time_base_* and zext_config_set_time_base, wz_capi_c_time_base_* and wz_capi_c_config_set_time_base, wz-own doors)."
 
 [[capability]]
 id = "entropy-source"
@@ -3231,7 +3231,7 @@ os_needs = []
 upstream_off = ["zenoh", "zenoh-c"]
 abis = ["core", "c"]
 implies = []
-help = "A subscriber whose callback runs off the receive path: every face copies its samples into one bounded lane and the callback runs on the application runtime, in order (wz_capi_c_declare_subscriber_offloaded, wz_capi_c_subscriber_offload_stats, wz-own doors)."
+help = "A subscriber whose callback runs off the receive path: every face copies its samples into one bounded lane and the callback runs on the application runtime, in order (wz_capi_c_declare_subscriber_offloaded, wz_capi_c_subscriber_get_offload_counts, wz-own doors)."
 
 [[capability]]
 id = "switch-doors"
@@ -3430,7 +3430,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "zext_conformance_digest: the digest of the configuration this library was built with, which equals the digest of the build statement that describes it (wz-own)."
+help = "zext_library_get_conformance_digest: the digest of the configuration this library was built with, which equals the digest of the build statement that describes it (wz-own)."
 
 [[capability]]
 id = "capability-query"
@@ -3439,7 +3439,7 @@ kconfig = "WZ_CAP_CAPABILITY_QUERY"
 # MCU presets and the zenoh-pico preset, which has no such door, leave it out. A host program
 # built once may run under libraries of several builds and asks before it calls a door, so the
 # host profiles that carry the extension doors (host-peer-ext, host-peer-ext-admin) turn it on.
-# The ids are declared in every build, and zext_version_info is exported by every build whatever
+# The ids are declared in every build, and zext_library_get_version_info is exported by every build whatever
 # this capability (docs/design/zext-conventions.md, V4 and D1).
 default = "off"
 os_needs = []
@@ -7384,6 +7384,8 @@ kconfig = "WZ_LIMIT_MAX_SESSION_GROUPS"
 kind = "bound"
 open_count = true
 driven = "local"
+# The link slots of the groups a session joins (`link_restriction::GROUP_SLOTS`).
+most = 8
 on_heap = "advisory"
 default = 4
 storage = "both"
@@ -7397,7 +7399,7 @@ The multicast groups a session joins at once: the group its listen key
 names and the rows its config states beside it (the pico ABI's
 zext_config_group, zext/groups and the group entries of listen/endpoints).
 An open whose groups are more is refused before anything is joined. At most
-32, the group slots of a set of links, whatever the build's value.
+8, the group slots of a set of links.
 '''
 
 [limit.pico]
@@ -8666,7 +8668,7 @@ storage = "quota"
 scope = "runtime"
 binding_heap = "open"
 binding_fixed = "open"
-# `zext_stream_supervisor_new` makes a reception supervisor with the rows the process's runtime
+# `zext_stream_supervisor_new_in` makes a reception supervisor with the rows the process's runtime
 # limits lend it (the snapshot of wz-session-core's process_limits, ProcessRows), under the build's
 # value.
 read = "snapshot"
@@ -9064,7 +9066,7 @@ scope = "runtime"
 binding_heap = "open"
 binding_fixed = "build"
 # The keyer is no entity of a session: the doors that make one
-# (`zext_instance_keyer_from_descriptor_set`, `zext_instance_keyer_new`) and the catalog read a
+# (`zext_instance_keyer_from_descriptor_set_in`, `zext_instance_keyer_new_in`) and the catalog read a
 # description with no session, so they read what the process's runtime limits lend a keyer (the
 # snapshot of wz-session-core's process_limits, ProcessRows), under the build's value.
 read = "snapshot"
@@ -9104,7 +9106,7 @@ scope = "runtime"
 binding_heap = "open"
 binding_fixed = "build"
 # The keyer is no entity of a session: the doors that make one
-# (`zext_instance_keyer_from_descriptor_set`, `zext_instance_keyer_new`) and the catalog read a
+# (`zext_instance_keyer_from_descriptor_set_in`, `zext_instance_keyer_new_in`) and the catalog read a
 # description with no session, so they read what the process's runtime limits lend a keyer (the
 # snapshot of wz-session-core's process_limits, ProcessRows), under the build's value.
 read = "snapshot"

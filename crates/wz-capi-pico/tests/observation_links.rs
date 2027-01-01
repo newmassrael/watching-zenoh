@@ -54,7 +54,7 @@ use wz_capi_pico::event_log::{
 use wz_capi_pico::result::Z_OK;
 use wz_capi_pico::snapshot::{zext_snapshot_get_size, zext_snapshot_poll, zext_snapshot_read};
 use wz_capi_pico::supervision::{
-    zext_supervision_check, zext_supervision_set_hook, zext_supervision_start,
+    zext_supervision_check, zext_supervision_set_callback, zext_supervision_start,
     zext_supervision_stop,
 };
 use wz_capi_pico::{
@@ -138,7 +138,12 @@ fn links() {
         // LINK 1: an event written while a clock is registered carries that clock's seconds.
         let mut handle = 0u32;
         assert_eq!(
-            zext_clock_source_register(&mut handle, Some(registered_clock), std::ptr::null_mut()),
+            zext_clock_source_register(
+                &mut handle,
+                Some(registered_clock),
+                None,
+                std::ptr::null_mut()
+            ),
             Z_OK
         );
         assert_eq!(zext_event_emit(3, 0x4200, std::ptr::null(), 0), Z_OK);
@@ -163,7 +168,7 @@ fn links() {
             Z_OK
         );
         assert_eq!(
-            zext_supervision_set_hook(zext_closure_supervision_move(&mut owned)),
+            zext_supervision_set_callback(zext_closure_supervision_move(&mut owned)),
             Z_OK
         );
         assert_eq!(zext_supervision_start(1, 100), Z_OK);
@@ -193,7 +198,12 @@ fn links() {
         world.until("the dialler's link to come up", || {
             world.faces_up(&dialler) > 0
         });
-        assert_eq!(zext_snapshot_poll(z_session_loan(&*listener)), 1);
+        let mut taken = false;
+        assert_eq!(
+            zext_snapshot_poll(z_session_loan(&*listener), &mut taken),
+            Z_OK
+        );
+        assert!(taken, "the first poll takes one");
         let mut bytes = vec![0u8; zext_snapshot_get_size()];
         let mut length = 0usize;
         assert_eq!(

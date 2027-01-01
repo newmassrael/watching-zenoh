@@ -46,37 +46,55 @@ pub struct OwedLegs<const WORDS: usize, const GROUPS: usize> {
 /// ([`LegColumn::owe`]) and reads no ended debt again. Zero is a word no group ever held, and the first
 /// word is the first one taken, so a get asked of no group reads it alone.
 ///
-/// The words the debts leave are shared evenly between them: a bit for each of the first rows of the
-/// group's member table, set while the member there owes. The Finals are counted beside them, as a node
-/// says one Final however many of the rows are its, and a member past the bits is told apart from none.
+/// The words the debts leave are shared evenly between them: a bit for each of the first tags of the
+/// group's nodes (`crate::multicast_dispatch::MulticastDispatcher::node_tag`), set while the node owes. A
+/// node says one Final however many addresses it stands at, and one past the bits is told apart from none.
+///
+/// Where each node that was asked is tagged within the first half of the bits of a word, the other half
+/// keeps which of them lost a message since its last reply ([`GroupDebt::MARKS`]): a node tagged past those
+/// came later, and owes nothing.
 #[derive(Clone, Copy)]
 struct GroupDebt(u32);
 
 impl GroupDebt {
     /// The next word is a debt too.
     const FOLLOWED: u32 = 1 << 31;
+    /// A member that owes one of the Finals came again since the get was asked
+    /// ([`LegColumn::came_again`]).
+    const AGAIN: u32 = 1 << 30;
     /// Where one more than the group's place starts, above the Finals.
     const PAST_SHIFT: u32 = 16;
+    /// The upper half of each word of the group's bits says what was lost of the nodes of the lower.
+    const MARKS: u32 = 1 << 15;
+    /// The Finals, below that.
+    const FINALS: u32 = Self::MARKS - 1;
 
-    /// The debt of `finals` Finals to the group at place `at`, `None` past the places a word names.
+    /// The debt of `finals` Finals to the group at place `at`, `None` past the places a word names, or the
+    /// Finals it counts.
     fn of(at: usize, finals: u16) -> Option<Self> {
-        let past = u32::try_from(at.checked_add(1)?).ok()?;
-        (past < Self::FOLLOWED >> Self::PAST_SHIFT)
-            .then_some(Self(past << Self::PAST_SHIFT | u32::from(finals)))
+        let (past, finals) = (u32::try_from(at.checked_add(1)?).ok()?, u32::from(finals));
+        (past < Self::AGAIN >> Self::PAST_SHIFT && finals <= Self::FINALS)
+            .then_some(Self(past << Self::PAST_SHIFT | finals))
     }
 
     /// The place of the group.
     fn place(self) -> usize {
-        (((self.0 & !Self::FOLLOWED) >> Self::PAST_SHIFT) as usize).wrapping_sub(1)
+        (((self.0 & (Self::AGAIN - 1)) >> Self::PAST_SHIFT) as usize).wrapping_sub(1)
     }
 
     fn finals(self) -> u16 {
-        self.0 as u16
+        (self.0 & Self::FINALS) as u16
     }
 
-    /// The word with `finals` in the place of its own.
+    /// The word with `finals`, no more than its own, in the place of those.
     fn owing(self, finals: u16) -> u32 {
-        self.0 & !u32::from(u16::MAX) | u32::from(finals)
+        self.0 & !Self::FINALS | u32::from(finals) & Self::FINALS
+    }
+
+    /// Whether the members' bits keep what was lost of each ([`Self::MARKS`]).
+    #[cfg(feature = "session-multicast")]
+    fn marks(self) -> bool {
+        self.0 & Self::MARKS != 0
     }
 }
 
@@ -208,32 +226,87 @@ fn group_owes_on(groups: &mut [u32], at: usize) -> bool {
     finals > 0
 }
 
-/// The row of the group's member table the tag `sender` names, past every row for a link's peer, tagged 0.
+/// Which of a group's nodes the tag `node` names, past every one for a link's peer, tagged 0.
 #[cfg(feature = "session-multicast")]
-fn member_row(sender: u64) -> u64 {
-    crate::wire_id::sender_tag(sender).wrapping_sub(1)
+fn member_nth(node: u64) -> u64 {
+    node.wrapping_sub(1)
 }
 
-/// The bit of the member tagged `sender` in its word ([`member_word`]).
+/// The bit of the node tagged `node` in its word ([`member_word`]).
 #[cfg(feature = "session-multicast")]
-fn member_bit(sender: u64) -> u32 {
-    1u32.wrapping_shl(member_row(sender) as u32)
+fn member_bit(node: u64) -> u32 {
+    1u32.wrapping_shl(member_nth(node) as u32)
 }
 
-/// Which word holds the bit of the member of the group at place `at` whose records are handed under the
-/// tag `sender`: past them all for a link's peer, a member of a row past the group's bits, and a group the
-/// get was not asked of.
+/// Which word holds the bit of the node tagged `node` of the group at place `at`: past them all for a
+/// link's peer, a node past the group's bits, and a group the get was not asked of.
 #[cfg(feature = "session-multicast")]
 #[cold]
 #[inline(never)]
-fn member_word(groups: &[u32], at: usize, sender: u64) -> usize {
+fn member_word(groups: &[u32], at: usize, node: u64) -> usize {
     let (words, nth) = (groups.len(), debt_of(groups, at));
-    let word = member_row(sender) >> u32::BITS.trailing_zeros();
+    let word = member_nth(node) >> u32::BITS.trailing_zeros();
     let share = share(words, debts(groups));
     if nth >= words || word >= share as u64 {
         return words;
     }
     bits_at(words, nth, share, word as usize)
+}
+
+/// The bits of a word of the members' that mark what was lost of them, where it has such
+/// ([`GroupDebt::MARKS`]).
+#[cfg(feature = "session-multicast")]
+const MARKED: u32 = u32::MAX << MARK_SHIFT;
+
+/// How far above its own a member's mark lies.
+#[cfg(feature = "session-multicast")]
+const MARK_SHIFT: u32 = u32::BITS / 2;
+
+/// Whether the members' bits of the group at place `at` keep what was lost of each.
+#[cfg(feature = "session-multicast")]
+fn marks_at(groups: &[u32], at: usize) -> bool {
+    (groups.get(debt_of(groups, at))).is_some_and(|debt| GroupDebt(*debt).marks())
+}
+
+/// Whether the marks of the group at place `at` took the bit of the node tagged `node`: one that came
+/// after the get was asked.
+#[cfg(feature = "session-multicast")]
+fn is_past_marks(groups: &[u32], at: usize, node: u64) -> bool {
+    member_bit(node) & MARKED != 0
+        && marks_at(groups, at)
+        && member_word(groups, at, node) < groups.len()
+}
+
+/// The mark of the node tagged `node` of the group at place `at`, and its word; `None` where none is
+/// kept of it.
+#[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+#[cold]
+#[inline(never)]
+fn mark_of(groups: &mut [u32], at: usize, node: u64) -> Option<(&mut u32, u32)> {
+    let bit = member_bit(node);
+    if bit & MARKED != 0 || !marks_at(groups, at) {
+        return None;
+    }
+    let word = member_word(groups, at, node);
+    Some((groups.get_mut(word)?, bit << MARK_SHIFT))
+}
+
+/// What the halves the marks lie in hold of the bits of the `nth` debt, `None` where it has no bits.
+#[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+#[cold]
+#[inline(never)]
+fn upper_bits(groups: &[u32], nth: usize) -> Option<u32> {
+    let words = groups.len();
+    let share = share(words, debts(groups));
+    if nth >= words || share == 0 {
+        return None;
+    }
+    let mut upper = 0;
+    for word in 0..share {
+        let bits = groups.get(bits_at(words, nth, share, word)).copied();
+        upper |= bits.unwrap_or(0) & MARKED;
+    }
+    Some(upper)
 }
 
 /// The words of a set of `WORDS`: one where a word names every face, and read as data past that
@@ -677,16 +750,51 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
     /// Whether no face owes the get anything.
     fn is_empty(&self) -> bool;
 
-    /// Whether the member of the group at place `at` whose records are handed under the tag `sender`
-    /// (`crate::driver_loop::InPlaceRecord::sender`) owes the get its Final: `None` for one told apart
-    /// from no other, a link's peer, tagged 0, among them.
+    /// Whether the node tagged `node` of the group at place `at`
+    /// (`crate::multicast_dispatch::MulticastDispatcher::node_tag`) owes the get its Final: `None` for one
+    /// told apart from no other, a link's peer, tagged 0, among them.
     #[cfg(feature = "session-multicast")]
-    fn member_owes(&self, at: usize, sender: u64) -> Option<bool>;
+    fn member_owes(&self, at: usize, node: u64) -> Option<bool>;
 
-    /// That member owes the get its Final from now on, or no more: whether it did, as
+    /// That node owes the get its Final from now on, or no more: whether it did, as
     /// [`Self::member_owes`] says it. The group's count is not touched.
     #[cfg(feature = "session-multicast")]
-    fn set_member(&mut self, at: usize, sender: u64, owes: bool) -> Option<bool>;
+    fn set_member(&mut self, at: usize, node: u64, owes: bool) -> Option<bool>;
+
+    /// The nodes of the group at place `at` that owe the get are all told: from here on what is lost of each
+    /// is kept apart from the others' ([`Self::lose_of`]), where each has a tag there is a mark for.
+    #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+    fn mark_losses(&mut self, at: usize);
+
+    /// A message of the node tagged `node` of the group at place `at` was lost: whether it is kept as
+    /// that one's alone.
+    #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+    fn lose_of(&mut self, at: usize, node: u64) -> bool;
+
+    /// Whether one was since the last reply of that node, which it was not from here on.
+    #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+    fn take_loss_of(&mut self, at: usize, node: u64) -> bool;
+
+    /// What is lost of the nodes of the group at place `at` is kept apart no more, so that one of any tag
+    /// may owe the get: whether something was of one of them since its last reply, `None` where nothing was
+    /// kept apart.
+    #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+    fn end_marks(&mut self, at: usize) -> Option<bool>;
+
+    /// Whether something was lost of a node of any group the get was asked of since that one's last reply,
+    /// where it is kept apart.
+    #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+    fn lost_some(&self) -> bool;
+
+    /// The node tagged `node` of the group at place `at` came again since the get was asked: whether
+    /// it owes the get its Final, which is noted for the group ([`Self::asks_again`]).
+    #[cfg(feature = "session-multicast")]
+    fn came_again(&mut self, at: usize, node: u64) -> bool;
+
+    /// Whether a member of the group at place `at` that owed the get its Final came again since it was
+    /// asked, and the group owes it still.
+    #[cfg(feature = "session-multicast")]
+    fn asks_again(&self, at: usize) -> bool;
 
     /// The Finals a leg asked of the face at place `at` owes the get, no member of a group set as
     /// owing one yet, `leg` saying what it
@@ -746,20 +854,103 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
     }
 
     #[cfg(feature = "session-multicast")]
-    fn member_owes(&self, at: usize, sender: u64) -> Option<bool> {
+    fn member_owes(&self, at: usize, node: u64) -> Option<bool> {
         let groups = rows_of(&self.groups);
-        let bits = groups.get(member_word(groups, at, sender))?;
-        Some(bits & member_bit(sender) != 0)
+        if is_past_marks(groups, at, node) {
+            return Some(false);
+        }
+        let bits = groups.get(member_word(groups, at, node))?;
+        Some(bits & member_bit(node) != 0)
     }
 
     #[cfg(feature = "session-multicast")]
-    fn set_member(&mut self, at: usize, sender: u64, owes: bool) -> Option<bool> {
+    fn set_member(&mut self, at: usize, node: u64, owes: bool) -> Option<bool> {
         let groups = rows_of_mut(&mut self.groups);
-        let word = member_word(groups, at, sender);
-        let (bits, bit) = (groups.get_mut(word)?, member_bit(sender));
+        if is_past_marks(groups, at, node) {
+            return Some(false);
+        }
+        let word = member_word(groups, at, node);
+        let (bits, bit) = (groups.get_mut(word)?, member_bit(node));
         let owed = *bits & bit != 0;
         *bits = if owes { *bits | bit } else { *bits & !bit };
         Some(owed)
+    }
+
+    #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+    fn mark_losses(&mut self, at: usize) {
+        let groups = rows_of_mut(&mut self.groups);
+        let nth = debt_of(groups, at);
+        if upper_bits(groups, nth) == Some(0) {
+            if let Some(debt) = groups.get_mut(nth) {
+                *debt |= GroupDebt::MARKS;
+            }
+        }
+    }
+
+    #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+    fn lose_of(&mut self, at: usize, node: u64) -> bool {
+        let mark = mark_of(rows_of_mut(&mut self.groups), at, node);
+        mark.map(|(bits, mark)| *bits |= mark).is_some()
+    }
+
+    #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+    fn take_loss_of(&mut self, at: usize, node: u64) -> bool {
+        let Some((bits, mark)) = mark_of(rows_of_mut(&mut self.groups), at, node) else {
+            return false;
+        };
+        let lost = *bits & mark != 0;
+        *bits &= !mark;
+        lost
+    }
+
+    #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+    fn end_marks(&mut self, at: usize) -> Option<bool> {
+        let groups = rows_of_mut(&mut self.groups);
+        if !marks_at(groups, at) {
+            return None;
+        }
+        let (words, nth) = (groups.len(), debt_of(groups, at));
+        let share = share(words, debts(groups));
+        let lost = upper_bits(groups, nth).is_some_and(|upper| upper != 0);
+        for word in 0..share {
+            if let Some(bits) = groups.get_mut(bits_at(words, nth, share, word)) {
+                *bits &= !MARKED;
+            }
+        }
+        if let Some(debt) = groups.get_mut(nth) {
+            *debt &= !GroupDebt::MARKS;
+        }
+        Some(lost)
+    }
+
+    #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+    fn lost_some(&self) -> bool {
+        let groups = rows_of(&self.groups);
+        (0..debts(groups)).any(|nth| {
+            (groups.get(nth)).is_some_and(|debt| GroupDebt(*debt).marks())
+                && upper_bits(groups, nth).is_some_and(|upper| upper != 0)
+        })
+    }
+
+    #[cfg(feature = "session-multicast")]
+    fn came_again(&mut self, at: usize, node: u64) -> bool {
+        if !self.owes(at) || self.member_owes(at, node) != Some(true) {
+            return false;
+        }
+        let groups = rows_of_mut(&mut self.groups);
+        let nth = debt_of(groups, at);
+        let Some(debt) = groups.get_mut(nth) else {
+            return false;
+        };
+        *debt |= GroupDebt::AGAIN;
+        true
+    }
+
+    #[cfg(feature = "session-multicast")]
+    fn asks_again(&self, at: usize) -> bool {
+        let groups = rows_of(&self.groups);
+        self.owes(at)
+            && (groups.get(debt_of(groups, at))).is_some_and(|debt| debt & GroupDebt::AGAIN != 0)
     }
 
     fn owe(&mut self, at: usize, leg: LegOwes) -> Option<u16> {

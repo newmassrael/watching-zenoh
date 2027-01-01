@@ -211,9 +211,10 @@ fn a_listening_pico_joins_no_put_with_the_one_whose_chain_wz_cut() {
         listens.try_clone().expect("the listener's end"),
         link.try_clone().expect("the session's end"),
     );
-    // What the listener says goes back as it comes, up to the end of its link.
+    // What the listener says goes back as it comes, and the end of its link behind it.
     let back = std::thread::spawn(move || {
         let _ = std::io::copy(&mut answers, &mut asks);
+        let _ = asks.shutdown(Shutdown::Write);
     });
 
     // The handshake, up to the session's first put.
@@ -247,8 +248,15 @@ fn a_listening_pico_joins_no_put_with_the_one_whose_chain_wz_cut() {
         listener.printed().contains(&ended) || listener.has_ended()
     });
     let said = listener.printed();
-    session.close().wait().expect("the session closes");
-    drop(session);
+    // The close asks the listener whether it read what went before, so the units are carried until
+    // the session's end of the link.
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let _ = std::io::copy(&mut units, &mut listens);
+        });
+        session.close().wait().expect("the session closes");
+        drop(session);
+    });
     let _ = listens.shutdown(Shutdown::Both);
     back.join().expect("the listener's answers were carried");
     listener.let_go();

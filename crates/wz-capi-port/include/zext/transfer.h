@@ -89,8 +89,6 @@ typedef uint8_t zext_transfer_phase_t;
 #define ZEXT_TRANSFER_RECEIVING ((zext_transfer_phase_t)1)
 /* the last transfer completed; its message is held */
 #define ZEXT_TRANSFER_COMPLETE ((zext_transfer_phase_t)2)
-/* a NULL or dropped receiver, or no such stream */
-#define ZEXT_TRANSFER_NO_RECEIVER ((zext_transfer_phase_t)255)
 
 /* What a sender does after the message that carried the largest transfer
  * number its field holds (zext_transfer_sender_options_t's rollover). */
@@ -233,25 +231,22 @@ typedef struct zext_transfer_event_t {
   size_t struct_size; /* the bytes the library filled (THE STRUCTS A
                          CALLBACK IS HANDED, at zext_declaration_event_t in
                          routing.h) */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
-  uint64_t transfer; /* its number */
   size_t stream;     /* the stream it was joined in */
-  zext_transfer_ending_t ending; /* ZEXT_TRANSFER_ENDING_NONE for a
-                                    completed transfer */
-  uint8_t reserved[sizeof(size_t) - 1]; /* zero; message at one word */
   const uint8_t *message; /* the joined message when it completed; NULL when
                              it was let go */
   size_t received;   /* the bytes it had received: the whole when it
                         completed */
+  uint64_t transfer; /* its number */
   uint64_t total;    /* the message's whole length */
+  zext_transfer_ending_t ending; /* ZEXT_TRANSFER_ENDING_NONE for a
+                                    completed transfer */
+  uint8_t reserved[7]; /* zero */
 } zext_transfer_event_t;
 
 #if defined(ZEXT_FEATURE_TRANSFER_RECEIVER) && ZEXT_FEATURE_TRANSFER_RECEIVER == 1
 /* The bytes of storage one stream of shape takes: the longest message, then
  * one bit per segment of it. Z_OK; ZEXT_ERR_NULL for a NULL shape or out;
- * Z_EINVAL for a struct_size short of the struct, a total_max or
+ * Z_EINVAL for a struct_size short of the base, a total_max or
  * segment_bytes of 0, or a size past what one object may span. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_receiver_storage_size(
     const zext_transfer_shape_t *shape, size_t *out);
@@ -272,7 +267,7 @@ ZEXT_API void ZEXT_CALL zext_transfer_receiver_options_default(
  * segment_profile_json, a NULL or dropped protection, or a dropped time base;
  * ZEXT_ERR_UNSUPPORTED for a time base in a build without the time base's
  * functions; Z_EINVAL for text that is not UTF-8, a struct_size short of its
- * struct, a shape refused as zext_transfer_receiver_storage_size refuses it,
+ * base, a shape refused as zext_transfer_receiver_storage_size refuses it,
  * or a storage shorter than streams times the size of one stream;
  * ZEXT_ERR_CONFIG_INVALID_VALUE (-89) for a segment profile refused, a shape
  * whose streams is not the protection's, or segment_bytes that are not the
@@ -291,7 +286,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_receiver_new_in(
  * go, then of the one it completed.
  *
  * Z_OK with the receipt, whatever its outcome; Z_EINVAL for no such stream
- * (receipt zeroed, nothing moved) and for a struct_size short of its struct,
+ * (receipt zeroed, nothing moved) and for a struct_size short of its base,
  * nothing written then; ZEXT_ERR_NULL for a NULL or dropped receiver, a NULL
  * receipt, or a NULL frame with a length. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_receiver_receive(
@@ -311,14 +306,17 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_receiver_poll(
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_receiver_reset(
     zext_loaned_transfer_receiver_t *this_, size_t stream);
 
-/* Where the stream stands: ZEXT_TRANSFER_IDLE, _RECEIVING, _COMPLETE, or
- * ZEXT_TRANSFER_NO_RECEIVER. */
-ZEXT_API zext_transfer_phase_t ZEXT_CALL zext_transfer_receiver_get_phase(
-    const zext_loaned_transfer_receiver_t *this_, size_t stream);
+/* Where the stream stands, written to out (zeroed on every error):
+ * ZEXT_TRANSFER_IDLE, _RECEIVING or _COMPLETE. Z_OK; Z_EINVAL for no such
+ * stream; ZEXT_ERR_NULL for a NULL or dropped receiver or a NULL out. Since
+ * revision @abi-revision(one-value-by-its-code). */
+ZEXT_API z_result_t ZEXT_CALL zext_transfer_receiver_get_phase(
+    const zext_loaned_transfer_receiver_t *this_, size_t stream,
+    zext_transfer_phase_t *out);
 
 /* What the receiver has done, written to out. Z_OK; ZEXT_ERR_NULL for a NULL
  * or dropped receiver or a NULL out; Z_EINVAL for a struct_size short of the
- * struct, nothing written then. */
+ * base, nothing written then. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_receiver_get_counts(
     const zext_loaned_transfer_receiver_t *this_, zext_transfer_counts_t *out);
 
@@ -383,13 +381,10 @@ typedef struct zext_moved_transfer_sender_t {
 /* How a sender is made: 16 bytes and two words, with no padding. */
 typedef struct zext_transfer_sender_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
-  uint64_t first_transfer; /* the number the first message carries */
   size_t stream;           /* the protection's stream the frames count on */
+  uint64_t first_transfer; /* the number the first message carries */
   zext_transfer_rollover_t rollover; /* ZEXT_TRANSFER_ROLLOVER_* */
-  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
+  uint8_t reserved[7];     /* zero */
 } zext_transfer_sender_options_t;
 
 /* How far one put or split went. */
@@ -423,7 +418,7 @@ zext_transfer_sender_options_default(zext_transfer_sender_options_t *this_);
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL this_, segment_profile_json or values_json,
  * or a NULL or dropped protection; Z_EINVAL for text that is not UTF-8, a
- * struct_size short of the struct, or a rollover this library does not know;
+ * struct_size short of the base, or a rollover this library does not know;
  * ZEXT_ERR_UNSUPPORTED for a reserved byte of options set;
  * ZEXT_ERR_CONFIG_INVALID_VALUE (-89) for a segment profile or values refused,
  * a segment_bytes of 0 or not the profile's, a stream the protection does not
@@ -445,7 +440,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_new(
  * transfer started (result.sent says how far it went); the code of the put
  * that failed, after result.sent frames; ZEXT_ERR_NULL for a NULL or dropped
  * sender, a NULL publisher, or a NULL message with a length. A result whose
- * struct_size is short of the struct is refused with Z_EINVAL before anything
+ * struct_size is short of the base is refused with Z_EINVAL before anything
  * is sent, nothing written to it. A frame one peer took and another missed does
  * not stop the message: the code of the first such frame is answered once every
  * frame was put. */
@@ -462,15 +457,17 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_split(
     size_t len, zext_transfer_frame_fn *emit, void *context,
     zext_transfer_result_t *result, z_owned_string_t *refusal);
 
-/* The bytes of the largest frame: the protection's header, the segment header
- * and a whole segment. Z_OK; ZEXT_ERR_NULL for a NULL or dropped sender or a
+/* The bytes of the largest frame, written to out (zeroed on every error): the
+ * protection's header, the segment header and a whole segment. Z_OK; ZEXT_ERR_NULL for a NULL or dropped sender or a
  * NULL out. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_get_frame_size(
     const zext_loaned_transfer_sender_t *this_, size_t *out);
 
-/* The number the next message carries, written to out; false, out untouched,
- * for a NULL or dropped sender, a NULL out, or a number spent. */
-ZEXT_API bool ZEXT_CALL zext_transfer_sender_get_next(
+/* The number the next message carries, written to out (zeroed on every error).
+ * Z_OK; ZEXT_ERR_NOT_FOUND when the largest was sent and the sender does not
+ * restart; ZEXT_ERR_NULL for a NULL or dropped sender or a NULL out. Since
+ * revision @abi-revision(one-value-by-its-code). */
+ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_get_next(
     const zext_loaned_transfer_sender_t *this_, uint64_t *out);
 
 /* Make value the number the next message carries; a value past the transfer
@@ -514,8 +511,9 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_receiver_poll_t)(
     const zext_loaned_transfer_receiver_t *this_, size_t *out_ended);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_receiver_reset_t)(
     zext_loaned_transfer_receiver_t *this_, size_t stream);
-typedef zext_transfer_phase_t (ZEXT_CALL *zext_pfn_transfer_receiver_get_phase_t)(
-    const zext_loaned_transfer_receiver_t *this_, size_t stream);
+typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_receiver_get_phase_t)(
+    const zext_loaned_transfer_receiver_t *this_, size_t stream,
+    zext_transfer_phase_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_receiver_get_counts_t)(
     const zext_loaned_transfer_receiver_t *this_, zext_transfer_counts_t *out);
 typedef const zext_loaned_transfer_receiver_t *(
@@ -550,7 +548,7 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_sender_split_t)(
     zext_transfer_result_t *result, z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_sender_get_frame_size_t)(
     const zext_loaned_transfer_sender_t *this_, size_t *out);
-typedef bool (ZEXT_CALL *zext_pfn_transfer_sender_get_next_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_sender_get_next_t)(
     const zext_loaned_transfer_sender_t *this_, uint64_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_sender_set_next_t)(
     zext_loaned_transfer_sender_t *this_, uint64_t value);

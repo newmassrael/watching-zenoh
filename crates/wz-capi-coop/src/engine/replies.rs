@@ -24,6 +24,21 @@ use wz_capi_port::EngineCallbacks;
 #[cfg(feature = "liveliness-get")]
 use wz_session_core::declare::liveliness_get::token_reply;
 
+/// Who sent a reply over the face it came by, as its group tells its members apart, and how the
+/// reply names the get it answers: nothing in a build of no group.
+#[derive(Clone, Copy)]
+pub(super) struct ReplySender {
+    /// The member of the group that sent it, `None` for a link's peer.
+    #[cfg(wz_group_senders)]
+    pub(super) sender: Option<wz_session_core::session_zid::SessionZid>,
+    /// The member's node (`DirectSink::node_of`), by which what is lost of it is told apart.
+    #[cfg(all(feature = "group", feature = "advanced"))]
+    pub(super) node: u64,
+    /// How the numbers of the requests asked of it are drawn.
+    #[cfg(feature = "group")]
+    pub(super) names: wz_session_core::wire_id::RequestNames,
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
@@ -42,8 +57,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
-        #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
-        #[cfg(feature = "group")] names: wz_session_core::wire_id::RequestNames,
+        from: ReplySender,
         #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
@@ -84,10 +98,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return self.reply_past(
                 held,
                 face,
-                #[cfg(wz_group_senders)]
-                sender,
-                #[cfg(feature = "group")]
-                names,
+                from,
                 #[cfg(wz_leaves_answers)]
                 taken,
                 record,
@@ -96,7 +107,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Named as the session drew it from here on: every look at its get reads the id.
         #[cfg(feature = "group")]
         {
-            reply.rid = names.turned(reply.rid);
+            reply.rid = from.names.turned(reply.rid);
         }
         #[cfg(feature = "link-peer")]
         {
@@ -110,9 +121,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             reply.ts_stack = arrived.as_ref().or(reply.ts_stack);
         }
+        // What is lost of a node is told apart in an extension's build alone.
+        #[cfg(all(feature = "group", feature = "advanced"))]
+        let node = from.node;
+        #[cfg(not(all(feature = "group", feature = "advanced")))]
+        let node = 0;
         let admitted = found.admit(
             #[cfg(wz_group_senders)]
-            sender,
+            from.sender,
+            node,
             reply,
             #[cfg(wz_leaves_answers)]
             taken,
@@ -126,7 +143,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &mut held.0,
                 face,
                 #[cfg(wz_group_senders)]
-                sender,
+                from.sender,
                 wz_session_core::dropped::Dropped::ReplyKey(reply.rid),
             );
         }
@@ -157,8 +174,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
-        #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
-        #[cfg(feature = "group")] names: wz_session_core::wire_id::RequestNames,
+        from: ReplySender,
         #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
@@ -178,10 +194,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     self.hand_reply(
                         held,
                         face,
-                        #[cfg(wz_group_senders)]
-                        sender,
-                        #[cfg(feature = "group")]
-                        names,
+                        from,
                         #[cfg(wz_leaves_answers)]
                         &mut *taken,
                         named,
@@ -202,7 +215,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &mut held.0,
                 face,
                 #[cfg(wz_group_senders)]
-                sender,
+                from.sender,
                 why,
             );
         }
@@ -210,9 +223,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             held,
             face,
             #[cfg(wz_group_senders)]
-            sender,
+            from.sender,
             #[cfg(feature = "group")]
-            names,
+            from.names,
             record,
         );
     }
@@ -256,8 +269,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             held = again;
         }
         #[cfg(wz_own_snapshot)]
-        if own_answered(&held.0, (interest_id, get), keyexpr) {
+        if own_answered(&held.0, (interest_id, get), face, &said) {
             return;
+        }
+        // A member asked for its tokens beside one that came again says them a second time.
+        #[cfg(feature = "group")]
+        {
+            let sender = wz_session_core::wire_id::entity_sender(said.token_id);
+            let node =
+                super::group_at(&held.0.faces, face.at()).and_then(|group| group.node_tag(sender));
+            let said = |node| tables(&held.0.app).said_already(get, face.at(), node);
+            if node.is_some_and(said) {
+                return;
+            }
         }
         let reply = token_reply(u64::from(interest_id), keyexpr);
         #[cfg(feature = "link-peer")]
@@ -523,7 +547,7 @@ fn reply_unread<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
 }
 
 /// Whether a token of the session's own answered the snapshot `get`, asked under `interest_id`, on
-/// the key `keyexpr` a peer's now answers it on, so that a session told each token
+/// the key `said`, one of the peer of face `face`, now answers it on, so that a session told each token
 /// (`LivelinessToSelf::EachToken`) hands its get the key once. Asked once every one of the session's own
 /// was handed (`Session::hand_tokens`): while some are ahead the peer's is handed, as the one on its
 /// key may be retracted before it is read. A session told of keys is handed the peer's
@@ -537,14 +561,26 @@ fn own_answered<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
         wz_session_core::wire_id::InterestId,
         wz_session_core::session_tables::PendingGetHandle,
     ),
-    keyexpr: &str,
+    face: HeldFace,
+    said: &wz_session_core::declare::liveliness_sample::LivelinessSample<'_>,
 ) -> bool {
     !tables(&core.app).tokens().is_empty()
         && core.engine.config.liveliness_to_self == Some(LivelinessToSelf::EachToken)
         && tables(&core.app)
             .kept_pending_get(get)
             .is_some_and(|row| row.own_tokens_handed())
-        && registry::own_token_stood(&core.app, &LentKeys::from(core.keys), interest_id, keyexpr)
+        && {
+            let held = core.faces.get(face.at()).and_then(|place| {
+                let tokens = place.row.peer.tokens();
+                tokens.known_token(said.token_id, said.keyexpr)
+            });
+            registry::own_token_stood(
+                &core.app,
+                &LentKeys::from(core.keys),
+                interest_id,
+                (held, said.keyexpr),
+            )
+        }
 }
 
 /// Whether some of the session's own tokens are still to be handed to the snapshot `get` where a peer's

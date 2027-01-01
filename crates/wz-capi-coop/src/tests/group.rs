@@ -30,7 +30,7 @@ use super::group_said::subscribe;
 use super::group_stack::{
     member_config, open_member, profile, source, Engine, Network, Turns, WorldMember, GROUP,
 };
-use super::sim::each_seed;
+use super::sim::{each_seed, OPENING_MS};
 use super::DoorPut;
 use crate::tests::{app_links, AppLinks};
 #[cfg(any(
@@ -75,6 +75,8 @@ fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not()
             let engine = turns
                 .open_under(&network, member, config, policy)
                 .expect("the member joins");
+            turns.for_ms(OPENING_MS);
+            assert_eq!(network.beacons_of(member), OPENING_JOINS, "CONTROL");
             Some((network, engine))
         };
         let keep_alives = |network: &Network, member: u8| {
@@ -91,13 +93,14 @@ fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not()
         let pico = quiet(1, GroupJoinRule::Pico);
         let zenoh = quiet(2, GroupJoinRule::Zenoh);
         if let Some((pico_network, _)) = &pico {
+            let before = keep_alives(pico_network, 1);
             turns.until("two KeepAlives of the quiet pico group", || {
-                keep_alives(pico_network, 1) >= 2
+                keep_alives(pico_network, 1) >= before + 2
             });
             assert_eq!(
                 pico_network.beacons_of(1),
-                1,
-                "CONTROL: the first JOIN alone"
+                OPENING_JOINS,
+                "CONTROL: the JOINs of the open alone"
             );
         }
         if let Some((zenoh_network, _)) = &zenoh {
@@ -110,8 +113,8 @@ fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not()
             );
             assert_eq!(
                 zenoh_network.beacons_of(2),
-                1,
-                "CONTROL: the first JOIN alone"
+                OPENING_JOINS,
+                "CONTROL: the JOINs of the open alone"
             );
         }
         assert!(
@@ -385,9 +388,12 @@ fn a_lost_group_is_joined_again_at_its_rows_due() {
     });
 }
 
+/// The JOINs a session says as it opens: the first, and those close behind it.
+const OPENING_JOINS: usize = 1 + wz_session_core::multicast_dispatch::JOINS_BEGUN as usize;
+
 /// A JOIN asked of the session between two beacons is sent at once, and the cadence goes on from
-/// it: a member whose beacon is due every minute sends its first at the open, none more while
-/// nothing asks, and a second when the session is asked for one. A session that closed asks no
+/// it: a member whose beacon is due every minute sends those of its opening, none more while
+/// nothing asks, and one when the session is asked for it. A session that closed asks no
 /// group. Run under each seed of `SEEDS`, every member stepped by the test's turns.
 #[test]
 fn a_join_asked_between_two_beacons_is_sent_at_once() {
@@ -398,9 +404,14 @@ fn a_join_asked_between_two_beacons_is_sent_at_once() {
         config.groups[0].profile.lease_ms = 180_000;
         config.groups[0].profile.join_interval_ms = 60_000;
         let member = turns.open(&network, 1, config).expect("the member joins");
-        turns.until("the beacon of the open", || network.beacons_of(1) == 1);
+        turns.for_ms(OPENING_MS);
+        assert_eq!(network.beacons_of(1), OPENING_JOINS);
         turns.for_ms(300);
-        assert_eq!(network.beacons_of(1), 1, "no beacon is due within a minute");
+        assert_eq!(
+            network.beacons_of(1),
+            OPENING_JOINS,
+            "no beacon is due within a minute"
+        );
 
         assert_eq!(
             member.send_join_on_groups(),
@@ -410,11 +421,15 @@ fn a_join_asked_between_two_beacons_is_sent_at_once() {
         turns.turn();
         assert_eq!(
             network.beacons_of(1),
-            2,
+            OPENING_JOINS + 1,
             "the JOIN asked for left at the next step"
         );
         turns.for_ms(300);
-        assert_eq!(network.beacons_of(1), 2, "and the cadence runs from it");
+        assert_eq!(
+            network.beacons_of(1),
+            OPENING_JOINS + 1,
+            "and the cadence runs from it"
+        );
 
         SessionDrive::close(&*member);
         assert_eq!(
@@ -422,6 +437,41 @@ fn a_join_asked_between_two_beacons_is_sent_at_once() {
             Err(wz_capi_port::Refusal::Closed),
             "a closed session asks no group, and says why"
         );
+    });
+}
+
+/// A KeepAlive a program sends its session's links reaches the group it joined too, in the call and with
+/// no step of the session, as zenoh-pico's `zp_send_keep_alive` writes one on its multicast transport. A
+/// session that closed sends none, and says so. The CONTROLs are that none left ahead of the call and that
+/// no JOIN left for it. Turned red by a send that walks the links alone (`Session::send_keep_alive`), or by
+/// one left to a step. Run under each seed of `SEEDS`.
+#[test]
+fn a_keep_alive_a_program_sends_reaches_its_group_in_the_call() {
+    use wz_session_core::wire_const::T_MID_KEEP_ALIVE;
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        config.groups[0].profile.lease_ms = 180_000;
+        config.groups[0].profile.join_interval_ms = 60_000;
+        let member = turns.open(&network, 1, config).expect("the member joins");
+        turns.for_ms(OPENING_MS);
+        let kept = || {
+            let datagrams = network.datagrams.lock().unwrap();
+            (datagrams.iter())
+                .filter(|(_, datagram)| datagram.as_slice() == [T_MID_KEEP_ALIVE])
+                .count()
+        };
+        assert_eq!(kept(), 0, "CONTROL: none is due yet");
+        for sent in 1..=2 {
+            assert_eq!(SessionDrive::send_keep_alive(&*member), Ok(()));
+            assert_eq!(kept(), sent, "one for each call");
+        }
+        assert_eq!(network.beacons_of(1), OPENING_JOINS, "CONTROL: no JOIN");
+
+        SessionDrive::close(&*member);
+        assert!(SessionDrive::send_keep_alive(&*member).is_err());
+        assert_eq!(kept(), 2, "none from a closed session");
     });
 }
 
@@ -2455,13 +2505,18 @@ fn closes_of(network: &Network, member: u8) -> usize {
         .count()
 }
 
-/// A member whose beacon falls due no more while a test runs, so no step of its own owes a send.
+/// A member whose beacon falls due no more while a test runs, the JOINs of its opening said, so no step
+/// of its own owes a send.
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 fn quiet_member(network: &Arc<Network>) -> EngineHold<Engine> {
     let mut config = member_config(1, GROUP);
     config.groups[0].profile.lease_ms = 180_000;
     config.groups[0].profile.join_interval_ms = 60_000;
-    open_member(network, 1, config).expect("the member joins")
+    let member = open_member(network, 1, config).expect("the member joins");
+    while network.beacons_of(1) < OPENING_JOINS {
+        SessionDrive::read(&*member, false).expect("the session reads");
+    }
+    member
 }
 
 /// A close that comes while the program's read is in a step of the group, which began before the
@@ -2940,8 +2995,9 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place() {
 
 /// A put laid for a group whose place another thread holds, and whose join ends before that thread lets go,
 /// is counted lost once and heard by nobody, on the join made after it neither. The CONTROL is the put
-/// answered as sent. Turned red by a join let go of with what is laid for it uncounted (`let_go_laid`), or
-/// by one whose puts the next join sends (`GroupTx::send_laid`).
+/// answered as sent. The log's line of what never left counts the put's bytes with it. Turned red by a join
+/// let go of with what is laid for it uncounted (`let_go_laid`), by one that counts its messages and no byte
+/// of them (`retire_laid`), or by one whose puts the next join sends (`GroupTx::send_laid`).
 #[cfg(all(
     wz_lays_on_groups,
     not(wz_put_marks),
@@ -2952,8 +3008,11 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place() {
 ))]
 #[test]
 fn a_put_laid_for_a_join_that_ended_is_counted_lost_once() {
+    use super::warnings;
     use wz_session_core::qos::CongestionControl;
 
+    warnings::keep();
+    drop(warnings::take_of_links());
     let network = Arc::new(Network::default());
     let member = quiet_member(&network);
     let engine: &Engine = &member;
@@ -2975,8 +3034,22 @@ fn a_put_laid_for_a_join_that_ended_is_counted_lost_once() {
             })
             .expect("the group's row holds its send part");
     });
-    SessionDrive::start_read_task(engine).expect("the read task starts");
-    until("the group to be joined again", || network.joins_of(1) == 2);
+    // Stepped here, as the log's line is kept for the thread that says it.
+    until("the group to be joined again", || {
+        let _ = SessionDrive::step_once(engine, 0);
+        network.joins_of(1) == 2
+    });
+    let told = warnings::take_of_links();
+    let never_left = told.iter().find_map(|line| {
+        let (bytes, _) = line
+            .strip_prefix("1 messages of ")?
+            .split_once(" bytes, ")?;
+        bytes.parse::<usize>().ok()
+    });
+    assert!(
+        never_left.is_some_and(|bytes| bytes > b"laid-for-the-join".len()),
+        "{told:?}"
+    );
     put(engine, "demo/group/after", b"for-the-next-join");
     let heard = |payload: &[u8]| {
         let sent = network.datagrams.lock().unwrap();
@@ -3231,10 +3304,16 @@ fn a_groups_beacon_states_the_terms_of_its_profile_and_keeps_its_interval() {
         stated.req_id_res = 0x01;
         stated.batch_size = 1_024;
         let member = turns.open(&network, 1, config).expect("the member joins");
-        turns.for_ms(450);
-        assert_eq!(network.beacons_of(1), 1, "CONTROL: the open's beacon alone");
+        // The last of those close behind the first comes an interval behind the one before it, at
+        // 1,250 ms: no two are further apart than the group's own.
+        turns.for_ms(1_700);
+        assert_eq!(network.beacons_of(1), OPENING_JOINS, "CONTROL: the open's");
         turns.for_ms(100);
-        assert_eq!(network.beacons_of(1), 2, "one more past the interval");
+        assert_eq!(
+            network.beacons_of(1),
+            OPENING_JOINS + 1,
+            "one more past the interval"
+        );
         for (_, datagram) in network.datagrams.lock().unwrap().iter() {
             let Some(join) = decode_join(datagram) else {
                 continue;
@@ -5578,8 +5657,10 @@ mod asked {
     /// owe the read no send, so no step waits for the place. Turned red by a Final sent past the
     /// held place, or one dropped or left in its row once the place is free (`keep_final`,
     /// `Session::write_owed`), or by a step that waits for the place once a member's JOIN re-armed
-    /// its due (`GroupPump::owes_sends`). Run under each seed of `SEEDS`, both members stepped by
-    /// the test's turns; the other thread only holds the place.
+    /// its due (`GroupPump::owes_sends`) or ended the last ask (`GroupNotes::end_ask`), which the
+    /// other thread, holding it no longer than `HELD_NS`, lets go of so the test says it. Run under
+    /// each seed of `SEEDS`, both members stepped by the test's turns; the other thread only holds
+    /// the place.
     #[cfg(all(
         feature = "threads",
         feature = "std",
@@ -5591,6 +5672,9 @@ mod asked {
         use std::sync::atomic::Ordering::Relaxed;
 
         use wz_host_sync::Parker;
+
+        /// The most the place is held, of the host's time: past any run in which no step waits.
+        const HELD_NS: u64 = 60_000_000_000;
 
         /// Lets go of the place as it is dropped, however the closure that holds it ends, so the
         /// thread that holds the place never outlives it.
@@ -5617,15 +5701,18 @@ mod asked {
                 config
             });
             members_know_each_other(&turns, &first, &second);
+            // No JOIN of the opening falls due while the place is held.
+            turns.for_ms(super::OPENING_MS);
 
             let (held, released) = (Parker::new(), Parker::new());
+            let waited_out = core::sync::atomic::AtomicBool::new(false);
             let seen = std::thread::scope(|threads| {
                 let let_go = LetsGo(&released);
                 let engine: &WorldMember = &second;
                 let holder = threads.spawn(|| {
                     let answer = engine.holding_the_group_place(|| {
                         held.unpark();
-                        released.park();
+                        waited_out.store(!released.park_timeout_ns(HELD_NS), Relaxed);
                     });
                     // Woken too where there was no place to hold, which the join below tells.
                     held.unpark();
@@ -5640,6 +5727,10 @@ mod asked {
                 turns.until("two beacons of the first", || {
                     network.beacons_of(1) >= beacons + 2
                 });
+                assert!(
+                    !waited_out.load(Relaxed),
+                    "seed {seed:#x}: a step stood behind the thread that held the place"
+                );
                 let tries = second.takes.owed_place_waits.load(Relaxed);
                 let (issued, seen) = ask(&first, "demo/group/unserved");
                 assert_eq!(issued, Ok(1), "one leg: the group");
@@ -6824,6 +6915,28 @@ mod alive {
         ids
     }
 
+    /// The Interests `member` sent on the group in turn that ask each member to say its tokens again
+    /// (`wz_session_core::interest_build::TOKENS_AGAIN`), each by its id.
+    fn asks_to_say_again(network: &Network, member: u8) -> Vec<u64> {
+        use wz_session_core::interest_build::interest_body;
+        use wz_session_core::network_message::NetworkMessage;
+        let mut ids = Vec::new();
+        for (from, datagram) in &*network.datagrams.lock().unwrap() {
+            if *from != member {
+                continue;
+            }
+            walk_datagram(datagram, |message| {
+                if let Some(NetworkMessage::Interest(asked)) = message {
+                    let of_every_token = interest_body(&asked.header_c_or_f)
+                        .is_some_and(|body| body.to() && body.keyexpr.as_option().is_none());
+                    let again = !asked.c() && asked.f() && of_every_token;
+                    ids.extend(again.then_some(asked.interest_id));
+                }
+            });
+        }
+        ids
+    }
+
     /// The Interests `member` sent on the group in turn that ask for the tokens held in a form a node
     /// that names keys by a list it was given leaves the group for (`wz_session_core::group_ask`): on no
     /// key, on one spelt, or on one by the number `listed` of that list. Each by its id.
@@ -7260,8 +7373,9 @@ mod alive {
     /// JOIN of a member that goes on in its life, and by the word of one begun again.
     /// The CONTROLs are the token told alive and gone, and the ask for the rest of what the members
     /// declared, made in each case. Turned red by an ask for tokens in another form
-    /// (`GroupAsk::Tokens`), or by one held back beside a node that said nothing it holds
-    /// (`MulticastDispatcher::asks_tokens_again`). Run under each seed of `SEEDS`.
+    /// (`GroupAsk::Keyed`), by one held back beside a node that said nothing it holds
+    /// (`MulticastDispatcher::asks_tokens_again`), or by one made of a member in another life than the one
+    /// it was let go of in (`NodeDebt::says_again`). Run under each seed of `SEEDS`.
     #[test]
     fn a_lost_members_tokens_are_asked_for_where_no_node_may_leave_for_it() {
         use LivelinessSampleKind::{Delete, Put};
@@ -7363,6 +7477,7 @@ mod alive {
                 }
                 assert_eq!(of_shared(), [Delete], "CONTROL: {case}");
                 let before = token_asks_of(&network, 1).len();
+                let again = asks_to_say_again(&network, 1);
                 let asked = asks_of(&network, 1, true).len();
 
                 let next = match lost {
@@ -7397,13 +7512,20 @@ mod alive {
                     let ask = *token_asks_of(&network, 1).last().expect("one ask at least");
                     answer(&network, MEMBER, ask, next.into(), &[(4, SHARED)]);
                 } else {
+                    // A node beside it was silent as long, and is asked for as one that goes on.
+                    if other == Other::Absent {
+                        let of_tokens = token_asks_of(&network, 1).len();
+                        assert_eq!(of_tokens, before, "its own word is waited for, {case}");
+                        let since = asks_to_say_again(&network, 1);
+                        assert_eq!(since, again, "its own word is waited for, {case}");
+                    }
                     let says = frame(next, holds(4, 0, Some(SHARED)));
                     hand_in(&network, 1, MEMBER, &says);
                 }
                 turns.for_ms(BEAT_MS);
                 assert_eq!(of_shared(), of_life(!goes_on), "by its word, {case}");
                 let leaves_for = token_asks_one_leaves_for(&network, 1, NUMBER);
-                assert_eq!(leaves_for, [], "{case}");
+                assert_eq!(leaves_for, [] as [u64; 0], "{case}");
                 SessionDrive::close(&*session);
             }
         });
@@ -7472,7 +7594,7 @@ mod alive {
     /// in the one form such a node stays for, and so it is for a member that sent nothing since or that
     /// declared nothing. The CONTROL is the token told alive and gone. Turned red by an ask held back
     /// beside such a node (`MulticastDispatcher::asks_tokens_again`), or by one in another form
-    /// (`GroupAsk::Tokens`). Run under each seed of `SEEDS`.
+    /// (`GroupAsk::Keyed`). Run under each seed of `SEEDS`.
     #[test]
     fn a_node_gone_for_good_holds_back_no_lost_members_token() {
         use LivelinessSampleKind::{Delete, Put};
@@ -7572,7 +7694,7 @@ mod alive {
                 turns.for_ms(BEAT_MS);
                 assert_eq!(of_shared(), once(Put), "{case}");
                 let leaves_for = token_asks_one_leaves_for(&network, 1, NUMBER);
-                assert_eq!(leaves_for, [], "{case}");
+                assert_eq!(leaves_for, [] as [u64; 0], "{case}");
                 SessionDrive::close(&*session);
             }
         });
@@ -9434,7 +9556,8 @@ mod mapped {
 
     use super::{
         each_seed, member_config, members_know_each_other, open_member, subscribe, world_put,
-        Engine, EngineHold, Network, OpenError, Turns, WorldMember, GROUP,
+        Engine, EngineHold, Network, OpenError, Turns, WorldMember, GROUP, OPENING_JOINS,
+        OPENING_MS,
     };
 
     /// A member of the group, told the session's keyexprs.
@@ -10049,11 +10172,12 @@ mod mapped {
                     .iter()
                     .all(|member| member.group_member_zids().len() == 3)
             });
-            turns.for_ms(200);
+            turns.for_ms(OPENING_MS);
             let sent = || [1, 2, 3, 4].map(|member| network.beacons_of(member));
             let at_rest = sent();
-            // Its own, one for each of the three it meets, and one for each that joins behind it.
-            let most = [7, 6, 5, 4];
+            // Those of its opening, one for each of the three it meets, and one for each that joins
+            // behind it.
+            let most = [6, 5, 4, 3].map(|met| OPENING_JOINS + met);
             assert!(
                 at_rest.iter().zip(most).all(|(sent, most)| *sent <= most),
                 "{at_rest:?}"
@@ -10225,7 +10349,7 @@ mod mapped {
             // The second's first datagram that is no beacon is the ask it sends as it comes up.
             let ask = sent
                 .iter()
-                .position(|(from, datagram)| *from == 2 && !is_join(datagram.as_slice()))
+                .position(|(from, datagram)| *from == 2 && !crate::tests::is_beacon(datagram))
                 .expect("the second asked");
             let answer = sent
                 .iter()
@@ -11224,10 +11348,12 @@ mod cut {
             let Some(join) = decode_join(datagram) else {
                 continue;
             };
-            if let Some(next) = wire[at + 1..]
-                .iter()
-                .find_map(|later| reliable_sn(later.as_slice()))
-            {
+            // An ask for what stands lies behind a JOIN in one datagram.
+            let behind = |sent: &Vec<u8>| {
+                let join = wz_session_core::join_decode::read_join(sent);
+                reliable_sn(&sent[join.map_or(0, |(_, len)| len)..])
+            };
+            if let Some(next) = wire[at..].iter().find_map(behind) {
                 assert_eq!(
                     join.next_sn_reliable, next,
                     "the JOIN at {at} advertises the next reliable datagram written"
@@ -14186,7 +14312,7 @@ mod member_interest {
     use wz_session_core::push_build::build_push_literal;
     use wz_session_core::transport_profile::owned::InterestOwned;
 
-    use super::{member_config, open_member, subscribe, Engine, Network, GROUP};
+    use super::{member_config, open_member, subscribe, Engine, Network, Turns, GROUP, OPENING_MS};
     use crate::tests::group_said::{
         ask, declarations, read_until, said, subscribers_on, Said, ASKING,
     };
@@ -14426,6 +14552,7 @@ mod member_interest {
     #[test]
     fn an_interest_has_a_join_pushed_for_a_node_that_heard_none_alone() {
         const INTEREST: u64 = 9;
+        let turns = Turns::new(1);
         let network = Arc::new(Network::default());
         let mut config: crate::tests::Stated = member_config(1, GROUP);
         config.groups[0].declarations = GroupDeclarations::Entities;
@@ -14433,23 +14560,21 @@ mod member_interest {
         // the member that answers it none.
         config.groups[0].profile.join_interval_ms = 600_000;
         config.groups[0].profile.lease_ms = 2_400_000;
-        let session = open_member(&network, 1, config).expect("the member joins");
+        let session = turns.open(&network, 1, config).expect("the member joins");
         let _asked = subscribe(&session, "demo/answer/a");
+        turns.for_ms(OPENING_MS);
         let joins = |since: usize| {
-            said(&network, since, None)
-                .iter()
-                .filter(|said| **said == Said::Join)
-                .count()
+            let sent = network.datagrams.lock().unwrap();
+            let joins = |(_, datagram): &&(u8, Vec<u8>)| crate::tests::is_beacon(datagram);
+            sent[since..].iter().filter(joins).count()
         };
-        let reads = || {
-            for _ in 0..8 {
-                SessionDrive::read(&*session, false).expect("the session reads");
-            }
-        };
+        let reads = || turns.for_ms(40);
         let since = network.datagrams.lock().unwrap().len();
         hand_in(&network, 1, ASKING, &beacon(ASKING));
         reads();
         assert_eq!(joins(since), 1, "CONTROL: the JOIN of the meeting");
+        // Those close behind it are said for no Interest.
+        turns.for_ms(OPENING_MS);
         let since = network.datagrams.lock().unwrap().len();
         let asks = || {
             let future = build_interest_exact(

@@ -115,6 +115,18 @@ impl Linked {
                 policy
                     .select_held_publish_drop(drop)
                     .expect("the test build's domain holds every value");
+                // Read by a put that states a retry alone.
+                #[cfg(feature = "admission-retry")]
+                policy
+                    .select_publisher_admission_retry(
+                        wz_session_core::policy::PublisherAdmissionRetry::On,
+                    )
+                    .expect("the test build's domain holds every value");
+                // Nothing to a put to the links alone, which every put of [`put_of`] is.
+                #[cfg(feature = "local-subscriber")]
+                policy
+                    .select_local_subscriber(true.into())
+                    .expect("the test build's domain holds every value");
                 policy
             },
         );
@@ -650,6 +662,19 @@ mod searches {
         });
     }
 
+    /// The longest message the client's session rejoins, its key and headers counted.
+    #[cfg(wz_lays_puts)]
+    const REJOINED: usize = if wz_session_core::caps::PICO_FRAG_MAX_BYTES < 20_000 {
+        wz_session_core::caps::PICO_FRAG_MAX_BYTES
+    } else {
+        20_000
+    };
+    #[cfg(wz_lays_puts)]
+    static LONG: [u8; REJOINED - 1_024] = [b'l'; REJOINED - 1_024];
+    /// Two of these, the link's room, hold a part of [`LONG`].
+    #[cfg(wz_lays_puts)]
+    const BATCH: usize = LONG.len() / 8;
+
     /// A put whose chain of fragments its full link keeps goes on as the link has room, ahead of the puts laid
     /// for the link meanwhile, which leave once it is whole. CONTROL: the put waited for the link's
     /// room. Turned red by a send that stands behind a put laid that the link refuses for that very
@@ -659,15 +684,6 @@ mod searches {
     fn a_long_put_under_way_goes_on_ahead_of_one_laid_beside_it() {
         use wz_runtime_coop::ClockSource;
 
-        /// The longest message the client's session rejoins, its key and headers counted.
-        const REJOINED: usize = if wz_session_core::caps::PICO_FRAG_MAX_BYTES < 20_000 {
-            wz_session_core::caps::PICO_FRAG_MAX_BYTES
-        } else {
-            20_000
-        };
-        static LONG: [u8; REJOINED - 1_024] = [b'l'; REJOINED - 1_024];
-        /// Two of these, the link's room, hold a part of the put.
-        const BATCH: usize = LONG.len() / 8;
         drawn_schedules(|sim| {
             let world = Linked::up_with(sim, 1, HeldPublishDrop::HeldFaces, |config| {
                 config.batch_size = u16::try_from(BATCH).expect("a batch a wire length holds");
@@ -768,6 +784,504 @@ mod searches {
             let heard = usize::from(cfg!(wz_lays_puts));
             assert_eq!(world.heard(sim), [heard; 2]);
             assert_eq!(lost(listener), if heard == 1 { 0 } else { 2 });
+        });
+    }
+
+    /// `put` on this thread, while another takes the session of `listener` after the put passed
+    /// `points` and runs no more until it answered, or for a hundred milliseconds: whether this
+    /// thread stood back, how long the put took, and what it came to.
+    #[cfg(all(feature = "send-wait", wz_lays_puts))]
+    fn beside_a_holder<R>(
+        sim: &Sim,
+        listener: &IpEngine,
+        points: usize,
+        put: impl FnOnce() -> R,
+    ) -> (bool, u64, R) {
+        const STILL_MS: u64 = 100;
+        const MS_NS: u64 = 1_000_000;
+        let clock = sim.clock();
+        let answered = Parker::new();
+        scope(|threads| {
+            let holder = threads.spawn(|| {
+                listener.holding_as_a_step(|| {
+                    // The session's clock goes by as the host's does.
+                    for _ in 0..STILL_MS {
+                        if answered.park_timeout_ns(MS_NS) {
+                            break;
+                        }
+                        clock.advance_ms(1);
+                    }
+                });
+            });
+            stand_back_after(points, 0);
+            let from_ns = wz_host_sync::monotonic_ns();
+            let came_to = put();
+            let took_ns = wz_host_sync::monotonic_ns() - from_ns;
+            let stood = stood_back();
+            answered.unpark();
+            holder.join();
+            (stood, took_ns, came_to)
+        })
+    }
+
+    /// A droppable put of a session that states no wait before a drop waits one look for the session
+    /// another thread holds, and is counted lost once. CONTROL: with the session free it is heard.
+    /// Turned red by a take of such a put with no bound, or one that waits for no step of the session
+    /// (`Session::held_in_turn`).
+    #[cfg(all(feature = "send-wait", wz_lays_puts))]
+    #[test]
+    fn a_droppable_put_that_may_wait_for_nothing_waits_a_look_for_the_session() {
+        /// The look, and the turn of the clock its wait may end within.
+        const LOOK_NS: core::ops::RangeInclusive<u64> = 1_000_000..=2_000_000;
+        in_one_order(|sim| {
+            let world = Linked::up_with(sim, 1, HeldPublishDrop::HeldFaces, |config| {
+                config.tx_queue.wait_before_drop_us = 0;
+            });
+            let listener: &IpEngine = &world.listener;
+            let droppable = || put(listener, CongestionControl::Drop);
+            assert_eq!(droppable(), Ok(0), "CONTROL");
+            assert_eq!(world.heard(sim), [1], "CONTROL: the session was free");
+            let clock = sim.clock();
+            let (held, answered) = (Parker::new(), Parker::new());
+            let took_ns = scope(|threads| {
+                let holder = threads.spawn(|| {
+                    listener.holding_as_a_step(|| {
+                        held.unpark();
+                        for _ in 0..100 {
+                            if answered.park_timeout_ns(1_000_000) {
+                                break;
+                            }
+                            clock.advance_ms(1);
+                        }
+                    });
+                });
+                held.park();
+                let from_ns = wz_host_sync::monotonic_ns();
+                assert_eq!(droppable(), Err(FanoutError::HeldConduit));
+                let took_ns = wz_host_sync::monotonic_ns() - from_ns;
+                answered.unpark();
+                holder.join();
+                took_ns
+            });
+            assert!(LOOK_NS.contains(&took_ns), "held {took_ns} ns");
+            assert_eq!(world.heard(sim), [1]);
+            assert_eq!(listener.messages_lost(), Some(1));
+        });
+    }
+
+    /// How a droppable put of the session's own may reach its subscribers.
+    #[cfg(all(feature = "send-wait", feature = "local-subscriber", wz_lays_puts))]
+    #[derive(Clone, Copy, Debug)]
+    enum OwnPut {
+        /// By options, of no publisher, to the links and the session's own.
+        Written,
+        /// By options, through a publisher's filter, to the links and the session's own.
+        Published,
+        /// By options, through a publisher's filter, to the session's own alone.
+        ToItsOwn,
+        /// As its publisher's plain way says, to the links alone, where the session has none of its own.
+        Bare,
+    }
+
+    /// One droppable put made as `way` says, beside a thread that takes the session after `points`
+    /// ([`beside_a_holder`]): whether the put's thread stood back, how long the put took, how many
+    /// heard it, and how many it was counted lost for.
+    #[cfg(all(feature = "send-wait", feature = "local-subscriber", wz_lays_puts))]
+    fn kept_from_its_own(points: usize, way: OwnPut) -> (bool, u64, usize, usize) {
+        use wz_capi_port::{FilteredPut, FilteredWrite};
+        use wz_session_core::publish_options::{QosLevels, WriteOwn};
+
+        in_one_order(move |sim| {
+            let world = Linked::up_with(sim, 1, HeldPublishDrop::HeldFaces, |config| {
+                config.tx_queue.wait_before_drop_us = 10_000;
+            });
+            let listener: &IpEngine = &world.listener;
+            let own = (!matches!(way, OwnPut::Bare)).then(|| counting(listener, DOWN));
+            let opts = PublishOptions::put().with_congestion_control(CongestionControl::Drop);
+            let plain = opts.clone().plain_put_params().expect("a plain put");
+            let (_hold, filter) = super::super::plain_put::way_with(listener, DOWN, plain, |_| {
+                sim.turns_to_rest();
+            });
+            sim.turns_to_rest();
+            let put = || match way {
+                OwnPut::Written => FilteredPut::Sent(listener.publish_on_wire_all(
+                    DOWN,
+                    &WireKey::literal(),
+                    b"v",
+                    &opts,
+                )),
+                OwnPut::Published => {
+                    listener.publish_filtered(filter, b"v", FilteredWrite::Options(&opts))
+                }
+                OwnPut::ToItsOwn => listener.publish_filtered(
+                    filter,
+                    b"v",
+                    FilteredWrite::Options(&opts.clone().with_locality(Locality::SessionLocal)),
+                ),
+                OwnPut::Bare => listener.publish_filtered(
+                    filter,
+                    b"v",
+                    FilteredWrite::Bare(
+                        super::super::facts_of(QosLevels::of_plain(&plain)),
+                        WriteOwn::NONE,
+                    ),
+                ),
+            };
+            let (stood, took_ns, came_to) = beside_a_holder(sim, listener, points, put);
+            assert!(
+                matches!(
+                    came_to,
+                    FilteredPut::Sent(Ok(_) | Err(FanoutError::HeldConduit))
+                ),
+                "{way:?} {points}: {came_to:?}"
+            );
+            let heard = world.heard(sim)[0] + own.map_or(0, |own| own.load(Ordering::SeqCst));
+            let lost = listener.messages_lost().expect("no call of the session's");
+            (
+                stood,
+                took_ns,
+                heard,
+                usize::try_from(lost).expect("a put is lost to two at most"),
+            )
+        })
+    }
+
+    /// A droppable put is answered within its one wait before a drop wherever another thread took the
+    /// session from it, whoever it is meant for: the session's own subscribers among them, and the links
+    /// whether its publisher's filter or none names it. Each it was meant for heard it, or it is counted
+    /// lost for that one, or once where nothing of it was decided. CONTROL: in some order it was heard
+    /// by all of them, and for the session's own in some it was not. Turned red by a take with no bound
+    /// before the calls of the session's own subscribers (`Session::hand_to_subscribers`), or by the
+    /// take that decides a put no link is sent (`Session::decide_in_turn`).
+    #[cfg(all(feature = "send-wait", feature = "local-subscriber", wz_lays_puts))]
+    #[test]
+    fn a_droppable_put_to_its_own_is_answered_in_its_wait_though_the_session_is_kept_from_it() {
+        /// The put's wait, a look, and the two turns of the clock a wait may end within.
+        const MOST_NS: u64 = 13_000_000;
+        let (mut late, mut told) = (Vec::new(), Vec::new());
+        for (way, meant) in [
+            (OwnPut::Written, 2),
+            (OwnPut::Published, 2),
+            (OwnPut::ToItsOwn, 1),
+            (OwnPut::Bare, 1),
+        ] {
+            let (mut whole, mut lost_some) = (false, false);
+            for points in 0.. {
+                let (stood, took_ns, heard, lost) = kept_from_its_own(points, way);
+                assert!(
+                    heard + lost == meant || (heard, lost) == (0, 1),
+                    "{way:?} {points}: {heard} heard, {lost} lost"
+                );
+                whole |= heard == meant;
+                lost_some |= lost > 0;
+                if took_ns > MOST_NS {
+                    late.push((way, points, took_ns / 1_000));
+                }
+                if !stood {
+                    break;
+                }
+            }
+            told.push((way, whole, lost_some));
+        }
+        assert!(late.is_empty(), "answered late (way, points, us): {late:?}");
+        for (way, whole, lost_some) in told {
+            let kept_from = lost_some || matches!(way, OwnPut::Bare);
+            assert!(whole && kept_from, "CONTROL: {way:?}: {whole} {lost_some}");
+        }
+    }
+
+    /// What a run of [`a_droppable_put_is_answered_in_its_wait_wherever_the_session_is_kept_from_it`]
+    /// came to: whether the put's thread stood back, how many points it passed where its world asked,
+    /// how long the put took, what it was answered, and whether its client heard it.
+    #[cfg(all(feature = "send-wait", wz_lays_puts))]
+    type KeptFrom = (bool, usize, u64, Result<usize, FanoutError>, bool);
+
+    /// What the put kept from the session states ([`kept_from_the_session`]).
+    #[cfg(all(feature = "send-wait", wz_lays_puts))]
+    #[derive(Clone, Copy, Debug)]
+    enum States {
+        /// Nothing.
+        Nothing,
+        /// An admission retry of two further passes, a millisecond apart.
+        #[cfg(feature = "admission-retry")]
+        ARetry,
+        /// The client's node, as a set sent to whole or to none.
+        #[cfg(feature = "publish-targets")]
+        ASetOfNodes,
+    }
+
+    /// One droppable put that states `states`, on a link that has room, or after `ahead` puts left it
+    /// none, while another thread takes the session after the put passed `points` and runs no more until
+    /// it answered, or for a hundred milliseconds: what it came to ([`KeptFrom`]). `None` for `points`
+    /// has nothing take the session, and says after how many puts the link has none.
+    #[cfg(all(feature = "send-wait", wz_lays_puts))]
+    fn kept_from_the_session(
+        points: Option<usize>,
+        ahead: Option<usize>,
+        states: States,
+    ) -> KeptFrom {
+        use super::super::sim::room_again;
+
+        const WAIT_US: u64 = 10_000;
+        in_one_order(move |sim| {
+            let world = Linked::up_with(sim, 1, HeldPublishDrop::HeldFaces, |config| {
+                config.batch_size = u16::try_from(BATCH).expect("a batch a wire length holds");
+                config.tx_queue.wait_before_drop_us = WAIT_US;
+                config.tx_queue.sizes = [2; wz_session_core::qos::Priority::NUM];
+            });
+            let listener: &IpEngine = &world.listener;
+            let port = (world.endpoint.trim_start_matches("tcp/").parse()).expect("an address");
+            let client = sim
+                .dialled_from(super::super::sim::host(3), port)
+                .expect("the client dialled");
+            let droppable = || put_of(listener, &LONG[..BATCH / 2], CongestionControl::Drop);
+            let waited = Arc::new(AtomicUsize::new(0));
+            let mut puts = 0;
+            if ahead.is_some() {
+                sim.withhold_room(client);
+                let waited = Arc::clone(&waited);
+                sim.beside_withheld_room(move || {
+                    waited.fetch_add(1, Ordering::SeqCst);
+                });
+            }
+            for _ in 0..ahead.unwrap_or(0) {
+                if waited.load(Ordering::SeqCst) != 0 {
+                    break;
+                }
+                assert_eq!(droppable(), Ok(0), "put {puts}");
+                puts += 1;
+            }
+            let Some(points) = points else {
+                room_again(client);
+                sim.turns_to_rest();
+                return (false, puts, 0, Ok(0), false);
+            };
+            #[cfg(feature = "publish-targets")]
+            let node = [super::super::put_targets::padded(
+                super::super::config_zid(0xc1).expect("the client's id"),
+            )];
+            let stating = || {
+                let opts = PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Drop);
+                let opts = match states {
+                    States::Nothing => opts,
+                    #[cfg(feature = "admission-retry")]
+                    States::ARetry => opts.with_admission_retry(
+                        wz_session_core::admission_retry::AdmissionRetry::new(2, 1_000)
+                            .expect("two further passes"),
+                    ),
+                    #[cfg(feature = "publish-targets")]
+                    States::ASetOfNodes => opts.with_target_nodes(
+                        wz_session_core::peer_target::TargetNodes::new(&node)
+                            .expect("a set of one node"),
+                    ),
+                };
+                let payload = &LONG[..BATCH / 2];
+                listener.publish_on_wire_all(DOWN, &WireKey::literal(), payload, &opts)
+            };
+            let (stood, took_ns, own) = beside_a_holder(sim, listener, points, stating);
+            if ahead.is_some() {
+                room_again(client);
+            }
+            let heard = world.heard(sim)[0];
+            let lost = listener.messages_lost().expect("no call of the session's");
+            let lost = usize::try_from(lost).expect("one put is lost once");
+            assert_eq!(
+                heard + lost,
+                puts + 1,
+                "{states:?} {points} {ahead:?}: {heard} heard, {lost} lost, {own:?}"
+            );
+            (stood, puts, took_ns, own, lost == 0)
+        })
+    }
+
+    /// A droppable put is answered within its one wait before a drop, and a look beside it, wherever it
+    /// stood as another thread took the session and runs no more: as it begins, where a full link has it
+    /// wait, and as it is counted; and as one that states a retry or a set of nodes asks whether the
+    /// session refuses it, between its passes, and under its promises. It is heard, or counted lost once.
+    /// CONTROL: in some order it was not heard, and on a link that has room in some it was. Turned red by a
+    /// take of the session that no time bounds on the put's way (`Session::live_in_turn`,
+    /// `Session::count_dropped_on`, `Session::refuses_retry`, `Session::writes_owed_between`,
+    /// `Session::faces_still_reached`).
+    #[cfg(all(feature = "send-wait", wz_lays_puts))]
+    #[test]
+    fn a_droppable_put_is_answered_in_its_wait_wherever_the_session_is_kept_from_it() {
+        /// The put's wait, a look, and the two turns of the clock a wait may end within.
+        const MOST_NS: u64 = 13_000_000;
+        /// What the pauses of a stated retry, which its caller asks for, take beside them.
+        const PAUSES_NS: u64 = 4_000_000;
+        // The put the link has no room for is the one after those it took.
+        let took = kept_from_the_session(None, Some(64), States::Nothing).1;
+        assert!((1..64).contains(&took), "CONTROL: {took} puts were taken");
+        let (mut late, mut runs) = (Vec::new(), Vec::new());
+        for (states, most_ns) in [
+            (States::Nothing, MOST_NS),
+            #[cfg(feature = "admission-retry")]
+            (States::ARetry, MOST_NS + PAUSES_NS),
+            #[cfg(feature = "publish-targets")]
+            (States::ASetOfNodes, MOST_NS),
+        ] {
+            for ahead in [None, Some(took - 1)] {
+                let mut came_to = [0; 2];
+                for points in 0.. {
+                    let (stood, _, took_ns, own, heard) =
+                        kept_from_the_session(Some(points), ahead, states);
+                    came_to[usize::from(heard)] += 1;
+                    if took_ns > most_ns {
+                        late.push((states, ahead, points, took_ns / 1_000, own));
+                    }
+                    if !stood {
+                        break;
+                    }
+                }
+                runs.push((came_to, ahead, states));
+            }
+        }
+        assert!(
+            late.is_empty(),
+            "answered late (statement, puts ahead, points, us, answer): {late:?}"
+        );
+        for ([unheard, heard], ahead, states) in runs {
+            let sent = ahead.is_some() || heard > 0;
+            assert!(
+                unheard > 0 && sent,
+                "CONTROL: {states:?} {ahead:?}: {heard} heard"
+            );
+        }
+    }
+
+    /// A droppable put that waited for its link's room, and finds the link's place held by a thread
+    /// that runs no more once it comes back to it, is answered within what is left of its one wait, laid for
+    /// the link and heard there once, whether its link keeps the rest of its fragments or none left.
+    /// CONTROL: it waited for the room, and found the place held. Turned red by a pass after the first that
+    /// waits for the place with no bound (`Session::pass_of`), which leaves the two threads waiting for
+    /// each other, or by one that lays nothing.
+    #[cfg(wz_lays_puts)]
+    #[test]
+    fn a_droppable_put_back_from_a_wait_for_room_waits_for_its_turn_in_what_is_left() {
+        use wz_runtime_coop::ClockSource;
+
+        const WAIT_US: u64 = 10_000;
+        for bytes in [BATCH / 2, LONG.len()] {
+            drawn_schedules(move |sim| {
+                let world = Linked::up_with(sim, 1, HeldPublishDrop::HeldFaces, |config| {
+                    config.batch_size = u16::try_from(BATCH).expect("a batch a wire length holds");
+                    config.tx_queue.wait_before_drop_us = WAIT_US;
+                    config.tx_queue.sizes = [2; wz_session_core::qos::Priority::NUM];
+                });
+                let listener: &IpEngine = &world.listener;
+                let order = order_heard(&world.clients[0]);
+                sim.turns_to_rest();
+                let port = (world.endpoint.trim_start_matches("tcp/").parse()).expect("an address");
+                let client = sim
+                    .dialled_from(super::super::sim::host(3), port)
+                    .expect("the client dialled");
+                sim.withhold_room(client);
+                let (waits, held) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+                let waited = Arc::new(AtomicUsize::new(0));
+                sim.beside_withheld_room({
+                    let (waits, held) = (Arc::clone(&waits), Arc::clone(&held));
+                    let waited = Arc::clone(&waited);
+                    move || {
+                        waited.fetch_add(1, Ordering::SeqCst);
+                        waits.unpark();
+                        held.park();
+                    }
+                });
+                sim.room_again_at(client, sim.clock().now_us() + 100);
+                let answered = Parker::new();
+                let puts = scope(|threads| {
+                    let holder = threads.spawn(|| {
+                        waits.park();
+                        holding(listener, || {
+                            held.unpark();
+                            answered.park();
+                        });
+                    });
+                    let mut puts = 0;
+                    while waited.load(Ordering::SeqCst) == 0 {
+                        assert!(puts < 64, "CONTROL: a put waited");
+                        let own = put_of(listener, &LONG[..bytes], CongestionControl::Drop);
+                        assert_eq!(own, Ok(0), "put {puts} of {bytes}");
+                        puts += 1;
+                    }
+                    answered.unpark();
+                    holder.join();
+                    puts
+                });
+                assert!(found_held(listener) > 0, "CONTROL: the place was held");
+                let given_us = listener.takes.turns_given_us.load(Ordering::SeqCst);
+                assert!(given_us <= WAIT_US, "{bytes}: given {given_us} us more");
+                sim.turns_to_rest();
+                assert_eq!(*order.lock(), vec![(b'l', bytes); puts], "{bytes}");
+            });
+        }
+    }
+
+    /// A droppable put whose link keeps the rest of its fragments, and that comes back from the wait for
+    /// room to a link whose place a thread holds that runs no more, is told the close of a session that
+    /// closes as it waits for that place, before that thread lets go. CONTROL: it waited for the room, and found the place
+    /// held. Turned red by a put that waits for its chain's place with no bound beside a close as it does
+    /// else (`FaceLeg::has_begun`), which leaves the two threads waiting for each other.
+    #[cfg(wz_lays_puts)]
+    #[test]
+    fn a_droppable_put_back_from_a_wait_for_room_beside_a_close_is_told_it() {
+        use wz_runtime_coop::ClockSource;
+
+        drawn_schedules(|sim| {
+            let world = Linked::up_with(sim, 1, HeldPublishDrop::HeldFaces, |config| {
+                config.batch_size = u16::try_from(BATCH).expect("a batch a wire length holds");
+                config.tx_queue.wait_before_drop_us = 10_000;
+                config.tx_queue.sizes = [2; wz_session_core::qos::Priority::NUM];
+            });
+            let listener: &IpEngine = &world.listener;
+            let port = (world.endpoint.trim_start_matches("tcp/").parse()).expect("an address");
+            let client = sim
+                .dialled_from(super::super::sim::host(3), port)
+                .expect("the client dialled");
+            sim.withhold_room(client);
+            let (waits, held) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+            let waited = Arc::new(AtomicUsize::new(0));
+            sim.beside_withheld_room({
+                let (waits, held) = (Arc::clone(&waits), Arc::clone(&held));
+                let waited = Arc::clone(&waited);
+                move || {
+                    waited.fetch_add(1, Ordering::SeqCst);
+                    waits.unpark();
+                    held.park();
+                }
+            });
+            sim.room_again_at(client, sim.clock().now_us() + 100);
+            let (closes, answered) = (Parker::new(), Parker::new());
+            let own = scope(|threads| {
+                let holder = threads.spawn(|| {
+                    waits.park();
+                    holding(listener, || {
+                        held.unpark();
+                        // The put waits for this place by now, as it finds it held before the close.
+                        while found_held(listener) == 0 {
+                            Parker::new().park_timeout_ns(1_000);
+                        }
+                        closes.unpark();
+                        answered.park();
+                    });
+                });
+                let closer = threads.spawn(|| {
+                    closes.park();
+                    wz_capi_port::SessionDrive::close(listener);
+                });
+                let own = (0..64).find_map(|_| {
+                    let own = put_of(listener, &LONG, CongestionControl::Drop);
+                    (waited.load(Ordering::SeqCst) > 0).then_some(own)
+                });
+                answered.unpark();
+                holder.join();
+                closer.join();
+                own.expect("CONTROL: a put waited")
+            });
+            assert!(found_held(listener) > 0, "CONTROL: the place was held");
+            assert_eq!(own, Err(FanoutError::SessionClosed), "told the close");
         });
     }
 

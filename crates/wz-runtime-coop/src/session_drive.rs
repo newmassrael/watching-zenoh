@@ -440,6 +440,8 @@ impl AfterUnit {
 pub struct WalkedBy {
     #[cfg(any(test, wz_readers_wait))]
     waits_next: bool,
+    #[cfg(feature = "session-unicast-accept")]
+    awaited: bool,
 }
 
 impl WalkedBy {
@@ -448,13 +450,43 @@ impl WalkedBy {
     pub const READER: Self = Self {
         #[cfg(any(test, wz_readers_wait))]
         waits_next: false,
+        #[cfg(feature = "session-unicast-accept")]
+        awaited: false,
     };
 
     /// A reader whose next act on the link, where the link tells of no input, is a wait on its socket
     /// that input already there ends at once (a level-triggered one), or a read of it. What the link does
     /// not know may be left to that wait: none is lost by it.
     #[cfg(any(test, wz_readers_wait))]
-    pub const WAITER: Self = Self { waits_next: true };
+    pub const WAITER: Self = Self {
+        waits_next: true,
+        #[cfg(feature = "session-unicast-accept")]
+        awaited: false,
+    };
+
+    /// The same reader, `awaited` saying whether another link it reads waits for a receive buffer of
+    /// the pool they share (`SessionDatagramLink::waits_for_buffer`): the walk then ends where its link
+    /// gives its buffer back, so the reader turns to the one that waits before this one takes a buffer
+    /// again. Gone on with, a link whose peer keeps sending would take the buffer it just gave back,
+    /// and the other would find none for as long as that peer sends.
+    #[cfg(feature = "session-unicast-accept")]
+    #[must_use]
+    pub const fn awaited(mut self, awaited: bool) -> Self {
+        self.awaited = awaited;
+        self
+    }
+
+    /// Whether the walk ends where its link gives its buffer back ([`Self::awaited`]).
+    #[cfg(feature = "session-unicast-accept")]
+    pub(crate) const fn leaves_buffer(self) -> bool {
+        self.awaited
+    }
+
+    /// Never: the links of a session that only dials hold their buffers for their life.
+    #[cfg(not(feature = "session-unicast-accept"))]
+    pub(crate) const fn leaves_buffer(self) -> bool {
+        false
+    }
 
     /// Whether the reader waits on the link's socket next ([`Self::WAITER`]).
     #[cfg(any(test, wz_readers_wait))]
@@ -709,6 +741,15 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// Told once. The provided form answers `false`: a datagram comes whole.
     fn part_came(&self) -> bool {
         false
+    }
+
+    /// What the link holds so far of the unit [`Self::part_came`] told of, without what frames it, where
+    /// its bytes read before they are all there: lent until the link's next receive, and not a unit it is
+    /// to be told is over. The provided form answers none, as a link does whose framing says what a unit
+    /// is once it is whole.
+    #[cfg(feature = "hears-parts")]
+    fn held_part(&self) -> Option<HeldUnit> {
+        None
     }
 
     /// Whether the link holds input the next step reads without a wait: a whole batch read
@@ -1100,6 +1141,70 @@ pub trait SessionWake: Send + Sync {
     }
 }
 
+/// The sends that sleep on one bell ([`LinkWaits::bell`]), kept under a lock of who rings it. A wait
+/// that finds the bell takes it from the others, so each that wakes rings it again until none of those
+/// the ring was for is left.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[derive(Default)]
+pub struct BellSleepers {
+    /// How many times it was rung, wrapped round.
+    rings: u32,
+    /// How many sleep.
+    asleep: u32,
+    /// How many of those the last ring is still to wake.
+    unrung: u32,
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl BellSleepers {
+    /// None asleep and nothing rung.
+    pub const fn none() -> Self {
+        Self {
+            rings: 0,
+            asleep: 0,
+            unrung: 0,
+        }
+    }
+
+    /// How many times it was rung: a sleep made after this was read sleeps past no ring where it
+    /// stands unchanged.
+    pub fn rings(&self) -> u32 {
+        self.rings
+    }
+
+    /// Count a ring: whether any sleeps, for whom the caller makes the bell ready.
+    #[must_use]
+    pub fn ring(&mut self) -> bool {
+        self.rings = self.rings.wrapping_add(1);
+        self.unrung = self.asleep;
+        self.asleep != 0
+    }
+
+    /// Count a send that is about to sleep: the rings so far, which [`Self::wakes`] is told.
+    pub fn sleeps(&mut self) -> u32 {
+        self.asleep = self.asleep.saturating_add(1);
+        self.rings
+    }
+
+    /// Count out a send that slept since `rings`: whether the bell, which it took if it found it, is
+    /// to be made ready again.
+    #[must_use]
+    pub fn wakes(&mut self, rings: u32) -> bool {
+        self.asleep = self.asleep.saturating_sub(1);
+        if self.rings != rings {
+            self.unrung = self.unrung.saturating_sub(1);
+        }
+        self.owes_a_ring()
+    }
+
+    /// Whether one that slept as the bell was rung is still to wake, which a wait that took the bell
+    /// and is counted in no sleep here rings again for.
+    #[must_use]
+    pub fn owes_a_ring(&self) -> bool {
+        self.unrung != 0
+    }
+}
+
 /// A wake whose waker owns what it wakes (a count of its own, as `Arc`'s waker keeps): what a
 /// stack whose wake is not a handle of the system's makes. Any clone of its waker may outlive it.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -1297,6 +1402,12 @@ const fn face_tag(row: usize) -> u16 {
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub const LOOK_US: u64 = 1_000;
 
+/// Whether a link of this build may be left owing its stack the rest of what it was handed, so that a
+/// wait of the session's may ask for its room ([`LinkWait::room`]): a stack that keeps something of its own
+/// to tell of room keeps it only where this says so.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub const LINKS_OWE: bool = cfg!(wz_link_owes);
+
 /// A wait's bound in microseconds ([`LinkWaits::wait`]) as the whole milliseconds a platform's
 /// wait takes: rounded up, so the wait never ends short of the due it was read off and a bound
 /// under a millisecond is no look of no time; past what a `u32` holds, its most.
@@ -1385,31 +1496,41 @@ pub trait LinkWaits: Send + Sync {
         true
     }
 
-    /// Whether a sleep that names the room of `on` among what it waits for, beside this stack's bell
-    /// ([`Self::bell`]) where threads send, lasts until that room comes, so its caller bounds it at its
-    /// own due and not at a look: `false` for a stack whose wait ends before it whatever the link
-    /// takes, and where the sleep would take from another wait what that one is woken by. The
-    /// provided form is that of a stack whose every wait for room does ([`Self::waits_for_room`]).
-    fn parks_for_room(&self, on: WaitOn) -> bool {
+    /// Whether a sleep that names the room of `on` among what it waits for lasts until that room
+    /// comes, so its caller bounds it at its own due and not at a look: `false` for a stack whose wait
+    /// ends before it whatever the link takes, and where the sleep would take from another wait what
+    /// that one is woken by. `apart` says it takes nothing of the session's reader: it names this
+    /// stack's bell ([`Self::bell`]), or no other thread waits. The provided form is that of a stack
+    /// whose every wait for room does ([`Self::waits_for_room`]).
+    fn parks_for_room(&self, on: WaitOn, apart: bool) -> bool {
+        let _ = apart;
         self.waits_for_room(on)
     }
 
     /// A wake of this stack's, made once for a session at its open: a handle a wait over the
     /// session's links names beside them ([`WaitOn::Wake`]), and the waker any thread makes it
     /// ready with. `None` for a stack that has none, whose waits a wake beside them bounds at a
-    /// look instead. Refused where the heap had no room for one the stack would have made. The
-    /// provided form has none.
-    fn wake(&self) -> Result<Option<Self::Wake>, HeapRefused> {
+    /// look instead; one the stack makes and did not is refused ([`WakeRefused`]) and never `None`.
+    /// The provided form has none.
+    fn wake(&self) -> Result<Option<Self::Wake>, WakeRefused> {
         Ok(None)
     }
 
     /// A second wake of this stack's, made once for a session at its open beside [`Self::wake`]: the
     /// one the sends that wait for their links' room at once share, which the session's reader names in
     /// none of its waits, as a wait that names a wake takes it from the others. `None` for a stack
-    /// that has none, whose waiting sends look again after a look ([`LOOK_US`]). The provided form has
-    /// none.
-    fn bell(&self) -> Result<Option<Self::Wake>, HeapRefused> {
+    /// that has none, whose waiting sends look again after a look ([`LOOK_US`]); refused as
+    /// [`Self::wake`] is. The provided form has none.
+    fn bell(&self) -> Result<Option<Self::Wake>, WakeRefused> {
         Ok(None)
+    }
+
+    /// Of a stack that rings [`Self::bell`] itself, for the sends that sleep in its waits, whether one
+    /// of those the last ring was for is still to wake: the bell is that one's until it did, and a send
+    /// that waited beside it takes it from no wait of its own. `None`, the provided form's, where the
+    /// session alone rings it.
+    fn bell_owed(&self) -> Option<bool> {
+        None
     }
 
     /// Wait for `wake`, one of this stack's own ([`Self::wake`]), for at most `within_us`
@@ -1437,6 +1558,13 @@ pub trait LinkWaits: Send + Sync {
     /// wake of these wakes it no more, since what it is for is looked at after that wait ends. The
     /// provided form does nothing, as a stack that names no waker beside its links.
     fn beside_waited(&self) {}
+
+    /// The close of the session these waits are of began: each bounded wait made from now on ends on
+    /// the host's time as well as on the session's clock. The program may move that clock itself and
+    /// move it no more until the close it called returns, which would leave a wait past a look
+    /// ([`LOOK_US`]) to what it names alone. Called by the close ahead of its first wait. The provided
+    /// form does nothing, as a stack whose waits the host's time ends.
+    fn close_began(&self) {}
 
     /// Whether an entry of `on` that names a link of this stack's already has what it waits for,
     /// without waiting; each asked that has not keeps this stack's wake, so what comes for it later
@@ -1688,6 +1816,29 @@ impl Drop for AnySet {
     }
 }
 
+/// Why a stack that makes the wakes of a session ([`LinkWaits::wake`], [`LinkWaits::bell`]) made none:
+/// a session opened without one would look for its room and its calls by the clock for its whole life,
+/// so its open is refused.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeRefused {
+    /// The heap had no room for it.
+    Heap,
+    /// The system made none of what the wake is made of: on a POSIX host, a descriptor.
+    #[cfg(unix)]
+    NoWait {
+        /// The system's code.
+        code: u32,
+    },
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl From<HeapRefused> for WakeRefused {
+    fn from(_: HeapRefused) -> Self {
+        Self::Heap
+    }
+}
+
 /// Why a stack's waits could not keep what the handles of a session's links take
 /// ([`LinkWaits::hold_links`]). Nothing was kept.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -1772,6 +1923,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
 
     fn part_came(&self) -> bool {
         (**self).part_came()
+    }
+
+    #[cfg(feature = "hears-parts")]
+    fn held_part(&self) -> Option<HeldUnit> {
+        (**self).held_part()
     }
 
     fn holds_input(&self) -> bool {
@@ -1938,6 +2094,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).part_came()
     }
 
+    #[cfg(feature = "hears-parts")]
+    fn held_part(&self) -> Option<HeldUnit> {
+        (**self).held_part()
+    }
+
     fn holds_input(&self) -> bool {
         (**self).holds_input()
     }
@@ -2100,6 +2261,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn part_came(&self) -> bool {
         (**self).part_came()
+    }
+
+    #[cfg(feature = "hears-parts")]
+    fn held_part(&self) -> Option<HeldUnit> {
+        (**self).held_part()
     }
 
     fn holds_input(&self) -> bool {
@@ -6165,12 +6331,28 @@ impl<
                 }
             }
             None if !turn.ready() => return TakeEnd::Nothing,
+            // A walk that served the session's time let go of its unit, and the buffer with it.
+            None if on && rest.by.leaves_buffer() => {
+                core::hint::cold_path();
+                return TakeEnd::Nothing;
+            }
             None => {
                 let Some(unit) = self.link.next_unit() else {
                     core::hint::cold_path();
                     if let Some(cause) = self.link.lost() {
                         turn.lose(&mut self.engine, cause, on_event);
                     } else if self.link.part_came() {
+                        // Before the stamp, which the part is read by.
+                        #[cfg(feature = "hears-parts")]
+                        if on_event.hears_parts() {
+                            match self.link.held_part() {
+                                // SAFETY: the link stands, and receives nothing before this returns.
+                                Some(part) => {
+                                    turn.hear_part(unsafe { part.bytes() }, actions, on_event);
+                                }
+                                None => on_event.event(IterationEvent::PartComes),
+                            }
+                        }
                         // At an instant of its own: a callback may have run since the walk's.
                         ReadClock.stamp(actions);
                     }
@@ -7165,6 +7347,11 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
 
     fn part_came(&self) -> bool {
         self.0.part_came()
+    }
+
+    #[cfg(feature = "hears-parts")]
+    fn held_part(&self) -> Option<HeldUnit> {
+        self.0.held_part()
     }
 
     fn holds_input(&self) -> bool {
@@ -9361,6 +9548,12 @@ mod wake_budget_tests {
                 self.part.take()
             }
 
+            #[cfg(feature = "hears-parts")]
+            fn held_part(&self) -> Option<HeldUnit> {
+                // SAFETY: as above.
+                (!self.shut.get()).then(|| unsafe { HeldUnit::at(&self.unit, 0) })
+            }
+
             fn holds_input(&self) -> bool {
                 self.asked.set(self.asked.get() + 1);
                 self.left.get() != 0
@@ -9645,6 +9838,68 @@ mod wake_budget_tests {
                     assert_eq!(told, walked, "{units}");
                 });
                 assert_eq!(link.left.get(), units, "none was taken");
+            }
+        }
+
+        /// A take that finds a part of an answer tells a sink that hears parts of it, and no other sink;
+        /// one that no part came to tells nothing. Of a part its link cannot lend, that it came is told.
+        /// Turned red by a part told to a sink that hears none, by what the link held before told again,
+        /// or by a part that is not lent passed over.
+        #[cfg(feature = "hears-parts")]
+        #[test]
+        fn a_part_of_an_answer_is_told_to_a_sink_that_hears_parts() {
+            use wz_session_core::network_message::Answered;
+            use wz_session_core::wire_const::{FLAG_T_FRAME_R, N_MID_RESPONSE, T_MID_FRAME};
+
+            struct Hearing {
+                hears: bool,
+                told: Vec<Option<Answered>>,
+            }
+
+            impl EventSink for Hearing {
+                fn event(&mut self, event: IterationEvent<'_, '_>) {
+                    match event {
+                        IterationEvent::AnswerComes(answered) => self.told.push(Some(answered)),
+                        IterationEvent::PartComes => self.told.push(None),
+                        _ => {}
+                    }
+                }
+
+                fn hears_parts(&mut self) -> bool {
+                    self.hears
+                }
+
+                fn takes_units(&mut self, _begun: bool) {}
+            }
+
+            // The answer's head alone: its key and its value are still to come.
+            let part = alloc::vec![T_MID_FRAME | FLAG_T_FRAME_R, 0, N_MID_RESPONSE | 0x20, 9];
+            let answered = alloc::vec![Some(Answered::Request(9))];
+            for (hears, came, lent, told) in [
+                (true, true, true, answered),
+                (true, true, false, alloc::vec![None]),
+                (false, true, true, Vec::new()),
+                (true, false, true, Vec::new()),
+            ] {
+                let link = Whole::of_unit(0, part.clone());
+                link.part.set(came);
+                link.shut.set(!lent);
+                over(&link, |SessionPump { record, peer, .. }| {
+                    let mut sink = Hearing {
+                        hears,
+                        told: Vec::new(),
+                    };
+                    let mut read = FaceRead::over(PumpRx {
+                        session: &mut record.session,
+                        transport: &mut record.transport,
+                        peer,
+                        rest: TakeRest::default(),
+                    });
+                    for _ in 0..2 {
+                        read.walk(ReadInput::Resume, START_US / 1_000, &mut sink);
+                    }
+                    assert_eq!(sink.told, told, "hears {hears}, came {came}, lent {lent}");
+                });
             }
         }
 
@@ -10244,6 +10499,31 @@ mod wait_ms_tests {
         assert_eq!(wait_ms(most_us - 1), u32::MAX, "the last a u32 holds");
         assert_eq!(wait_ms(most_us + 1), u32::MAX, "one past it");
         assert_eq!(wait_ms(u64::MAX), u32::MAX, "past a u32, its most");
+    }
+}
+
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
+mod bell_sleepers_tests {
+    use super::BellSleepers;
+
+    /// A ring is for those asleep as it was made: each that wakes has it rung again until none of them
+    /// is left, and one that went to sleep after it is none of them. The CONTROL is a ring with none
+    /// asleep. Turned red by one that wakes and passes nothing on, or by one that slept after the ring
+    /// counted among those it was for.
+    #[test]
+    fn a_ring_is_passed_on_until_all_it_was_for_woke() {
+        let mut sleepers = BellSleepers::none();
+        assert!(!sleepers.ring(), "CONTROL: none asleep");
+        let first = sleepers.sleeps();
+        let second = sleepers.sleeps();
+        assert!(!sleepers.owes_a_ring());
+        assert!(sleepers.ring());
+        let late = sleepers.sleeps();
+        assert_eq!([first, second, late], [1, 1, 2]);
+        assert!(sleepers.wakes(late), "it took what was for the other two");
+        assert!(sleepers.wakes(first), "one is left");
+        assert!(!sleepers.wakes(second), "none is");
+        assert_eq!(sleepers.rings(), 2);
     }
 }
 

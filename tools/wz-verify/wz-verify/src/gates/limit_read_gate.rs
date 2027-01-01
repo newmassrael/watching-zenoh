@@ -57,6 +57,11 @@ pub const NOT_MOVED: &str =
 /// A read of a moved limit that may stay a read of the build. One line per allowed site.
 pub const ALLOWED: &[Site] = &[
     Site::new(
+        "crates/wz-session-core/src/filter_verdicts.rs",
+        "HAS_FAR",
+        "a constant that sizes the storage of the filters' words, near or apart, from the build's rows of each kind of filter; the session's limits hold the filters it admits to fewer",
+    ),
+    Site::new(
         "crates/wz-session-core/src/pubsub.rs",
         "_",
         "a build-time assertion on the storage the constant sizes: a fixed table's rows fit the u16 positions of the match cache",
@@ -173,18 +178,18 @@ pub const ALLOWED: &[Site] = &[
     ),
     Site::new(
         "crates/wz-session-core/src/link_restriction.rs",
-        "LISTENER_BASE",
-        "a constant that lays out the 64 link slots: the listeners' slots begin past one slot for each of the build's connect rows",
+        "_",
+        "the check that a build whose sets name links holds no more connect rows, ports or groups than each kind has link slots, which stops the build as it compiles",
     ),
     Site::new(
-        "crates/wz-session-core/src/link_restriction.rs",
-        "GROUP_BASE",
-        "a constant that lays out the 64 link slots: the groups' slots begin past the build's connect and listen rows",
+        "crates/wz-session-core/src/endpoint_tries.rs",
+        "HELD",
+        "a constant that sizes the record of a session's endpoints (EndpointTries), a row for each the build holds, storage laid out once for the build",
     ),
     Site::new(
-        "crates/wz-session-core/src/link_restriction.rs",
-        "GROUP_END",
-        "a constant that lays out the 64 link slots: the groups' slots end past one slot for each of the build's session groups",
+        "crates/wz-capi-pico/src/session_groups.rs",
+        "GROUP_ROWS",
+        "how many group rows a layer of a config holds, written before any session of it has limits; the open judges the count against the session's",
     ),
     Site::new(
         "crates/wz-capi-coop/src/engine/parked.rs",

@@ -10,7 +10,7 @@
 # with nm and loads it. The z_* / zc_* / ze_* functions are upstream zenoh-c's contract and
 # have no row; a change of what one does, as wz_capi_c.h states it, is a revision of meaning.
 family = "capi-c"
-released_majors = []
+released_majors = [1]
 
 [[revision]]
 revision = 1
@@ -774,6 +774,247 @@ passed over the byte before.
 A change of meaning, approved by the owner, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a set reserved byte tells a program this library lacks what it asked for: the owner approved this change on 2026-12-31.
 '''
 
+[[revision]]
+revision = 49
+major = 2
+records = ["advanced-put-answers-as-a-put-c", "closed-from-the-call-of-the-close-c", "config-disposition-one-byte-c", "entity-ids-of-a-stated-id-c", "lifecycle-answer-one-shape-c", "lost-link-told-under-refuse-c", "member-liveliness-one-byte-c", "members-by-width-c", "names-of-the-zext-twins-c", "no-room-is-full-c", "one-transport-end-c", "one-type-each-family-c", "one-value-by-its-code-c", "one-verdict-function-c", "received-takes-a-meta-c", "segment-piece-context-last-c", "sized-structs-c", "sized-structs-without-padding-c", "sources-are-closures-c", "storage-told-its-length-c", "structs-ordered-by-width-c", "structs-whole-on-each-width-c", "supervision-callback-closure-c", "supervision-expired-source-c", "supervision-expiry-lent-c", "transfer-bits-of-sixteen-c", "transfer-judge-states-a-value-c", "transfer-options-tell-by-bools-c", "transfer-send-takes-options-c", "types-of-the-zext-twins-c"]
+summary = '''
+`ze_advanced_publisher_put` answers a sample the session did not send with the code `z_publisher_put` gives
+for it: `Z_ESESSION_CLOSED` on a session that closed, `WZ_CAPI_C_E_VALUE_TOO_LARGE` for one too large to
+send, `Z_EGENERIC` for one that may not be dropped and that a link had no room for. Before, it answered
+`Z_OK` for each of these but one whose wait was over. `ze_advanced_publisher_delete` answers so too, with
+`Z_EGENERIC` on a session that closed, where it answered `Z_EINVAL` for every refusal. A sample dropped for
+congestion is `Z_OK` from both.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a caller is told of a sample that no node was sent, is the judgment of the owner's delegate, not of the owner.
+
+`z_session_is_closed` answers true from the call of `z_close` on, though that close may still wait for a
+callback of the session to return, which may ask this to end by it. Before, it answered false until that
+wait was over.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a callback can learn that the program is closing its session, as zenoh-c's can, is the judgment of the owner's delegate, not of the owner.
+
+`wz_capi_c_config_get_disposition` writes a `wz_capi_c_config_disposition_t`, a `uint8_t`, in place of an
+`int32_t`, and the four `WZ_CAPI_C_CONFIG_*` answers have that type. In C a call that hands an `int32_t`
+variable is still built, with a warning alone, and its upper 3 bytes stay garbage: declare the variable
+as a `wz_capi_c_config_disposition_t`.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+The entities of a session whose config states its `id`, or whose id is made of its address, are numbered
+from a place the open draws, as are those of a session in a group: `z_entity_global_id_eid` of one, and the
+numbers its declarations go to its peers by, differ from one open to the next. Before, such a session of
+links alone counted from 1, and one in a group from a place made of its id alone, so a publisher of a node
+that opened again was, to a subscriber, the one before it. A session whose id the open draws counts from 1
+where it joins no group.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that two lives of one node are told apart by the numbers of their entities, is the judgment of the owner's delegate, not of the owner.
+
+`wz_capi_c_lifecycle_read_t` is the struct the packet analysis library reads an answer into too, member
+for member and place for place. `kind`, with its type `wz_capi_c_lifecycle_kind_t`, is `uint8_t` in
+place of `int32_t` and lies after `closing`; `links`, `open` and `closing` lie 4 bytes
+earlier, the five flags and `zid` 3, and `reserved` is 5 bytes. The struct keeps its size, 96 bytes on a
+64-bit target and 80 on a 32-bit one. A program is built again.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+`z_put`, `z_delete`, `z_publisher_put` and `z_publisher_delete` answer `Z_EGENERIC` for a write that no link
+took and whose link or group was lost, or that was made while the session holds no transport, in a session
+that states `refuse` at `zext/policies/send-without-link`. Before, each answered `Z_OK` whatever the session
+states. Where the session states nothing the code is `Z_OK`, as zenoh-c's is. What `wz_capi_c.h` says of a
+write made with no link up in a session the application drives, that it is refused and counted, is of a
+session that states `refuse` alone.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a session that asks to be told of a write nobody was sent is told of it, is the judgment of the owner's delegate, not of the owner.
+
+`wz_capi_c_member_liveliness_t` and `wz_capi_c_group_event_kind_t` are `uint8_t` in place of `int`. In
+`wz_capi_c_member_options_t` `priority` lies where `liveliness` did, `liveliness` after it, and
+`reserved` is 7 bytes; the struct keeps its size, 40 bytes on a 64-bit target and 32 on a 32-bit one. A
+program is built again.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+The members of `wz_capi_c_event_t`, `wz_capi_c_link_cause_t` and `wz_capi_c_lifecycle_words_t` lie from the
+widest to the narrowest after `struct_size` and the pointers, with one reserved member at the end: `sequence`,
+`timestamp` and `source` before `kind`; `native` before `kind`; `generation` before `has_generation`. Their
+sizes are as they were, and the first two lie as `zext_event_t` and `zext_link_cause_t` do.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+Each function of this header has the name its pico ABI twin has after the prefix, and one that reads what an
+object holds is `_get_`. A function that states more than zenoh-c's options do is named as the call it
+makes, and the struct it states that in is `wz_capi_c_entity_options_t`, `wz_capi_c_publish_options_t`,
+`wz_capi_c_query_options_t` or `wz_capi_c_advanced_publisher_options_t`; what an offloaded subscriber counted
+is `wz_capi_c_offload_counts_t`. Every argument, answer and layout is what it was under the old name, and no
+old name is left.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+Where the library has no room for what a door makes, and where a program's buffer is short of a key, the
+answer is `WZ_CAPI_C_E_FULL` in place of `Z_EINVAL`: a config that found no room to be read, a verdict, its rows or its text (`wz_capi_c_config_validate` and the doors beside it,
+`wz_capi_c_config_get_acl_verdicts`), the info of `wz_capi_c_member_new`, and the buffer of
+`wz_capi_c_lifecycle_key`. `Z_EINVAL` is left for an argument no room would make right.
+A change of meaning, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+`wz_capi_c_transport_closed` says that a link of the program's transport is gone, for the cause it is handed,
+or by its peer where the cause is NULL. It takes the place of `wz_capi_c_transport_failed`, whose cause was
+required, and of the event of the number 1, a link's close: `wz_capi_c_transport_event` answers `Z_EINVAL` for 1,
+which names no event now. `WZ_CAPI_C_LINK_EVENT_WRITABLE` keeps its number.
+A break, approved by the owner, 2026-12-31: the owner approved this function on 2026-12-31
+
+Each family of constants has a type of its own and each constant that type, so a value of one is not
+taken for a value of another without being seen: `wz_capi_c_event_kind_t` and `wz_capi_c_event_source_t`
+(the `kind` and `source` of an event), `wz_capi_c_supervision_state_t` (what
+`wz_capi_c_supervision_get_state` returns) and `wz_capi_c_overload_t` (the `overload` of an offloaded
+subscriber's options and stats) are named here at the width the values had, and the constants of the
+clock's events, the links, their events, facts and causes and the drives are written with the types they
+had. `wz_capi_c_e2e_rollover_t` and `wz_capi_c_segment_rollover_t` are `uint8_t` in place of `int32_t`.
+The `open` and `send` of `wz_capi_c_transport_t` return `wz_capi_c_link_result_t`, which is the `int8_t`
+they returned.
+
+A flag is a `bool` in place of a `uint8_t`: `all_or_none`, `has_target`, a transfer event's `asks`, and
+what `wz_capi_c_supervision_get_healthy` returns. `faces_up` of `wz_capi_c_session_step_report_t` is
+`uint32_t`, the 2 bytes of `reserved` its own. No struct changes its size, and no constant its number.
+
+A constant with a type is no number to the preprocessor: a program that writes one in an `#if` compares
+it in C instead. A program is built again.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+A door that reads one value answers a code and writes the value to `out`, which holds zero on every error:
+`wz_capi_c_event_get_dropped` (`uint64_t`), `wz_capi_c_supervision_get_healthy`, `wz_capi_c_supervision_get_state`,
+`wz_capi_c_e2e_sender_get_next` and `wz_capi_c_segment_sender_get_next` returned the value, or whether there was one.
+`wz_capi_c_snapshot_poll` takes an `out_taken`, which may be null, and answers `Z_OK` whether or not one was taken.
+`WZ_CAPI_C_E_NOT_FOUND` says there is no value now: no checkpoint supervised, a number spent.
+The state that stood for no such checkpoint is gone: `Z_EINVAL` says it.
+A break, approved by the owner's delegate, 2027-01-01: a value that stands for "there is none" is read as a state by a program that does not know it, and a return that is the
+value says nothing of why there is none. Decided by the owner's delegate on 2027-01-01 for the final shape of the
+interface.
+
+`wz_capi_c_config_validate`, `wz_capi_c_config_validate_for_build` and `wz_capi_c_config_validate_topology`
+write their verdict as a `wz_capi_c_owned_config_verdict_t`, read a column at a time, in place of a string of
+one line a defect; the last takes the names of the nodes and the listeners outside the set as well. They are
+what `wz_capi_c_config_validate_rows`, `wz_capi_c_config_validate_for_build_rows` and
+`wz_capi_c_config_validate_topology_rows` were, which are gone with
+`wz_capi_c_config_validate_topology_with_external`. A program that showed the lines joins the variant and the
+message of each finding, and one that named a set alone hands NULL for its names and its outside listeners.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+`wz_capi_c_transport_received` takes a `wz_capi_c_datagram_meta_t` in place of the locator a datagram came from,
+and is the one function a program hands in what arrived with: `wz_capi_c_transport_received_meta` is gone. NULL
+states nothing of the bytes, as a stream has nothing to state.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+`wz_capi_c_segment_piece_fn` takes its context last, `(piece, len, context)`, as every other callback of
+this header does. The callback of `wz_capi_c_segment_sender_split` is written again.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+Thirteen structs of `wz_capi_c.h` that a program hands a door or has one fill take their size first:
+`struct_size`, a `size_t` the program sets to its `sizeof` of the struct. They are
+`wz_capi_c_segment_result_t`, `wz_capi_c_segment_put_options_t`, `wz_capi_c_member_options_t`,
+`wz_capi_c_event_t`, `wz_capi_c_lifecycle_words_t`, `wz_capi_c_lifecycle_read_t`, `wz_capi_c_identity_t`,
+`wz_capi_c_entity_options_t`, `wz_capi_c_publish_options_t`, `wz_capi_c_query_options_t`, `wz_capi_c_offload_options_t`,
+`wz_capi_c_offload_counts_t` and `wz_capi_c_time_base_t`; the owner approved this change on 2026-12-31.
+A door reads such a struct no further than its `struct_size` and writes one no further, setting
+`struct_size` to the bytes it wrote, and a `_default` function writes no further than the size it is
+handed. A `struct_size` short of the base, the members the struct has now, is `Z_EINVAL` with nothing
+written, and one past this build's struct with a byte of its tail set is `WZ_CAPI_C_E_UNSUPPORTED`. The
+base of `wz_capi_c_time_base_t` ends with `now_ns`: its `drop` may be left out. A program built with an
+earlier header that uses one of them is built again, setting `struct_size` where it calls.
+A break, approved by the owner, 2026-12-31: a struct whose size the program states can take a member later and break no program built before it; `struct_size` is the first member so that a function reads it whatever the program's struct holds after it, as in every other struct a program sizes.
+
+The thirteen structs of `wz_capi_c.h` that take their size first have no byte of padding: what was padding is a
+`reserved` member. A `reserved` member that is not zero in one a door reads is `WZ_CAPI_C_E_UNSUPPORTED`.
+The members of `wz_capi_c_lifecycle_words_t`, `wz_capi_c_lifecycle_read_t` and `wz_capi_c_identity_t`
+keep their names and types and lie in another order, one that leaves less of it to fill. A program that
+names the members needs only to be built again for this; one that fills a struct by the order of its
+members is written for the new one.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+A clock source and a resource source are handed over as closures. `wz_capi_c_clock_source_register` takes
+`(out_handle, read, drop, context)` and `wz_capi_c_snapshot_set_source` takes `(read, drop, context)`;
+the owner approved this change on 2026-12-31. `drop` may be NULL, and runs once with the context, after
+the last read has returned: when the clock is unregistered or its registry let go of, when another source
+takes the place of a source or it is cleared, and before the door returns when it refuses the clock or
+`read` is NULL. `wz_capi_c_clock_source_unregister` does not wait for a read that runs, and a clock may
+unregister itself, and a source clear itself, from inside its read.
+
+The two reads (`wz_capi_c_clock_read_fn`, `wz_capi_c_snapshot_source_fn`) take the context last and
+return `z_result_t`; the owner approved this change on 2026-12-31.
+
+The bits of a resource reading's `available` have a type, `wz_capi_c_snapshot_parts_t`, of `uint16_t` in
+place of `uint8_t`; the owner approved this change on 2026-12-31. `wz_capi_c_resource_reading_t` is 32
+bytes on every target, `reserved_size` filling `struct_size` to 8 on a 32-bit one; the second byte of
+`available` comes from `reserved`, and `reserved2` is named `reserved`. A reading with a reserved byte
+that is not zero, or a bit of `available` the library does not know, is taken as no answer. A program is
+built again.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+`wz_capi_c_time_base_new_in` and `wz_capi_c_transport_new_in` take the storage the object lies in with its
+length, and `wz_capi_c_time_base_storage_size` and `wz_capi_c_transport_storage_size` answer the bytes to
+give. The storage may start at any address and hold anything, a length short of the answer is refused with
+`Z_EINVAL`, and the storage is the program's to free once its own handle and every holder the header names
+let go, whether the table has a `drop` or not. `wz_capi_c_time_base_new`, `wz_capi_c_transport_new`,
+`wz_capi_c_time_base_storage_t`, `wz_capi_c_transport_storage_t`, `WZ_CAPI_C_TIME_BASE_STORAGE_SIZE`,
+`WZ_CAPI_C_TRANSPORT_STORAGE_SIZE` and `WZ_CAPI_C_TIME_BASE_STORAGE_INIT` are retired: they were told no
+length, so a library whose object had grown wrote past the storage of a program built before.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+The members of `wz_capi_c_resource_reading_t` and `wz_capi_c_transfer_endpoint_event_t` lie from the
+widest to the narrowest after `struct_size`, with one reserved member at the end:
+`heap_in_use` and `heap_high_water` before `available`, and `whole` and `whole_len` before `id`.
+`wz_capi_c_transfer_binding_options_t` has no reserved member and is 8 bytes on a 32-bit target, where it
+was 16. A `struct_size` of the event that ends before the struct does is refused, where one that ended before
+`key` was taken. The other sizes are as they were.
+A break, approved by the owner's delegate, 2026-12-31: decided under the owner's standing instruction of 2026-12-31.
+
+The reserved bytes at the end of `wz_capi_c_advanced_publisher_options_t`, `wz_capi_c_identity_t`,
+`wz_capi_c_offload_options_t`, `wz_capi_c_supervision_expiry_t`, `wz_capi_c_transfer_put_t` and
+`wz_capi_c_transport_t` are as many as
+the pointer width leaves: none of them is an empty word on a 32-bit target. A `struct_size` that ends before
+the last member of `wz_capi_c_transport_t`, `wz_capi_c_time_base_t` or `wz_capi_c_datagram_meta_t` is
+`Z_EINVAL`, where the members after the required ones could be left out.
+A break, approved by the owner's delegate, 2026-12-31: decided under the owner's standing instruction of 2026-12-31
+
+`wz_capi_c_supervision_set_hook` is retired and `wz_capi_c_supervision_set_callback` takes its place, with
+`(call, drop, context)`; the owner approved this change on 2026-12-31. The callback's type is
+`wz_capi_c_supervision_callback_fn`, and takes its context last, `(checkpoint, context)`. `drop` may be NULL, and runs once with the context, after the last call has
+returned: when another callback takes the place of this one or it is cleared, and before the door returns
+for a NULL `call`. The door waits for no call, and a callback may replace or clear itself from inside its
+call. A program that names the old door does not compile.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+`WZ_CAPI_C_EVENT_SOURCE_SUPERVISION_EXPIRED` is 0xFF00, the number the library has always written an
+expired checkpoint with. The header said 0xFF01, which is the number of a TLS connection ended before a
+stream, so a program that compared an event's `source` with the constant took no expiry for one. The library
+is as it was. A program that reads the constant is built again.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+The callback of `wz_capi_c_supervision_set_callback` is lent a `wz_capi_c_supervision_expiry_t`, which holds
+the checkpoint's number, in place of the number itself: `void (*)(const wz_capi_c_supervision_expiry_t *expiry,
+void *context)`. It reads `expiry->checkpoint`. The struct begins with its size and may grow at its end, so a
+later member asks for no other callback.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+The bits of a transfer event's `has` (`wz_capi_c_transfer_has_t`) are `uint16_t` in place of
+`uint8_t`, so that a bit past the eighth has a place. `wz_capi_c_transfer_endpoint_event_t` keeps its
+size: the second byte comes from its reserved bytes, `answer` moves to 83, `has` to 84 and `asks` to
+86. The bits keep their numbers. A program is built again.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31.
+
+`wz_capi_c_transfer_endpoint_judge` takes a value beside the reason, read with `WZ_CAPI_C_TRANSFER_ABORT_REASON_STATED`
+alone: the message is rejected for that value of the protocol's own. It takes the place of
+`wz_capi_c_transfer_endpoint_reject`, whose answers and samples it gives for the same value.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+`decides`, `judges` and `continues` of `wz_capi_c_transfer_endpoint_options_t` are `bool`, after its members of 32
+bits, and its reserved bytes are five at its end: it is 96 bytes on every target, where it was 104.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+`wz_capi_c_transfer_endpoint_send` takes a `wz_capi_c_transfer_send_options_t`, NULL for the defaults that
+`wz_capi_c_transfer_send_options_default` writes: the key of the message, read where `has_key` is true. It takes the
+place of `wz_capi_c_transfer_endpoint_send_keyed`, whose answers and samples it gives for the same key.
+A break, approved by the owner, 2026-12-31: the owner approved this function on 2026-12-31
+
+Three types of numbers have the names of their pico ABI twins after the prefix: the `kind` of
+`wz_capi_c_transfer_endpoint_event_t` is a `wz_capi_c_transfer_endpoint_event_kind_t`, its `end` is a
+`wz_capi_c_transfer_endpoint_end_t`, and the `kind` of `wz_capi_c_link_cause_t` is a
+`wz_capi_c_cause_kind_t`. Each is the `uint8_t` it was and the constants keep their names and numbers.
+The names these three types had are gone: a program that spells one spells its new name and is built
+again.
+A break, approved by the owner's delegate, 2026-12-31: decided under the owner's standing instruction of 2026-12-31
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]
@@ -1440,6 +1681,50 @@ the owner, 2026-12-04: no core name in the product; a package's release notes re
 '''
 approved_by = "the owner's delegate, 2026-12-15"
 
+[[correction]]
+revision = 13
+records = ["entity-links-revision-13-in-held-names-c"]
+summary = '''
+It moved to 13 for the two doors that state the links of a liveliness entity
+(`wz_capi_c_liveliness_declare_token_ext`, `wz_capi_c_liveliness_declare_subscriber_ext`), two
+new symbols taking the struct revision 12 states an entity's links in, in a build with
+`switch-doors`, which now names the liveliness capability as it names query and queryable.
+'''
+reason = '''
+decided under the owner's standing instruction of 2026-12-31: the words name a struct no header holds under that name any more, since each struct a program states options in is named _options_t
+'''
+approved_by = "the owner's delegate, 2026-12-31"
+
+[[correction]]
+revision = 18
+records = ["entity-links-revision-18-in-held-names-c"]
+summary = '''
+It moved to 18 for the door that states the links of a liveliness get
+(`wz_capi_c_liveliness_get_ext`), one new symbol taking the struct revision 12 states an entity's
+links in, in a build with `switch-doors` and `liveliness-get`.
+'''
+reason = '''
+decided under the owner's standing instruction of 2026-12-31: the words name a struct no header holds under that name any more, since each struct a program states options in is named _options_t
+'''
+approved_by = "the owner's delegate, 2026-12-31"
+
+[[correction]]
+revision = 30
+records = ["publisher-gate-revision-30-in-held-names-c"]
+summary = '''
+Each new link gated on the cache at an advanced publisher of the zenoh-c ABI (the
+link-history-gate capability): wz_capi_c_declare_advanced_publisher_ext is
+ze_declare_advanced_publisher with a struct of one more statement, whose link_history_ms
+above 0 keeps each link that comes up after the declaration from the publisher's puts until the
+publisher's cache queryable has answered a query that came over that link, or that many
+milliseconds have passed since it came up. Off, as in zenoh-c, link_history_ms set is
+WZ_CAPI_C_E_UNSUPPORTED.
+'''
+reason = '''
+decided under the owner's standing instruction of 2026-12-31: the words name a struct no header holds under that name any more, since each struct a program states options in is named _options_t
+'''
+approved_by = "the owner's delegate, 2026-12-31"
+
 [[symbol]]
 name = "wz_capi_c_abi_version"
 since = 1
@@ -1479,6 +1764,7 @@ since = 1
 [[symbol]]
 name = "wz_capi_c_config_validate_topology_with_external"
 since = 1
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_config_zenoh_link_scheme"
@@ -1499,6 +1785,7 @@ since = 1
 [[symbol]]
 name = "wz_capi_c_config_disposition"
 since = 2
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_closure_group_event"
@@ -1539,18 +1826,22 @@ since = 3
 [[symbol]]
 name = "wz_capi_c_group_event_kind"
 since = 3
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_group_event_member"
 since = 3
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_group_event_member_id"
 since = 3
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_group_group_id"
 since = 3
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_group_join"
@@ -1559,6 +1850,7 @@ since = 3
 [[symbol]]
 name = "wz_capi_c_group_leader"
 since = 3
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_group_loan"
@@ -1567,10 +1859,12 @@ since = 3
 [[symbol]]
 name = "wz_capi_c_group_local_member_id"
 since = 3
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_group_size"
 since = 3
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_group_subscribe"
@@ -1579,6 +1873,7 @@ since = 3
 [[symbol]]
 name = "wz_capi_c_group_view"
 since = 3
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_group_wait_for_view_size"
@@ -1627,18 +1922,22 @@ since = 3
 [[symbol]]
 name = "wz_capi_c_member_id"
 since = 3
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_member_info"
 since = 3
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_member_lease_ms"
 since = 3
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_member_liveliness"
 since = 3
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_member_loan"
@@ -1659,14 +1958,17 @@ since = 3
 [[symbol]]
 name = "wz_capi_c_config_validate_for_build_rows"
 since = 4
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_config_validate_rows"
 since = 4
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_config_validate_topology_rows"
 since = 4
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_config_verdict_drop"
@@ -1675,10 +1977,12 @@ since = 4
 [[symbol]]
 name = "wz_capi_c_config_verdict_finding_count"
 since = 4
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_config_verdict_len"
 since = 4
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_config_verdict_loan"
@@ -1687,26 +1991,32 @@ since = 4
 [[symbol]]
 name = "wz_capi_c_config_verdict_row_endpoint"
 since = 4
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_config_verdict_row_finding"
 since = 4
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_config_verdict_row_key"
 since = 4
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_config_verdict_row_message"
 since = 4
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_config_verdict_row_node"
 since = 4
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_config_verdict_row_variant"
 since = 4
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_internal_config_verdict_check"
@@ -1731,14 +2041,17 @@ since = 5
 [[symbol]]
 name = "wz_capi_c_e2e_sender_next"
 since = 5
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_e2e_sender_set"
 since = 5
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_e2e_sender_wrap"
 since = 5
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_internal_e2e_sender_check"
@@ -1751,10 +2064,12 @@ since = 5
 [[symbol]]
 name = "wz_capi_c_session_max_message_bytes"
 since = 6
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_config_device_requires"
 since = 7
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_clock_report"
@@ -1771,6 +2086,7 @@ since = 8
 [[symbol]]
 name = "wz_capi_c_event_dropped"
 since = 8
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_event_emit"
@@ -1783,6 +2099,7 @@ since = 8
 [[symbol]]
 name = "wz_capi_c_event_release"
 since = 8
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_snapshot_poll"
@@ -1799,6 +2116,7 @@ since = 8
 [[symbol]]
 name = "wz_capi_c_snapshot_size"
 since = 8
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_supervision_check"
@@ -1811,10 +2129,12 @@ since = 8
 [[symbol]]
 name = "wz_capi_c_supervision_healthy"
 since = 8
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_supervision_set_hook"
 since = 8
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_supervision_start"
@@ -1823,6 +2143,7 @@ since = 8
 [[symbol]]
 name = "wz_capi_c_supervision_state"
 since = 8
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_supervision_stop"
@@ -1847,50 +2168,62 @@ since = 11
 [[symbol]]
 name = "wz_capi_c_declare_publisher_ext"
 since = 12
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_declare_querier_ext"
 since = 12
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_declare_queryable_ext"
 since = 12
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_declare_subscriber_ext"
 since = 12
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_delete_ext"
 since = 12
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_entity_ext_default"
 since = 12
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_get_ext"
 since = 12
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_publish_ext_default"
 since = 12
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_put_ext"
 since = 12
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_query_ext_default"
 since = 12
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_liveliness_declare_subscriber_ext"
 since = 13
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_liveliness_declare_token_ext"
 since = 13
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_internal_segment_sender_check"
@@ -1919,6 +2252,7 @@ since = 14
 [[symbol]]
 name = "wz_capi_c_segment_sender_next"
 since = 14
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_segment_sender_put"
@@ -1927,6 +2261,7 @@ since = 14
 [[symbol]]
 name = "wz_capi_c_segment_sender_set"
 since = 14
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_segment_sender_split"
@@ -1943,14 +2278,17 @@ since = 17
 [[symbol]]
 name = "wz_capi_c_subscriber_offload_stats"
 since = 17
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_liveliness_get_ext"
 since = 18
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_config_time_base"
 since = 19
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_internal_time_base_check"
@@ -1979,18 +2317,22 @@ since = 19
 [[symbol]]
 name = "wz_capi_c_time_base_new"
 since = 19
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_config_acl_verdicts"
 since = 20
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_transport_new"
 since = 27
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_config_transport"
 since = 27
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_transport_received"
@@ -1999,6 +2341,7 @@ since = 27
 [[symbol]]
 name = "wz_capi_c_transport_received_meta"
 since = 27
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_transport_event"
@@ -2007,6 +2350,7 @@ since = 27
 [[symbol]]
 name = "wz_capi_c_transport_failed"
 since = 27
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_transport_accepted"
@@ -2035,6 +2379,7 @@ since = 27
 [[symbol]]
 name = "wz_capi_c_config_drive"
 since = 27
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_session_step"
@@ -2043,6 +2388,7 @@ since = 27
 [[symbol]]
 name = "wz_capi_c_declare_advanced_publisher_ext"
 since = 30
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_transfer_endpoint_storage_size"
@@ -2071,6 +2417,7 @@ since = 34
 [[symbol]]
 name = "wz_capi_c_transfer_endpoint_send_keyed"
 since = 34
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_transfer_endpoint_node_gone"
@@ -2151,7 +2498,244 @@ since = 35
 [[symbol]]
 name = "wz_capi_c_transfer_endpoint_reject"
 since = 36
+retired = 49
 
 [[symbol]]
 name = "wz_capi_c_transfer_endpoint_get_counts"
 since = 37
+
+[[symbol]]
+name = "wz_capi_c_config_get_acl_verdicts"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_config_get_device_requires"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_config_get_disposition"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_config_set_drive"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_config_set_time_base"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_config_set_transport"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_get_finding_count"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_get_row_count"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_get_row_endpoint"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_get_row_finding"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_get_row_key"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_get_row_message"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_get_row_node"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_get_row_variant"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_declare_advanced_publisher"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_declare_publisher"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_declare_querier"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_declare_queryable"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_declare_subscriber"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_delete"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_e2e_sender_get_next"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_e2e_sender_protect"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_e2e_sender_set_next"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_entity_options_default"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_event_advance"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_event_get_dropped"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_get"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_group_event_get_kind"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_group_event_get_member"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_group_event_get_member_id"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_group_get_id"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_group_get_leader"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_group_get_local_member_id"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_group_get_size"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_group_get_view"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_liveliness_declare_subscriber"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_liveliness_declare_token"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_liveliness_get"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_member_get_id"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_member_get_info"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_member_get_lease_ms"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_member_get_liveliness"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_publish_options_default"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_put"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_query_options_default"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_segment_sender_get_next"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_segment_sender_set_next"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_session_get_max_message_bytes"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_snapshot_get_size"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_subscriber_get_offload_counts"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_supervision_get_healthy"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_supervision_get_state"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_transport_closed"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_time_base_new_in"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_time_base_storage_size"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_transport_new_in"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_transport_storage_size"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_supervision_set_callback"
+since = 49
+
+[[symbol]]
+name = "wz_capi_c_transfer_send_options_default"
+since = 49

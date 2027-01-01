@@ -2293,9 +2293,7 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl crate::sized::SizedOut for zext_advanced_subscriber_losses_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_advanced_subscriber_losses_t);
 
 /// The samples an advanced subscriber lost that no miss listener was told of yet: a sample of no
 /// source (a timestamped source's, or one with neither) that it had no room to hold back and no cache
@@ -2309,7 +2307,7 @@ unsafe impl crate::sized::SizedOut for zext_advanced_subscriber_losses_t {
 /// short too is another, and counts one more.
 ///
 /// `Z_OK` and the count; `Z_ERR_NULL` for a NULL `out` or subscriber; `Z_EINVAL` for a
-/// `struct_size` short of the struct; `Z_ERR_SESSION_CLOSED` for a subscriber whose session went,
+/// `struct_size` short of the base; `Z_ERR_SESSION_CLOSED` for a subscriber whose session went,
 /// which retired it. A refusal writes nothing.
 ///
 /// # Safety
@@ -3026,7 +3024,7 @@ mod tests {
         }
     }
 
-    /// The losses door refuses a struct short of the struct `Z_EINVAL` and one of no subscriber
+    /// The losses door refuses a struct short of the base `Z_EINVAL` and one of no subscriber
     /// `Z_ERR_NULL`, writing nothing. Turned red by a door that reads the subscriber first.
     #[test]
     fn the_losses_door_refuses_a_short_struct_or_no_subscriber() {
@@ -3217,7 +3215,7 @@ mod tests {
     /// heartbeat's publisher, whatever their own rows name. A publisher whose row names none keeps
     /// none, and so does each part of it, though their rows name a set (the CONTROL). The `@adv`
     /// keys hold the session's zid and each publisher's id, and a session of a stated zid counts
-    /// its ids from a place it draws (`counts_apart` of the engine). So a first session of the same
+    /// its ids from a place it draws (`entities_from` of the engine). So a first session of the same
     /// zid, over an entropy source of the program's that gives both sessions the same bytes,
     /// declares the same publishers in the same order to learn the keys, for the second's key set.
     /// Turned red by a door that reads no row (`ze_declare_advanced_publisher`), a part declared
@@ -4721,7 +4719,7 @@ mod tests {
             release: Some(count_release),
             release_context: core::ptr::from_ref(released).cast_mut().cast(),
             overflow,
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         }
     }
 
@@ -5222,8 +5220,9 @@ mod tests {
             &sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE),
         );
         // SAFETY: the session is live; the read touches no context.
-        let code =
-            unsafe { zext_session_set_history_clock(loaned, Some(at_ten), core::ptr::null_mut()) };
+        let code = unsafe {
+            zext_session_set_history_clock(loaned, Some(at_ten), None, core::ptr::null_mut())
+        };
         assert_eq!(code, Z_OK);
         let put = || put_through_door(&publisher);
         assert_eq!(put(), Z_OK);
@@ -5233,7 +5232,8 @@ mod tests {
             "the sample took the clock's time"
         );
         // SAFETY: as above.
-        let code = unsafe { zext_session_set_history_clock(loaned, None, core::ptr::null_mut()) };
+        let code =
+            unsafe { zext_session_set_history_clock(loaned, None, None, core::ptr::null_mut()) };
         assert_eq!(code, Z_OK);
         assert_eq!(put(), Z_OK);
         assert!(
@@ -7149,12 +7149,14 @@ mod tests {
     }
 
     /// The size the subscriber's door answers is a ring of the samples and the queues it stages
-    /// beside it, and refused past the address space. Turned red by a size that is not the
+    /// beside it wherever the bytes start, and refused past the address space. Turned red by a size that is not the
     /// hold-back's own.
     #[cfg(feature = "advanced-lent-storage")]
     #[test]
     fn the_subscriber_storage_size_is_its_ring_and_its_queues() {
-        use crate::history_storage::zext_advanced_subscriber_storage_size;
+        use crate::history_storage::{
+            zext_advanced_subscriber_storage_size, ZEXT_HISTORY_STORAGE_ALIGN,
+        };
         for (samples, bytes) in [(1, 0), (4, 64), (32, 256)] {
             let mut span = 0;
             // SAFETY: the out is a live local.
@@ -7164,10 +7166,8 @@ mod tests {
                     Z_OK
                 );
             }
-            assert_eq!(
-                span,
-                wz_ext_pubsub::advanced_subscriber::hold_back_bytes(samples, bytes).unwrap()
-            );
+            let laid = wz_ext_pubsub::advanced_subscriber::hold_back_bytes(samples, bytes).unwrap();
+            assert_eq!(span, laid + ZEXT_HISTORY_STORAGE_ALIGN - 1);
         }
         let mut span = 7;
         // SAFETY: as above.
@@ -7258,6 +7258,7 @@ mod last_holder_tests {
             zext_session_set_history_clock(
                 loaned,
                 Some(held_put_clock),
+                None,
                 core::ptr::from_ref(&gate).cast_mut().cast(),
             )
         };

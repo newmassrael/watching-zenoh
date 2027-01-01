@@ -240,10 +240,15 @@ fn a_peer_reads_the_snapshot_once_the_program_has_taken_one() {
 
         // After: the document is the snapshot, as JSON, with what the source answered.
         assert_eq!(
-            zext_snapshot_set_source(Some(platform), std::ptr::null_mut()),
+            zext_snapshot_set_source(Some(platform), None, std::ptr::null_mut()),
             Z_OK
         );
-        assert_eq!(zext_snapshot_poll(z_session_loan(&*listener)), 1);
+        let mut taken = false;
+        assert_eq!(
+            zext_snapshot_poll(z_session_loan(&*listener), &mut taken),
+            Z_OK
+        );
+        assert!(taken, "the first poll takes one");
         let replies = ask(&world, &dialer, &after_key, &probe);
         assert!(probe.errors.lock().unwrap().is_empty());
         let (_, document, encoding) = replies

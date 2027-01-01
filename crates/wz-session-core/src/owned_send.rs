@@ -8,6 +8,8 @@
 
 use crate::network_message::NetworkMessage;
 use crate::qos::Priority;
+#[cfg(feature = "codec-push")]
+use crate::send_as::SendAs;
 #[cfg(all(wz_data_send, feature = "codec-frame"))]
 use crate::transport_tx::LossAnswer;
 #[cfg(wz_data_send)]
@@ -235,15 +237,13 @@ impl OwnedSend {
 #[cfg(feature = "codec-push")]
 pub fn push<R>(
     push: &crate::wire::PushOwned,
-    priority: Priority,
-    reliable: bool,
+    send: SendAs,
     class: crate::stats::NetworkStatsClass,
     f: impl FnOnce(OutboundMessage<'_>) -> R,
 ) -> R {
     let body = crate::frame_encode::push_body(push);
     f(OutboundMessage::publication(
-        priority,
-        reliable,
+        send,
         crate::declare_ext_qos::read_push_qos(push),
         size_hint(|| crate::frame_encode::push_capacity_hint(push)),
         class,
@@ -268,8 +268,7 @@ pub fn relayed<R>(
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
     f(OutboundMessage::publication(
-        priority,
-        reliable,
+        SendAs::by_qos(push.qos(), reliable, priority),
         push.qos(),
         size_hint(|| push.as_bytes().len()),
         class,
@@ -464,7 +463,9 @@ pub fn with_send<R>(
             let class = crate::network_message::push_stats_class(message, |_| None);
             #[cfg(not(feature = "transport-stats"))]
             let class = crate::stats::NetworkStatsClass::unread();
-            Some(push(message, send.priority, send.reliable, class, f))
+            let qos = crate::declare_ext_qos::read_push_qos(message);
+            let as_sent = SendAs::by_qos(qos, send.reliable, send.priority);
+            Some(push(message, as_sent, class, f))
         }
         #[cfg(feature = "codec-request")]
         NetworkMessage::Request(message) => {

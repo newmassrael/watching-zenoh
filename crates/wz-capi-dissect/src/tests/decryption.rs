@@ -278,7 +278,7 @@ fn the_keyed_doors_refuse_a_length_with_no_key_bytes() {
     let file = tls_capture(None);
     let mut out: *mut c_char = core::ptr::null_mut();
     let rc = unsafe {
-        wz_dissect_pcap_session_table_keyed(
+        wz_dissect_pcap_session_table(
             file.as_ptr(),
             file.len(),
             WZ_DISSECT_LIMITS_NONE,
@@ -289,7 +289,7 @@ fn the_keyed_doors_refuse_a_length_with_no_key_bytes() {
     };
     assert_eq!(taken(rc, out), Err(WZ_DISSECT_ERR_INVALID_ARG));
     let rc = unsafe {
-        wz_dissect_pcap_summary_keyed(
+        wz_dissect_pcap_summary(
             file.as_ptr(),
             file.len(),
             WZ_DISSECT_LIMITS_NONE,

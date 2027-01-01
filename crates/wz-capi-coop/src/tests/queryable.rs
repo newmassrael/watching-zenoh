@@ -5661,13 +5661,13 @@ fn a_put_behind_owed_answers(around: fn(&EngineHold<super::sim::IpEngine>, &mut 
 /// owes it settled by the session's expiry policy: the first query's reply is the one frame the
 /// stream link keeps of what its stream did not take, its Final finds no room and is left in its
 /// row, and the next query the read takes is kept, not handed, while the link owes it. With the
-/// policy that keeps the session, the Final's wait is counted, the kept query waits on, and once the
-/// link takes bytes again the reply the link kept and the late Final reach the router, and then the kept
-/// query is handed and answered; with the policy that
+/// policy that keeps the session, the Final's wait is counted and holds nothing back any more, the kept
+/// query is handed, and once the link takes bytes again the reply the link kept, the late Final and
+/// the next query's answer reach the router; with the policy that
 /// closes it, the session is closed. The CONTROL is the session before the wait is spent, the
 /// first query alone handed. Turned red by a wait the expiry does not end, by an owed answer let go
-/// of before its wait, by one past its wait uncounted or never sent though the link lives, by an answer of the next query
-/// lost, or by a query handed before the late Final left, whose reply goes before that Final.
+/// of before its wait, by one past its wait uncounted or never sent though the link lives, or by an answer of the next query
+/// lost.
 #[cfg(feature = "queryable")]
 #[cfg(wz_owes_answers)]
 #[test]
@@ -5754,15 +5754,6 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
                 router.seen(|s| s.answers.is_empty()),
                 "nothing reached the router while the link took no bytes"
             );
-            let from_us = sim.clock().now_us();
-            sim.steps_with_time(&engine, 5, "two waits more", || {
-                sim.clock().now_us() - from_us >= 2 * WAIT_US
-            });
-            assert_eq!(
-                *asked.lock().unwrap(),
-                1,
-                "the next query waits while the link has no room for its answer"
-            );
             sim.give_room(STAND_IN_AT);
             sim.rest(&engine);
             assert_eq!(
@@ -5772,16 +5763,16 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
             );
             assert_eq!(
                 engine.answers_expired(),
-                1,
-                "the first query's Final alone waited past the bound"
+                2,
+                "each query's Final: the peer took nothing between their waits, so the next one's was over"
             );
             assert_eq!(
                 router.seen(|s| (s.answers.clone(), s.answer_ids.clone())),
                 (
-                    vec!["reply", "final", "reply", "final"],
-                    vec![43, 43, 44, 44]
+                    vec!["reply", "reply", "final", "final"],
+                    vec![43, 44, 43, 44]
                 ),
-                "the reply the link kept and the late Final, then the next query's answer"
+                "the reply the link kept and the next query's, then the late Final and the next one's"
             );
         });
     }
@@ -6236,14 +6227,14 @@ fn a_declaration_made_behind_an_answer_owed_is_told_once_there_is_room() {
     });
 }
 
-/// What a session owes a peer that reads nothing holds back nothing but that peer's later queries: a peer beside
+/// What a session owes a peer that reads nothing holds back nothing else for its wait: a peer beside
 /// it is asked and answered, and hears of the session within its lease however long the wait, and a
 /// put that may not be dropped waits its own bound in its call: within that lease, or, where it
 /// waits for as long as its peer reads (`Session::progress_left_us`), its wait whole. A later query of
-/// the peer that is owed is kept, past the wait too, as its answer has no room either. The CONTROL is the wait, longer
+/// the peer that is owed is kept, and handed once the wait is spent. The CONTROL is the wait, longer
 /// than the session's lease and under way at each step. Turned red by a wait spent holding the
 /// session, by a debt's wait taken for a put's (`SessionLinkActions::blocking_wait_us`), or by a query
-/// handed with no room for its answer (`owed::Debts::requests_wait`).
+/// kept past the wait.
 #[cfg(all(wz_owes_answers, feature = "listen", feature = "push"))]
 #[test]
 fn an_answer_that_waits_for_a_full_stack_holds_back_nothing_else() {
@@ -6351,24 +6342,15 @@ fn an_answer_that_waits_for_a_full_stack_holds_back_nothing_else() {
             put_us < put_most_us,
             "a put waited {put_us} us (seed {seed:#x})"
         );
-        sim.steps_with_time(&engine, STEP_MS, "the wait to be spent", || {
-            engine.answers_expired() > 0
+        sim.steps_with_time(&engine, STEP_MS, "the later query to be handed", || {
+            *asked.lock().unwrap() == 3
         });
         let kept_us = sim.clock().now_us() - from_us;
-        // The put holds this thread, which settles the wait, for as long as it waits.
+        // The put holds this thread, which hands the query, for as long as it waits.
         let from_most_us = wait_us.max(before_us - from_us + put_us);
         assert!(
             (wait_us..from_most_us + LEASE_US).contains(&kept_us),
-            "the wait was spent in {kept_us} us (seed {seed:#x})"
-        );
-        let spent_us = sim.clock().now_us();
-        sim.steps_with_time(&engine, STEP_MS, "a wait more", || {
-            sim.clock().now_us() - spent_us > wait_us
-        });
-        assert_eq!(
-            *asked.lock().unwrap(),
-            2,
-            "the later query waits past it (seed {seed:#x})"
+            "the later query was kept {kept_us} us (seed {seed:#x})"
         );
         assert_eq!(engine.faces_up(), 2, "each link stands");
     });

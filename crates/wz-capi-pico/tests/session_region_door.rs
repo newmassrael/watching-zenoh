@@ -13,13 +13,13 @@
 //! A session's arena over a region of the program's memory (`zext_config_set_session_region`),
 //! reached through the exported `z_*` and `zext_*` symbols as a C program would reach them.
 //!
-//! What is held: an open over a region too short is refused as out of memory with what it asked
-//! recorded; a region of exactly that many bytes holds the arena; a region a session holds refuses
-//! a second open; the region is the program's again once the session is dropped, and opens again.
+//! What is held: a region of exactly what `zext_config_get_session_region_size` answers of the config
+//! holds the arena, whatever lay in it, and an open over a byte less is refused with `Z_EINVAL`, told
+//! what it lacks; a second open over any part of a region a session holds is refused; the region is the program's again once the session is dropped, and opens again.
 //! A queryable declared on a session in a region is a row of the region (`queryables`).
 //!
 //! RED reproduction: with the open reserving the build's memory whatever the config names, the
-//! short region's open succeeds and the record holds nothing.
+//! short region's open succeeds and nothing is held of the region.
 //!
 //! Each session listens in the simulated world (`world`) over streams of the program's transport
 //! (`streams`), at a locator of its own: the arena is the subject, and no socket of the host is
@@ -27,6 +27,12 @@
 
 use wz_test_panics as _;
 
+#[cfg(feature = "call-cause")]
+use wz_capi_pico::{call_cause, link_cause};
+
+#[cfg(feature = "call-cause")]
+#[path = "support/short_storage.rs"]
+mod short_storage;
 #[path = "support/program_streams.rs"]
 mod streams;
 #[path = "support/program_world.rs"]
@@ -35,13 +41,14 @@ mod world;
 use std::ffi::CStr;
 use std::sync::Arc;
 
-use wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+use wz_capi_pico::result::Z_EINVAL;
 use wz_capi_pico::session_region::{
-    zext_config_set_session_region, zext_session_region_get_state, zext_session_region_state_t,
-    ZEXT_SESSION_REGION_HEAD_BYTES,
+    zext_config_get_session_region_size, zext_config_set_session_region,
+    zext_session_region_get_state, zext_session_region_state_t,
 };
 use wz_capi_pico::{
-    z_config_default, z_config_loan_mut, z_owned_config_t, ZResult, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_config_default, z_config_drop, z_config_loan, z_config_loan_mut, z_config_move,
+    z_owned_config_t, zp_config_insert, ZResult, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
 
 use streams::Streams;
@@ -52,9 +59,10 @@ use world::{Node, World};
 #[repr(C, align(16))]
 struct Block([u8; 16]);
 
-/// A region of at least `bytes`, zero, leaked so that it outlives any arena laid in it.
+/// A region of at least `bytes`, what a program left in it still there, leaked so that it outlives
+/// any arena laid in it.
 fn region(bytes: usize) -> *mut u8 {
-    let blocks = vec![Block([0; 16]); bytes.div_ceil(16)].leak();
+    let blocks = vec![Block([0xA5; 16]); bytes.div_ceil(16)].leak();
     blocks.as_mut_ptr().cast()
 }
 
@@ -90,6 +98,24 @@ unsafe fn open_over(
     streams.open_with(world, &mut cfg, &[(Z_CONFIG_LISTEN_KEY, endpoint)])
 }
 
+/// The bytes the library says a region takes for a session that listens on `endpoint` of `streams`.
+unsafe fn told(streams: &Arc<Streams>, endpoint: &CStr) -> usize {
+    let mut cfg: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut cfg), Z_OK);
+    let loaned = z_config_loan_mut(&mut cfg);
+    let listens = zp_config_insert(loaned, Z_CONFIG_LISTEN_KEY, endpoint.as_ptr());
+    assert_eq!(listens, Z_OK);
+    streams.carry(&mut cfg);
+    let sizes = [0; 2].map(|mut bytes| {
+        let code = zext_config_get_session_region_size(z_config_loan(&cfg), &mut bytes);
+        assert_eq!(code, Z_OK);
+        bytes
+    });
+    assert_eq!(sizes[0], sizes[1], "asked twice of one config");
+    z_config_drop(z_config_move(&mut cfg));
+    sizes[0]
+}
+
 /// Open a session of `world` with `endpoint` of `streams` under `key`, its arena in the build's
 /// memory.
 #[cfg(feature = "queryable")]
@@ -109,6 +135,17 @@ fn refusal(opened: Result<Node, ZResult>) -> ZResult {
     }
 }
 
+/// The thread is told of its last failure that the storage was `lacks` bytes short.
+#[cfg(feature = "call-cause")]
+#[track_caller]
+fn told_short(lacks: usize) {
+    let lacks = i32::try_from(lacks).expect("a region under 2 GiB");
+    assert_eq!(
+        short_storage::cause(),
+        (link_cause::ZEXT_CAUSE_SHORT_STORAGE, lacks)
+    );
+}
+
 #[test]
 fn a_sessions_arena_lies_in_the_region_its_config_names() {
     // SAFETY: every region is leaked and handed to the library through its door; every owned
@@ -118,48 +155,114 @@ fn a_sessions_arena_lies_in_the_region_its_config_names() {
     unsafe {
         let endpoint = Streams::at(7447);
 
-        // Too short: refused before anything is bound, what it asked recorded.
-        let short_len = ZEXT_SESSION_REGION_HEAD_BYTES + 1024;
+        // Too short: refused before anything is bound, the region the program's again.
+        let asked = told(&streams, &endpoint);
+        let short_len = 1024;
+        assert!(
+            asked > short_len,
+            "CONTROL: a session asks for more: {asked}"
+        );
         let short = region(short_len);
         let code = refusal(open_over(&world, &streams, &endpoint, short, short_len));
-        assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);
-        let asked = state(short).asked_bytes;
-        assert!(asked > short_len, "the open asked for more: {asked}");
+        assert_eq!(code, Z_EINVAL);
+        #[cfg(feature = "call-cause")]
+        told_short(asked - short_len);
         assert_eq!(state(short).held_bytes, 0);
 
         // One byte short of what it asked: refused alike. The region has room for twice that, for
         // the open after the session below, whose endpoint differs.
         let exact = region(2 * asked);
         let code = refusal(open_over(&world, &streams, &endpoint, exact, asked - 1));
-        assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);
-        assert_eq!(
-            state(exact).asked_bytes,
-            asked,
-            "the same open asks the same"
-        );
+        assert_eq!(code, Z_EINVAL);
+        #[cfg(feature = "call-cause")]
+        told_short(1);
+        assert_eq!(state(exact).held_bytes, 0);
 
         // Exactly what it asked: the arena lies there.
         let session = open_over(&world, &streams, &endpoint, exact, asked)
             .expect("an open over exactly what it asked");
         assert_eq!(state(exact).held_bytes, asked);
 
-        // Held: a second open over it is refused, and the first keeps it.
+        // Held: a second open over it, or over a part of it, is refused, and the first keeps it.
         let other = Streams::at(7448);
-        let code = refusal(open_over(&world, &streams, &other, exact, asked));
-        assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);
-        assert_eq!(state(exact).held_bytes, asked);
+        for from in [0, asked / 2] {
+            let code = refusal(open_over(&world, &streams, &other, exact.add(from), asked));
+            assert_eq!(code, Z_EINVAL, "from {from}");
+            #[cfg(feature = "call-cause")]
+            assert_eq!(
+                short_storage::cause(),
+                (link_cause::ZEXT_CAUSE_WRONG_STATE, 0)
+            );
+            assert_eq!(state(exact).held_bytes, asked);
+        }
 
         // Dropped, the region is the program's again, and opens again.
         world.close(session);
         assert_eq!(state(exact).held_bytes, 0);
         let session =
             open_over(&world, &streams, &other, exact, 2 * asked).expect("the region opens again");
-        let again = state(exact);
-        assert!(again.held_bytes > ZEXT_SESSION_REGION_HEAD_BYTES);
-        assert_eq!(again.held_bytes, again.asked_bytes);
+        assert_eq!(state(exact).held_bytes, told(&streams, &other));
         world.close(session);
         assert_eq!(state(exact).held_bytes, 0);
     }
+}
+
+/// The log tells nothing of memory the system did not give where a door says what an open takes, which asks
+/// the system for none. The CONTROL is a line told beside it. Turned red by a measure whose block, not given,
+/// is told as the system's refusal.
+#[cfg(feature = "log-sink")]
+#[test]
+fn a_size_asked_of_an_open_tells_of_no_memory_refused() {
+    use std::ffi::c_void;
+    use std::sync::{Mutex, PoisonError};
+    use wz_capi_pico::log_sink::{
+        zext_log_record_t, zext_log_set_callback, zext_log_set_level, zext_log_sink_t,
+        ZEXT_LOG_LEVEL_WARN,
+    };
+
+    const CONTROL: &str = "a line beside it";
+    static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    unsafe extern "C" fn keep(_: *mut c_void, record: *const zext_log_record_t) {
+        // SAFETY: the record is the library's for the call, its message NUL-terminated.
+        let message = unsafe { CStr::from_ptr((*record).message) };
+        TOLD.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(message.to_string_lossy().into_owned());
+    }
+    let sink = zext_log_sink_t {
+        struct_size: size_of::<zext_log_sink_t>(),
+        context: std::ptr::null_mut(),
+        write: Some(keep),
+        drop: None,
+    };
+    // SAFETY: the sink's function reads its record alone, and is unset below.
+    assert_eq!(unsafe { zext_log_set_callback(&sink) }, Z_OK);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let streams = Streams::new();
+    let endpoint = Streams::at(7451);
+    // SAFETY: the config is made and dropped there, through the library's own doors.
+    assert_ne!(unsafe { told(&streams, &endpoint) }, 0);
+    #[cfg(feature = "config-plan")]
+    {
+        use wz_capi_pico::config_plan::{zext_config_get_plan, zext_config_plan_t};
+        // SAFETY: a config of this frame, a plan of its size, and zeroes, which a plan may be.
+        unsafe {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            let mut plan: zext_config_plan_t = std::mem::zeroed();
+            plan.struct_size = size_of::<zext_config_plan_t>();
+            assert_eq!(zext_config_get_plan(z_config_loan(&cfg), &mut plan), Z_OK);
+            z_config_drop(z_config_move(&mut cfg));
+        }
+    }
+    wz_session_core::diag_warn!("{CONTROL}");
+    wz_session_core::diag::flush();
+    // SAFETY: no sink.
+    assert_eq!(unsafe { zext_log_set_callback(std::ptr::null()) }, Z_OK);
+    let heard = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
+    assert!(heard.iter().any(|line| line == CONTROL), "{heard:?}");
+    let refused = heard.iter().any(|line| line.contains("the system gave no"));
+    assert!(!refused, "{heard:?}");
 }
 
 /// A queryable declared on a session in a region, where a session takes the memory of its tables at
@@ -323,12 +426,7 @@ mod queryables {
             let streams = Streams::new();
             let endpoint = Streams::at(7447);
 
-            let short_len = ZEXT_SESSION_REGION_HEAD_BYTES + 1024;
-            let short = region(short_len);
-            let code = refusal(open_over(&world, &streams, &endpoint, short, short_len));
-            assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);
-            let bytes = state(short).asked_bytes;
-
+            let bytes = told(&streams, &endpoint);
             let base = region(bytes);
             let listener = open_over(&world, &streams, &endpoint, base, bytes)
                 .expect("an open over exactly what it asked");
@@ -365,7 +463,7 @@ mod queryables {
                     );
                 }
             }
-            let arena = base as usize + ZEXT_SESSION_REGION_HEAD_BYTES..base as usize + bytes;
+            let arena = base as usize..base as usize + bytes;
             assert!(
                 in_region.keys.iter().all(|key| arena.contains(key)),
                 "each key lies in the region"

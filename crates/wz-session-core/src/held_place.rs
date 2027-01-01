@@ -209,7 +209,7 @@ impl HoldBackPlace {
     /// # Safety
     /// `at` is a place of this layout its table lent, committed as [`TableLate::open`] does, and is
     /// not given back while the bytes are used.
-    pub const unsafe fn span(&self, at: NonNull<u8>) -> (NonNull<[u8]>, LateAt) {
+    pub unsafe fn span(&self, at: NonNull<u8>) -> (NonNull<[u8]>, LateAt) {
         // SAFETY: the caller's: the bytes lie in the place.
         let span = unsafe { at.add(self.span_at) };
         let late = LateAt {
@@ -217,7 +217,9 @@ impl HoldBackPlace {
             #[cfg(wz_rows_late)]
             rows: Some(unsafe { at.add(self.late_at) }.cast()),
         };
-        (NonNull::slice_from_raw_parts(span, HOLD_BACK_BYTES), late)
+        // Read as data, so the arena laid over them is laid by one body whatever a build's bytes are.
+        let bytes = crate::bounded::room::<HOLD_BACK_BYTES>();
+        (NonNull::slice_from_raw_parts(span, bytes), late)
     }
 }
 

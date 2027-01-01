@@ -2684,10 +2684,10 @@ impl<'s> RepliesInTurns<'s> {
     fn peer(sim: &Sim, over: LinkedOver) -> StandIn {
         match over {
             LinkedOver::Datagrams => {
-                sim.stand_in_announcing(STAND_IN_AT, 0xc5, WhatAmI::Peer, CatchAll::None)
+                sim.stand_in_announcing(STAND_IN_AT, 0xc5, WhatAmI::Peer, CatchAll::Held)
             }
             LinkedOver::Stream => {
-                sim.tcp_stand_in_announcing(STAND_IN_AT, 0xc5, WhatAmI::Peer, CatchAll::None)
+                sim.tcp_stand_in_announcing(STAND_IN_AT, 0xc5, WhatAmI::Peer, CatchAll::Held)
             }
         }
     }
@@ -3014,6 +3014,154 @@ fn a_paced_turn_whose_datagram_is_lost_is_told_again_alone() {
                 );
             }
             assert_eq!(told.finals(), [0], "seed {seed:#x}: turn {lost}");
+        }
+    });
+}
+
+/// A put made while a link still owes its peer tokens goes behind them all and behind nothing else:
+/// amid a paced replay the tokens leave as the put is made, with no time passed, and the rest of the
+/// declarations keep their turns; so where the socket loses the first of them, and where it lost the
+/// whole of a replay that is not paced. One that may be dropped waits no longer than its wait. The
+/// CONTROLs are that the peer knew no token before the put, and that a turn with no put tells its
+/// burst alone. Turned red by a put that no token is asked ahead for (`Replays::ask_first`), which
+/// waits the replay out or goes before them, by tokens told ahead of their turns where no put met
+/// them, or by a link that lets its sends go as it loses what it was told (`Replays::tokens_left_at`).
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "push",
+    feature = "query",
+    feature = "threads",
+    feature = "udp-listen",
+    wz_tokens_first
+))]
+#[test]
+fn a_put_amid_a_replay_goes_behind_its_tokens_and_behind_nothing_else() {
+    use std::collections::BTreeSet;
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::policy::DeclarationSyncPacing;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    // ENOBUFS, as Linux numbers it.
+    const NO_ROOM: i32 = 105;
+    // Longer than a keep-alive and shorter than a token; longer than a token and shorter than a
+    // frame of many.
+    const PAST_A_BEACON: usize = 10;
+    const PAST_ONE: usize = 100;
+    // What a put that may be dropped waits at most.
+    const DROP_WAIT_MS: u64 = 10;
+    let mut cases = Vec::new();
+    for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+        if wz_session_core::replay_pacing::ReplayPacing::REACHABLE {
+            cases.push((
+                DeclarationSyncPacing::On,
+                LinkedOver::Stream,
+                congestion,
+                false,
+            ));
+            cases.push((
+                DeclarationSyncPacing::On,
+                LinkedOver::Datagrams,
+                congestion,
+                false,
+            ));
+            cases.push((
+                DeclarationSyncPacing::On,
+                LinkedOver::Datagrams,
+                congestion,
+                true,
+            ));
+        }
+        cases.push((
+            DeclarationSyncPacing::Off,
+            LinkedOver::Datagrams,
+            congestion,
+            true,
+        ));
+    }
+    each_seed(|seed| {
+        for &(pacing, over, congestion, lost) in &cases {
+            let case = format!("seed {seed:#x}: {pacing:?}, {over:?}, {congestion:?}, lost {lost}");
+            let paced = pacing == DeclarationSyncPacing::On;
+            let sim = Sim::new(seed);
+            let mut told = RepliesInTurns::begun(&sim, over, pacing);
+            if paced {
+                assert_eq!(told.turn().0, A_TURN, "CONTROL: {case}");
+                if lost {
+                    sim.refuse_next_datagram_of(SESSION_HOST, PAST_A_BEACON, NO_ROOM);
+                }
+            } else {
+                told.lose_link();
+                sim.refuse_datagrams_of(SESSION_HOST, PAST_ONE, (0, usize::MAX), NO_ROOM);
+                told.link_again();
+            }
+            assert_eq!(
+                AskedKind::Token.told(&told.peer),
+                [],
+                "CONTROL: {case}: no token told"
+            );
+            let before = told.declared();
+            let clock = sim.clock();
+            let at_us = clock.now_us();
+            let _ = told.engine.publish_on_wire_all(
+                "car/speed",
+                &WireKey::literal(),
+                b"live",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(congestion),
+            );
+            let waited_ms = (clock.now_us() - at_us) / 1_000;
+            if !lost {
+                assert_eq!(waited_ms, 0, "{case}");
+            } else if congestion == CongestionControl::Drop {
+                assert!(waited_ms <= DROP_WAIT_MS, "{case}: waited {waited_ms} ms");
+            }
+            sim.rest(&told.engine);
+            let (changes, heard) = told
+                .peer
+                .seen(|seen| (seen.entity_changes.clone(), seen.samples.len()));
+            assert!(
+                heard == 1 || (lost && congestion == CongestionControl::Drop),
+                "{case}: {heard} heard"
+            );
+            let tokens = changes.iter().filter(|(kind, _)| *kind == "token");
+            assert!(
+                tokens.clone().all(|(_, puts)| *puts == 0),
+                "{case}: a token behind the put"
+            );
+            if heard == 1 {
+                let known: BTreeSet<u64> = AskedKind::Token
+                    .told(&told.peer)
+                    .into_iter()
+                    .map(|(_, id)| id)
+                    .collect();
+                assert_eq!(known.len(), OF_EACH, "{case}: each token before the put");
+            }
+            if paced && !lost {
+                assert_eq!(
+                    told.declared(),
+                    before + OF_EACH,
+                    "{case}: the tokens alone"
+                );
+                for turn in 0..TOLD_IN {
+                    assert!(told.turn().0 <= A_TURN, "{case}: turn {turn}");
+                }
+                for kind in AskedKind::EACH {
+                    let heard: Vec<u64> = kind
+                        .told(&told.peer)
+                        .into_iter()
+                        .map(|(_, id)| id)
+                        .collect();
+                    assert_eq!(
+                        heard,
+                        told.ids(kind),
+                        "{case}: {kind:?} once each, in order"
+                    );
+                }
+                assert_eq!(told.finals(), [0], "{case}");
+            }
         }
     });
 }
@@ -3549,7 +3697,7 @@ fn an_asked_for_token_goes_before_a_put_made_as_the_subscriber_behind_its_ask_is
             });
             sim.turns_to_rest();
             let told_before = client.seen(|s| s.entity_changes.len());
-            let put = Arc::new(std::sync::Mutex::new(None));
+            let put = Arc::new(std::sync::OnceLock::new());
             let (session, answer) = (EngineHold::downgrade(listener.holder()), put.clone());
             listener
                 .declare_decl_watch(
@@ -3569,7 +3717,7 @@ fn an_asked_for_token_goes_before_a_put_made_as_the_subscriber_behind_its_ask_is
                                     .with_locality(Locality::Remote)
                                     .with_congestion_control(CongestionControl::Block),
                             );
-                            *answer.lock().unwrap() = Some(sent);
+                            let _ = answer.set(sent);
                         }
                     })),
                 )
@@ -3587,9 +3735,7 @@ fn an_asked_for_token_goes_before_a_put_made_as_the_subscriber_behind_its_ask_is
                 aggregate: false,
             };
             client.send(Command::AskThenSubscribe(ASKED, ask, "alive/**", 9, LIVE));
-            sim.turns_until(&format!("{case}: the put's end"), || {
-                put.lock().unwrap().is_some()
-            });
+            sim.turns_until(&format!("{case}: the put's end"), || put.get().is_some());
             assert_eq!(listener.faces_up(), 1, "{case}: the link stands");
             sim.give_room(at);
             sim.turns_until(&format!("{case}: the answer's end"), || {
@@ -3657,26 +3803,7 @@ mod searches {
         idle_wait_ms: u32,
         lease_ms: u64,
     ) -> (EngineHold<IpEngine>, StandIn) {
-        let listener = sim
-            .open_ip_keyed(
-                SESSION_HOST,
-                client_config()
-                    .with(|config| CoopConfig {
-                        whatami: WhatAmI::Peer,
-                        initial_final: crate::InitialFinal::EVERY_PEER_LINK,
-                        idle_wait_ms,
-                        lease_ms,
-                        ..config
-                    })
-                    .asking(|asks| crate::OpenAsks {
-                        zid: config_zid(0xa1),
-                        ..asks
-                    })
-                    .listen(vec![format!("tcp/{LISTENER_AT}")]),
-                answering(),
-                crate::OpenKeyIds::none(),
-            )
-            .expect("the listener opens");
+        let listener = a_listener(sim, idle_wait_ms, lease_ms);
         let client = {
             let turned = sim.beside(&listener);
             let client = sim.tcp_stand_in_dialling(CLIENT_HOST, LISTENER_AT, 0xc1, role);
@@ -3688,6 +3815,107 @@ mod searches {
             client
         };
         (listener, client)
+    }
+
+    /// The listener of [`a_listener_and`], which no peer dialled yet.
+    fn a_listener(sim: &Sim, idle_wait_ms: u32, lease_ms: u64) -> EngineHold<IpEngine> {
+        sim.open_ip_keyed(
+            SESSION_HOST,
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                    idle_wait_ms,
+                    lease_ms,
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa1),
+                    ..asks
+                })
+                .listen(vec![format!("tcp/{LISTENER_AT}")]),
+            answering(),
+            crate::OpenKeyIds::none(),
+        )
+        .expect("the listener opens")
+    }
+
+    /// A put of another thread beside the turns that bring a peer's link up on a session that holds a
+    /// token, in every order they meet in, reaches the peer behind the token wherever it reaches it:
+    /// the face is shown to that thread as the look lets go of the session, and the token is told by
+    /// a take made later. The put sleeps until the listener wrote its first message. The CONTROL is
+    /// that among the schedules the put reached the peer and that it missed it. Turned red by a link
+    /// shown with its sends let go before its token was told, and by a put refused where it finds
+    /// them held.
+    #[cfg(wz_tokens_first)]
+    #[test]
+    fn a_put_that_meets_a_new_link_stands_behind_the_token_the_session_holds() {
+        use wz_session_core::publish_options::PublishOptions;
+        use wz_session_core::qos::CongestionControl;
+
+        const TOKEN: &str = "alive/pub";
+        let met: Arc<[AtomicUsize; 2]> = Arc::default();
+        let counted = met.clone();
+        every_schedule(move |sim| {
+            let listener = a_listener(sim, 10_000, 60_000);
+            hold_token(&listener, TOKEN);
+            sim.record_writes_from(SESSION_HOST);
+            let spoke = Arc::new(Parker::new());
+            sim.beside_stream_writes({
+                let spoke = spoke.clone();
+                move || {
+                    if !super::super::sim::recorded_beside().is_empty() {
+                        spoke.unpark();
+                    }
+                }
+            });
+            let engine: &IpEngine = &listener;
+            let _turned = sim.beside(&listener);
+            let _peer = scope(|threads| {
+                let putting = threads.spawn(move || {
+                    spoke.park();
+                    engine.publish_on_wire_all(
+                        "pub/live",
+                        &WireKey::literal(),
+                        b"beside",
+                        &PublishOptions::put()
+                            .with_locality(Locality::Remote)
+                            .with_congestion_control(CongestionControl::Block),
+                    )
+                });
+                let peer = sim.tcp_stand_in_dialling_with(
+                    CLIENT_HOST,
+                    LISTENER_AT,
+                    0xc1,
+                    WhatAmI::Peer,
+                    CatchAll::Held,
+                );
+                sim.turns_until("the listener to hold the peer's face", || {
+                    listener.faces_up() == 1
+                });
+                putting.join().expect("no link refuses the put");
+                peer
+            });
+            sim.turns_to_rest();
+            let written = sim.recorded_writes();
+            let at = |bytes: &[u8]| {
+                let mut windows = written[0].windows(bytes.len());
+                windows.position(|window| window == bytes)
+            };
+            let token = at(TOKEN.as_bytes()).expect("the peer is told the token");
+            let put = at(b"beside");
+            counted[usize::from(put.is_some())].fetch_add(1, Ordering::SeqCst);
+            assert!(
+                put.is_none_or(|put| token < put),
+                "the put at byte {put:?} overtook the token at {token}"
+            );
+        });
+        for (met, which) in met.iter().zip(["missed", "reached"]) {
+            assert!(
+                met.load(Ordering::SeqCst) > 0,
+                "CONTROL: a schedule's put {which} the peer"
+            );
+        }
     }
 
     /// Read `engine` until `done`, fewer than [`READS`] of the reads awake: one whose wait spent its

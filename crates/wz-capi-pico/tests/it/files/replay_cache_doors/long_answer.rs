@@ -215,7 +215,7 @@ impl Pair {
     }
 
     unsafe fn phase(&self) -> u8 {
-        zext_replay_publisher_get_phase(zext_replay_publisher_loan(&self.peer.cache))
+        super::publisher_phase(zext_replay_publisher_loan(&self.peer.cache))
     }
 
     /// What the cache counted.
@@ -918,7 +918,7 @@ mod held {
                 let asked = ask(&asker);
                 world.for_ms(100);
                 assert_eq!(
-                    zext_replay_publisher_get_phase(cache),
+                    crate::files::replay_cache_doors::publisher_phase(cache),
                     ZEXT_REPLAY_SERVING_ANSWERING,
                     "CONTROL"
                 );
@@ -1382,7 +1382,7 @@ mod held {
                 (at, node.expect("a peer opens"))
             });
             world.until("the links to come up", || {
-                usize::from(world.faces_up(&serving)) == nodes.len()
+                world.faces_up(&serving) as usize == nodes.len()
             });
             let mut peer = Peer::shaped(serving, DEPTH, 1, FRAME);
             let own = Own {
@@ -1531,7 +1531,7 @@ mod held {
                     (at, node.expect("a peer opens"))
                 });
                 world.until("the links to come up", || {
-                    usize::from(world.faces_up(&serving)) == APART + 2
+                    world.faces_up(&serving) as usize == APART + 2
                 });
                 let mut peer = Peer::shaped(serving, DEPTH, 1, FRAME);
                 let cache = zext_replay_publisher_loan(&peer.cache);

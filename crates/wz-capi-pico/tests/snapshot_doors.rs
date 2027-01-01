@@ -33,13 +33,13 @@ mod world;
 
 use std::ffi::c_void;
 
-use wz_capi_pico::result::{Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
+use wz_capi_pico::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 use wz_capi_pico::snapshot::{
     zext_resource_reading_t, zext_snapshot_get_size, zext_snapshot_poll, zext_snapshot_read,
     zext_snapshot_set_source, ZEXT_SNAPSHOT_HAS_CPU, ZEXT_SNAPSHOT_HAS_HEAP,
     ZEXT_SNAPSHOT_HAS_TASKS,
 };
-use wz_capi_pico::{z_config_default, z_owned_config_t, z_session_loan};
+use wz_capi_pico::{z_config_default, z_loaned_session_t, z_owned_config_t, z_session_loan};
 use wz_session_core::caps::{SNAPSHOT_HISTOGRAM_BUCKETS, SNAPSHOT_PERIOD_MS};
 use wz_session_core::resource_snapshot::{
     feature_bits, Snapshot, HAS_CPU, HAS_EVENTS, HAS_HEAP, HAS_TASKS, LAYOUT_VERSION,
@@ -58,6 +58,13 @@ unsafe fn config() -> z_owned_config_t {
 }
 
 /// The latest snapshot as the door writes it, decoded.
+/// What one poll says of `session`: its code and whether it took a snapshot, read over `true`.
+unsafe fn polled(session: *const z_loaned_session_t) -> (ZResult, bool) {
+    let mut taken = true;
+    let code = zext_snapshot_poll(session, &mut taken);
+    (code, taken)
+}
+
 unsafe fn read_latest() -> Decoded {
     let mut bytes = vec![0u8; zext_snapshot_get_size()];
     let mut length = 0usize;
@@ -86,6 +93,11 @@ unsafe extern "C" fn platform(out: *mut zext_resource_reading_t, _context: *mut 
     0
 }
 
+/// Counts itself in the `u32` it is handed.
+unsafe extern "C" fn count_a_drop(context: *mut c_void) {
+    *context.cast::<u32>() += 1;
+}
+
 #[test]
 fn a_snapshot_is_taken_on_its_period_and_read_as_bytes() {
     wz_host_sync::model::simulate(arms);
@@ -94,12 +106,13 @@ fn a_snapshot_is_taken_on_its_period_and_read_as_bytes() {
 /// The arms, in order, on the simulation's clock.
 #[cfg(feature = "link-tcp")]
 fn arms() {
-    assert_eq!(ZEXT_SNAPSHOT_HAS_CPU, HAS_CPU);
-    assert_eq!(ZEXT_SNAPSHOT_HAS_HEAP, HAS_HEAP);
-    assert_eq!(ZEXT_SNAPSHOT_HAS_TASKS, HAS_TASKS);
+    assert_eq!(ZEXT_SNAPSHOT_HAS_CPU, u16::from(HAS_CPU));
+    assert_eq!(ZEXT_SNAPSHOT_HAS_HEAP, u16::from(HAS_HEAP));
+    assert_eq!(ZEXT_SNAPSHOT_HAS_TASKS, u16::from(HAS_TASKS));
     // SAFETY: fresh configs and sessions of the world, each closed before the function returns; the
     // buffers are sized by the door's own answer.
     unsafe {
+        let mut drops = 0u32;
         // ARM 1: before the first snapshot there is nothing to read, and the size is the build's.
         assert_eq!(zext_snapshot_get_size(), Decoded::SIZE);
         let mut one = [0u8; 1];
@@ -109,7 +122,11 @@ fn arms() {
             Z_ERR_GENERIC,
             "no snapshot yet"
         );
-        assert_eq!(zext_snapshot_poll(std::ptr::null()), Z_ERR_NULL);
+        assert_eq!(polled(std::ptr::null()), (Z_ERR_NULL, false));
+        assert_eq!(
+            zext_snapshot_poll(std::ptr::null(), std::ptr::null_mut()),
+            Z_ERR_NULL
+        );
 
         // The listening session receives the handshake of the one that dials it: the dialler's
         // link is up once the listener has answered the last of it.
@@ -124,11 +141,12 @@ fn arms() {
         // ARM 2: with a source set, the first poll takes a snapshot of what the source answered and
         // of the messages the session received; a second poll at once finds none due.
         assert_eq!(
-            zext_snapshot_set_source(Some(platform), std::ptr::null_mut()),
+            zext_snapshot_set_source(Some(platform), Some(count_a_drop), (&raw mut drops).cast()),
             Z_OK
         );
-        assert_eq!(zext_snapshot_poll(z_session_loan(&*listener)), 1);
-        assert_eq!(zext_snapshot_poll(z_session_loan(&*listener)), 0);
+        assert_eq!(drops, 0, "CONTROL: held");
+        assert_eq!(polled(z_session_loan(&*listener)), (Z_OK, true));
+        assert_eq!(polled(z_session_loan(&*listener)), (Z_OK, false));
         let first = read_latest();
         // The ring's loss count is the library's to state, so it is measured exactly when the
         // build has the ring, whatever the program's source answers.
@@ -194,8 +212,12 @@ fn arms() {
         // session is closed first, and the count of what the node received does not fall with it.
         world.close(dialler);
         wz_host_sync::sleep_ms(SNAPSHOT_PERIOD_MS as u64 + 100);
-        assert_eq!(zext_snapshot_set_source(None, std::ptr::null_mut()), Z_OK);
-        assert_eq!(zext_snapshot_poll(z_session_loan(&*listener)), 1);
+        assert_eq!(
+            zext_snapshot_set_source(None, None, std::ptr::null_mut()),
+            Z_OK
+        );
+        assert_eq!(drops, 1, "the source cleared is let go of");
+        assert_eq!(polled(z_session_loan(&*listener)), (Z_OK, true));
         let second = read_latest();
         assert_eq!(second.sequence, first.sequence.wrapping_add(1));
         assert_eq!(

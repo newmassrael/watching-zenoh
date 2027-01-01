@@ -4,8 +4,7 @@
 //! Every door that reads a whole capture file (`wz_dissect_pcap_*`), on one
 //! file.
 //!
-//! Input: eight bytes of arguments, then the key log the keyed doors are
-//! handed, then the file. A capture from `captures/` with eight zero-led bytes
+//! Input: eight bytes of arguments, then the key log, then the file. A capture from `captures/` with eight zero-led bytes
 //! in front is a seed (`scripts/fuzz.sh seed`): byte 7 is then 0, so the key
 //! log is empty and the file is the capture.
 //!
@@ -17,7 +16,7 @@
 //! | 4    | the link type the packet and option doors are asked about |
 //! | 5    | the selector, from `SELECTORS` |
 //! | 6    | the declarations, from `DECLARATIONS` |
-//! | 7    | how many bytes after the arguments are the key log (the keyed doors) |
+//! | 7    | how many bytes after the arguments are the key log |
 
 #![no_main]
 
@@ -26,7 +25,8 @@ use std::ffi::CString;
 use libfuzzer_sys::fuzz_target;
 use wz_capi_dissect::*;
 use wz_fuzz::{
-    buffer_door, limits, link_type, string_door, OnFailure, Reader, DECLARATIONS, SELECTORS,
+    buffer_door, limits, link_type, sized_buffer_door, string_door, OnFailure, Reader,
+    DECLARATIONS, SELECTORS,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -48,47 +48,23 @@ fuzz_target!(|data: &[u8]| {
     // SAFETY (every call below): `b` points at `n` readable bytes, every
     // string is NUL-terminated and outlives the call, and every out pointer is
     // a writable local or a buffer `buffer_door` sized.
-    string_door("pcap_summary", |o| unsafe {
-        wz_dissect_pcap_summary(b, n, o)
-    });
-    string_door("pcap_summary_bounded", |o| unsafe {
-        wz_dissect_pcap_summary_bounded(b, n, o)
-    });
-    string_door("pcap_census", |o| unsafe {
-        wz_dissect_pcap_census(b, n, o)
-    });
-    string_door("pcap_census_bounded", |o| unsafe {
-        wz_dissect_pcap_census_bounded(b, n, o)
-    });
-    string_door("pcap_census_where", |o| unsafe {
-        wz_dissect_pcap_census_where(b, n, sel, o)
-    });
-    string_door("pcap_census_where_limited", |o| unsafe {
-        wz_dissect_pcap_census_where_limited(b, n, sel, limits, o)
-    });
-    string_door("pcap_fields", |o| unsafe {
-        wz_dissect_pcap_fields(b, n, shown, o)
-    });
-    string_door("pcap_fields_with_payloads", |o| unsafe {
-        wz_dissect_pcap_fields_with_payloads(b, n, shown, dec, o)
-    });
-    string_door("pcap_fields_limited", |o| unsafe {
-        wz_dissect_pcap_fields_limited(b, n, shown, dec, limits, o)
-    });
-    string_door("pcap_fields_where_limited", |o| unsafe {
-        wz_dissect_pcap_fields_where_limited(b, n, shown, sel, dec, limits, o)
-    });
-    string_door("pcap_session_table", |o| unsafe {
-        wz_dissect_pcap_session_table(b, n, limits, o)
-    });
     // `k` points at `kn` readable bytes (possibly none): the key log is input
     // the caller does not control either, so its parser is fuzzed with the file.
-    string_door("pcap_summary_keyed", |o| unsafe {
-        wz_dissect_pcap_summary_keyed(b, n, limits, k, kn, o)
+    string_door("pcap_summary", |o| unsafe {
+        wz_dissect_pcap_summary(b, n, limits, k, kn, o)
     });
-    string_door("pcap_session_table_keyed", |o| unsafe {
-        wz_dissect_pcap_session_table_keyed(b, n, limits, k, kn, o)
+    string_door("pcap_session_table", |o| unsafe {
+        wz_dissect_pcap_session_table(b, n, limits, k, kn, o)
     });
+    let none = core::ptr::null();
+    for (selector, declarations) in [(sel, dec), (none, none)] {
+        string_door("pcap_census", |o| unsafe {
+            wz_dissect_pcap_census(b, n, selector, limits, o)
+        });
+        string_door("pcap_fields", |o| unsafe {
+            wz_dissect_pcap_fields(b, n, shown, selector, declarations, limits, o)
+        });
+    }
     string_door("pcap_transfers", |o| unsafe {
         wz_dissect_pcap_transfers(b, n, dec, limits, k, kn, o)
     });
@@ -100,7 +76,7 @@ fuzz_target!(|data: &[u8]| {
     );
 
     let mut partial = -1;
-    let packets = buffer_door::<WzDissectRawPacket>(
+    let packets = sized_buffer_door::<WzDissectRawPacket>(
         "pcap_packets_of_link_type",
         OnFailure::NeedsZero,
         |out, cap, needed| unsafe {
@@ -124,7 +100,7 @@ fuzz_target!(|data: &[u8]| {
 
     let mut malformed = usize::MAX;
     let mut partial = -1;
-    buffer_door::<WzDissectCustomOption>(
+    sized_buffer_door::<WzDissectCustomOption>(
         "pcap_custom_options_of_link_type",
         OnFailure::NeedsZero,
         |out, cap, needed| unsafe {
@@ -140,7 +116,7 @@ fuzz_target!(|data: &[u8]| {
             )
         },
     );
-    buffer_door::<WzDissectLocalOption>(
+    sized_buffer_door::<WzDissectLocalOption>(
         "pcap_local_options_of_link_type",
         OnFailure::NeedsZero,
         |out, cap, needed| unsafe {

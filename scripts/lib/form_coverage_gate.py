@@ -121,6 +121,8 @@ FORMS_TABLE = "scripts/lib/lane_forms_derived.toml"
 #: The programs that hold a cargo argv list no lane builds a form with, each with why. One no lane
 #: reads such a list of any more is a finding: its row would hide the next one of its name.
 FORMLESS_SPAWNERS = {
+    "scripts/lib/build_path_independence.py": "its check builds a library it writes for the run, which is no "
+                                              "package of the tree; its run builds the cases case_forms reads",
     "scripts/lib/build_inputs.py": "it starts no process: its lists are the commands of builds "
                                    "others made, which it digests, and its selftest's",
     "scripts/lib/cargo_locks.py": "it asks cargo for the downloads and the resolution of a lock, "

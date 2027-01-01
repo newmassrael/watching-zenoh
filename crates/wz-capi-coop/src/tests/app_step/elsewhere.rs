@@ -6,10 +6,14 @@
 //! drive thread's next step writes them, whether it read something of the link's or not.
 
 #[cfg(all(feature = "liveliness", feature = "query", feature = "queryable"))]
+use std::cell::Cell;
+
+#[cfg(all(feature = "liveliness", feature = "query", feature = "queryable"))]
 use wz_capi_port::{EntityRow, GetOf, GetOrder, ReplyCallback};
 use wz_session_core::qos::CongestionControl;
 
 use super::*;
+use crate::tests::program_thread::elsewhere;
 
 /// Where a peer's links are of streams and of datagrams.
 const STREAM_AT: &str = AT;

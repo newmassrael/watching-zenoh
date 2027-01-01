@@ -30,8 +30,8 @@ use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::write_defaults;
 use crate::refusal_slot::{tell_refusal, write_refusal};
 use crate::result::ZResult;
-use crate::sized::{Out, SizedOut};
-use crate::sized_in::{read_in, SizedIn};
+use crate::sized::Out;
+use crate::sized_in::read_in;
 use crate::zid::z_id_t;
 
 #[cfg(all(
@@ -52,11 +52,6 @@ mod body;
 
 pub use body::*;
 
-/// The name [`zext_transfer_endpoint_event_kind_t`] had first, in this ABI alone.
-pub type zext_transfer_event_kind_t = zext_transfer_endpoint_event_kind_t;
-/// The name [`zext_transfer_endpoint_end_t`] had first, in this ABI alone.
-pub type zext_transfer_end_t = zext_transfer_endpoint_end_t;
-
 /// The codes of this ABI the body answers with.
 mod codes {
     use crate::result::{
@@ -64,6 +59,8 @@ mod codes {
         Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
     };
 
+    /// Storage of the program's short of what the endpoint takes.
+    pub(super) use crate::ffi::short_storage;
     pub(super) use crate::result::ZResult;
 
     pub(super) const OK: ZResult = Z_OK;
@@ -124,7 +121,7 @@ mod port {
     use core::ffi::c_void;
 
     use wz_app_frame::transfer_endpoint::Outcome;
-    use wz_session_core::bounded::{heap_box, heap_rows};
+    use wz_heap::{heap_box, heap_rows};
 
     use super::binding::LINKS_NAMED;
 
@@ -165,6 +162,33 @@ mod port {
     /// Whether the subscribers of a binding are handed the samples of other nodes alone: a build
     /// whose options state no locality has no word for it.
     pub(super) const HEARS_OTHERS_ALONE: bool = cfg!(feature = "locality-options-sub");
+
+    /// What a binding keeps of whether its log was told of what it says once. A build that hands its
+    /// log to no sink (`log-sink`) tells nobody, and keeps nothing.
+    #[cfg(feature = "log-sink")]
+    pub(super) type Told = bool;
+    /// As above: nothing kept.
+    #[cfg(not(feature = "log-sink"))]
+    pub(super) type Told = ();
+
+    /// Whether the log is told of any.
+    pub(super) const TELLS: bool = cfg!(feature = "log-sink");
+
+    /// Write `text` to the core's log as a warning: the log a library beside the core links is not
+    /// the one the program's sink is given.
+    pub(super) fn warn(text: &str) {
+        #[cfg(feature = "log-sink")]
+        {
+            let _ = crate::ffi::aside(|| {
+                // SAFETY: the text's own bytes, for the call.
+                unsafe {
+                    crate::ext_interface::zext_interface_warn(text.as_ptr().cast(), text.len())
+                }
+            });
+        }
+        #[cfg(not(feature = "log-sink"))]
+        let _ = text;
+    }
 
     /// View the `len` bytes at `text` as a key; the binding refuses one that is none itself.
     ///
@@ -405,7 +429,7 @@ mod port {
         let mut report = zext_send_report_t {
             struct_size: core::mem::size_of::<zext_send_report_t>(),
             outcome: ZEXT_SEND_NO_ROUTE,
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         };
         let mut payload: z_owned_bytes_t = core::mem::zeroed();
         let copied = crate::ffi::aside(|| {
@@ -493,7 +517,7 @@ fn word(this_: *const zext_loaned_transfer_endpoint_t) -> *const *mut c_void {
 /// receives at once times the longest of them.
 ///
 /// Returns `Z_ERR_NULL` for a null `shape` or `out`; `Z_EINVAL` for a `struct_size` short of the
-/// struct, a size past what one object may span, or more places or messages than a 32-bit number
+/// base, a size past what one object may span, or more places or messages than a 32-bit number
 /// counts; `Z_OK` otherwise.
 ///
 /// # Safety
@@ -523,13 +547,25 @@ pub unsafe extern "C" fn zext_transfer_endpoint_options_default(
     unsafe { write_defaults(this_.cast(), ENDPOINT_DEFAULTS) };
 }
 
+/// Fill in the default send options: no key.
+///
+/// # Safety
+/// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than.
+#[no_mangle]
+pub unsafe extern "C" fn zext_transfer_send_options_default(
+    this_: *mut zext_transfer_send_options_t,
+) {
+    // SAFETY: the caller's.
+    unsafe { write_defaults(this_.cast(), SEND_DEFAULTS) };
+}
+
 /// An endpoint of the transfer protocol `protocol_json` describes, holding as much at once as
 /// `shape` says, the messages it receives in the `len` bytes at `storage`, made as `options` says
 /// (null: the defaults). `this_` holds the gravestone on every error; `refusal` may be null, and
 /// when it is not it holds the gravestone on success and, on `Z_ERR_CONFIG_INVALID_VALUE`, the reason.
 ///
 /// Returns `Z_ERR_NULL` for a null `this_` or `protocol_json`, or a null `storage` where the shape
-/// takes some; `Z_EINVAL` for text that is not UTF-8, a `struct_size` short of its struct, a shape
+/// takes some; `Z_EINVAL` for text that is not UTF-8, a `struct_size` short of its base, a shape
 /// `zext_transfer_endpoint_storage_size` refuses, or a storage shorter than it says;
 /// `ZEXT_ERR_UNSUPPORTED` for a reserved byte of the options set; `Z_ERR_CONFIG_INVALID_VALUE` for a
 /// protocol refused, one with no piece, a `piece_bytes` longer than a piece can be or other than
@@ -611,19 +647,21 @@ pub unsafe extern "C" fn zext_transfer_endpoint_receive(
 /// receivers at `recipients`; `out_message` (may be null) receives the number its events name it
 /// by. The endpoint reads the bytes until the event that says the message is over, or the drop.
 /// `refusal` may be null; when it is not it holds the gravestone on success and the reason
-/// otherwise. A protocol whose messages state a key sends with `zext_transfer_endpoint_send_keyed`.
+/// otherwise. `options` (null: no key) names the instance of the message, for a protocol whose messages
+/// state a key: transfers of one target under two keys are two transfers, under way at once.
 ///
 /// Returns `Z_ERR_NULL` for a null endpoint, the gravestone, or a null message or recipients with a
 /// length; `Z_EINVAL` for a message with no bytes or more than the protocol moves, no receiver, one
-/// receiver named twice, a number that does not fit its place in the protocol, or a protocol whose
-/// messages state a key; `Z_ERR_OVERFLOW` while the endpoint holds as many messages or receivers
+/// receiver named twice, a number that does not fit its place in the protocol, a key for a
+/// protocol whose messages state none, or none for one whose messages do, or a `struct_size` of
+/// `options` short of the base; `ZEXT_ERR_UNSUPPORTED` for a reserved byte of `options` set; `Z_ERR_OVERFLOW` while the endpoint holds as many messages or receivers
 /// as its shape does, or a protocol with no id moves the same message already; `Z_OK` otherwise.
 /// Nothing is sent on a refusal.
 ///
 /// # Safety
 /// `this_` is null or a loaned endpoint; `message` is readable for `len` bytes and left as it is
-/// until the message is over; `recipients` is readable for `count` of them; `out_message` and
-/// `refusal` are null or writable.
+/// until the message is over; `recipients` is readable for `count` of them; `options` is null or a
+/// struct of its `struct_size`; `out_message` and `refusal` are null or writable.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn zext_transfer_endpoint_send(
@@ -633,6 +671,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_send(
     target: u64,
     recipients: *const zext_transfer_recipient_t,
     count: usize,
+    options: *const zext_transfer_send_options_t,
     out_message: *mut u32,
     refusal: *mut z_owned_string_t,
 ) -> ZResult {
@@ -641,42 +680,8 @@ pub unsafe extern "C" fn zext_transfer_endpoint_send(
         word(this_),
         (message, len),
         target,
-        None,
         to,
-        out_message,
-        refusal,
-    )
-}
-
-/// `zext_transfer_endpoint_send` of the instance of the message `key` names, for a protocol whose
-/// messages state a key: transfers of one target under two keys are two transfers, under way at
-/// once.
-///
-/// Returns as `zext_transfer_endpoint_send` does, and `Z_EINVAL` for a protocol whose messages
-/// state no key.
-///
-/// # Safety
-/// As `zext_transfer_endpoint_send`.
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn zext_transfer_endpoint_send_keyed(
-    this_: *const zext_loaned_transfer_endpoint_t,
-    message: *const u8,
-    len: usize,
-    target: u64,
-    key: u64,
-    recipients: *const zext_transfer_recipient_t,
-    count: usize,
-    out_message: *mut u32,
-    refusal: *mut z_owned_string_t,
-) -> ZResult {
-    let to = (recipients, count);
-    body::send_message(
-        word(this_),
-        (message, len),
-        target,
-        Some(key),
-        to,
+        options,
         out_message,
         refusal,
     )
@@ -781,7 +786,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_get_next_due(
 ///
 /// Returns `Z_OK` with the sample; `ZEXT_ERR_NOT_FOUND` when there is none to put, `out` holding no
 /// sample; `Z_ERR_NULL` for a null endpoint, the gravestone or a null `out`; `Z_EINVAL` for a
-/// `struct_size` short of the struct, nothing written then, and for an endpoint bound to a session,
+/// `struct_size` short of the base, nothing written then, and for an endpoint bound to a session,
 /// whose session takes its samples, `out` holding no sample.
 ///
 /// # Safety
@@ -817,7 +822,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_settle(
 /// receiver whose node the program did not say.
 ///
 /// Returns `Z_ERR_NULL` for a null endpoint, the gravestone or a null `out`; `Z_EINVAL` for a
-/// `struct_size` short of the struct; nothing is written then; `Z_OK` otherwise.
+/// `struct_size` short of the base; nothing is written then; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is null or a loaned endpoint; `out` is null or a struct of `struct_size` writable bytes.
@@ -835,7 +840,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_get_counts(
 ///
 /// Returns `Z_OK` with the event; `ZEXT_ERR_NOT_FOUND` when there is none, `out` holding
 /// `ZEXT_TRANSFER_EVENT_NONE`; `Z_ERR_NULL` for a null endpoint, the gravestone or a null `out`;
-/// `Z_EINVAL` for a `struct_size` short of the struct, nothing written then.
+/// `Z_EINVAL` for a `struct_size` short of the base, nothing written then.
 ///
 /// # Safety
 /// `this_` is null or a loaned endpoint; `out` is null or a struct of `struct_size` writable bytes.
@@ -875,11 +880,14 @@ pub unsafe extern "C" fn zext_transfer_endpoint_admit(
 /// The program's word, at `now_ms`, on the message received whole in `place` that a
 /// `ZEXT_TRANSFER_EVENT_RECEIVED` that asks told: `ZEXT_TRANSFER_ABORT_REASON_NONE` keeps it, and
 /// its sender is told it is there; any other reason rejects it, it fails
-/// (`ZEXT_TRANSFER_FAILURE_REJECTED`) and its sender is told that reason. An endpoint bound to a
+/// (`ZEXT_TRANSFER_FAILURE_REJECTED`) and its sender is told that reason, or `stated` for
+/// `ZEXT_TRANSFER_ABORT_REASON_STATED`: a value of the protocol's own, whether its description names it
+/// or not. `stated` is read with that reason alone. An endpoint bound to a
 /// session acts at its binding's time, `now_ms` unread.
 ///
 /// Returns `Z_ERR_NULL` for a null endpoint or the gravestone; `Z_EINVAL` for a value no
-/// `ZEXT_TRANSFER_ABORT_REASON_*` is, or a reason the protocol names no value for;
+/// `ZEXT_TRANSFER_ABORT_REASON_*` is, a reason the protocol names no value for,
+/// or a stated one its place in the protocol's abort does not hold, the message still to be judged;
 /// `ZEXT_ERR_NOT_FOUND` for a place no message awaits the program's word in (none is received
 /// there, it is not judged, the program has said, or its time is over); `Z_OK` otherwise.
 ///
@@ -890,31 +898,10 @@ pub unsafe extern "C" fn zext_transfer_endpoint_judge(
     this_: *const zext_loaned_transfer_endpoint_t,
     place: u32,
     reason: zext_transfer_abort_reason_t,
+    stated: u64,
     now_ms: u64,
 ) -> ZResult {
-    body::judge(word(this_), place, reason, now_ms)
-}
-
-/// The program's word, at `now_ms`, on the message received whole in `place`, which a
-/// `ZEXT_TRANSFER_EVENT_RECEIVED` that asks told: it is rejected, it fails
-/// (`ZEXT_TRANSFER_FAILURE_REJECTED`) and its sender is told `reason`, a value of the protocol's
-/// own, whether its description names it or not. An endpoint bound to a session acts at its
-/// binding's time, `now_ms` unread.
-///
-/// Returns `Z_ERR_NULL` for a null endpoint or the gravestone; `Z_EINVAL` for a reason its place in
-/// the protocol's abort does not hold, the message still to be judged; `ZEXT_ERR_NOT_FOUND` for a
-/// place no message awaits the program's word in; `Z_OK` otherwise.
-///
-/// # Safety
-/// `this_` is null or a loaned endpoint.
-#[no_mangle]
-pub unsafe extern "C" fn zext_transfer_endpoint_reject(
-    this_: *const zext_loaned_transfer_endpoint_t,
-    place: u32,
-    reason: u64,
-    now_ms: u64,
-) -> ZResult {
-    body::reject(word(this_), place, reason, now_ms)
+    body::judge(word(this_), place, reason, stated, now_ms)
 }
 
 /// Give back, at `now_ms`, the message received whole in `place`: its bytes are the endpoint's
@@ -1001,7 +988,7 @@ pub unsafe extern "C" fn zext_transfer_binding_options_default(
 /// Returns `Z_ERR_NULL` for a null endpoint, the gravestone, a null session or `keys` with a
 /// count, a null key, or a time base that is the gravestone; `Z_EINVAL` for an endpoint bound
 /// already, a count that is not the protocol's number of channels, a key that is not UTF-8 or
-/// that no put names (empty, or with a wildcard), or a `struct_size` short of the options;
+/// that no put names (empty, or with a wildcard), or a `struct_size` short of the base;
 /// `ZEXT_ERR_UNSUPPORTED` for a reserved byte of the options set, a session whose engine names no
 /// link's node, and a time base in a build without the time base's doors; `ZEXT_ERR_POLICY_OFF`
 /// for a protocol that puts to one node on a session whose `targeted-publication` is off; the
@@ -1173,6 +1160,25 @@ mod tests {
         "\0"
     );
 
+    /// Every message says which message it moves and under which key: a protocol whose sends name one.
+    const KEYED: &str = concat!(
+        r#"{"name":"keyed","transfer":{"layouts":{"#,
+        r#""control":{"record":[{"name":"op","bytes":1},{"name":"about","bytes":2},"#,
+        r#"{"name":"key","bytes":2},{"name":"bytes","bytes":2}]},"#,
+        r#""chunk":{"record":[{"name":"about","bytes":2},{"name":"key","bytes":2},"#,
+        r#"{"name":"at","bytes":2}]}},"#,
+        r#""channels":{"control":{"layout":"control","classes":{"#,
+        r#""offer":{"when":{"op":1},"roles":{"target":"about","key":"key","total":"bytes"}},"#,
+        r#""answer":{"when":{"op":2},"roles":{"target":"about","key":"key","result":"bytes"}},"#,
+        r#""end":{"when":{"op":3},"roles":{"target":"about","key":"key"}},"#,
+        r#""end_answer":{"when":{"op":4},"roles":{"target":"about","key":"key","#,
+        r#""result":"bytes"}}}},"#,
+        r#""pieces":{"layout":"chunk","classes":{"#,
+        r#""piece":{"roles":{"target":"about","key":"key","offset":"at"}}}}},"#,
+        r#""results":{"accepted":1,"busy":2},"target":{"keys":"targets"}}}"#,
+        "\0"
+    );
+
     /// The number the message every test sends is announced by.
     pub(super) const TARGET: u64 = 5;
 
@@ -1296,9 +1302,20 @@ mod tests {
             places: usize,
             options: &zext_transfer_endpoint_options_t,
         ) -> Self {
+            Self::speaking(protocol(), number, messages, places, options)
+        }
+
+        /// [`Self::with`], of the protocol at `text`.
+        unsafe fn speaking(
+            text: *const c_char,
+            number: u64,
+            messages: usize,
+            places: usize,
+            options: &zext_transfer_endpoint_options_t,
+        ) -> Self {
             let shape = shape(messages, places);
             let mut storage = vec![0u8; places * PLACE_BYTES];
-            let this = made(&mut storage, &shape, protocol(), options).expect("made");
+            let this = made(&mut storage, &shape, text, options).expect("made");
             Self {
                 number,
                 this,
@@ -1321,7 +1338,7 @@ mod tests {
     #[test]
     fn a_full_heap_is_answered_by_the_making_of_an_endpoint() {
         use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        use crate::test_heap::{each_refused, refused_at};
+        use wz_heap::test_heap::{each_refused, refused_at};
         let options = options(1);
         let mut storage = vec![0u8; PLACE_BYTES];
         let mut make = |given, protocol: *const c_char| {
@@ -1350,7 +1367,7 @@ mod tests {
                 (code, reached, told)
             }
         };
-        let made = each_refused(|given| {
+        let made = each_refused(&Z_OK, &Z_ERR_SYSTEM_OUT_OF_MEMORY, |given| {
             let (code, reached, told) = make(given, protocol());
             assert!(!told);
             (code, reached)
@@ -1492,17 +1509,30 @@ mod tests {
             }
         }
 
-        /// The program's word on the message received whole at `place` of the high end, now.
+        /// The program's word on the message received whole at `place` of the high end, now. A value
+        /// no abort of the protocol holds is stated beside it, which no reason but
+        /// `ZEXT_TRANSFER_ABORT_REASON_STATED` reads.
         fn judge(&self, place: u32, reason: zext_transfer_abort_reason_t) -> ZResult {
+            self.judge_stated(place, reason, u64::MAX)
+        }
+
+        /// As [`Self::judge`], `stated` beside the reason.
+        fn judge_stated(
+            &self,
+            place: u32,
+            reason: zext_transfer_abort_reason_t,
+            stated: u64,
+        ) -> ZResult {
+            let this = self.peers[1].loan();
             // SAFETY: the peer's endpoint.
-            unsafe { zext_transfer_endpoint_judge(self.peers[1].loan(), place, reason, self.now) }
+            unsafe { zext_transfer_endpoint_judge(this, place, reason, stated, self.now) }
         }
 
         /// The messages the high end was told were received whole, to judge.
         fn judged(&self) -> Vec<zext_transfer_endpoint_event_t> {
             let events = self.peers[1].events.iter();
             let asked = |event: &&zext_transfer_endpoint_event_t| {
-                event.kind == ZEXT_TRANSFER_EVENT_RECEIVED && event.asks == 1
+                event.kind == ZEXT_TRANSFER_EVENT_RECEIVED && event.asks
             };
             events.filter(asked).copied().collect()
         }
@@ -1532,6 +1562,7 @@ mod tests {
                     TARGET,
                     to.as_ptr(),
                     to.len(),
+                    core::ptr::null(),
                     &mut number,
                     core::ptr::null_mut(),
                 )
@@ -1594,7 +1625,7 @@ mod tests {
                     }
                     assert_eq!(code, Z_OK);
                     // A message the program judges is the test's to judge.
-                    if event.kind == ZEXT_TRANSFER_EVENT_RECEIVED && event.asks == 0 {
+                    if event.kind == ZEXT_TRANSFER_EVENT_RECEIVED && !event.asks {
                         // SAFETY: the message lies in the peer's storage until it is given back.
                         let whole =
                             unsafe { core::slice::from_raw_parts(event.whole, event.whole_len) };
@@ -1738,6 +1769,43 @@ mod tests {
         assert_eq!(answer, Some(ZEXT_TRANSFER_ANSWER_INVALID_SIZE));
     }
 
+    /// A receiver of no places answers an offer `unsupported`, and its sender ends on that answer
+    /// at once: refused, with no offer made again. The protocol names the result. Turned red by a
+    /// door that makes a receiver of no places answer `busy`, or nothing.
+    #[test]
+    fn a_receiver_of_no_places_answers_unsupported_through_the_doors() {
+        let text = PROTOCOL.replacen(r#""busy":2,"#, r#""busy":2,"unsupported":4,"#, 1);
+        assert_ne!(text, PROTOCOL, "CONTROL: the protocol names the result");
+        let text = text.as_ptr().cast();
+        let mut link = Link::new();
+        // SAFETY: each endpoint is the link's, dropped with it, and the text outlives the making.
+        unsafe {
+            link.peers = [
+                Peer::speaking(text, 1, 1, 0, &options(1)),
+                Peer::speaking(text, 2, 0, 0, &options(2)),
+            ];
+        }
+        let (code, number) = link.send(30);
+        assert_eq!(code, Z_OK);
+        link.settle();
+        let ends: Vec<_> = link.peers[0]
+            .events
+            .iter()
+            .filter(|event| event.kind == ZEXT_TRANSFER_EVENT_RECEIVER_ENDED)
+            .map(|event| (event.message, event.end, event.answer))
+            .collect();
+        let refused = (
+            number,
+            ZEXT_TRANSFER_END_REFUSED,
+            ZEXT_TRANSFER_ANSWER_UNSUPPORTED,
+        );
+        assert_eq!(
+            ends,
+            [refused],
+            "no time went by, so nothing was asked again"
+        );
+    }
+
     /// A sample the program could not put is asked for again after the next poll, and a receiver
     /// none of whose samples is put for 500 ms ends stalled. Turned red by
     /// `ZEXT_TRANSFER_PUT_LATER` read as another outcome, or the stalled end as another constant.
@@ -1837,6 +1905,7 @@ mod tests {
                     TARGET,
                     to.as_ptr(),
                     to.len(),
+                    core::ptr::null(),
                     core::ptr::null_mut(),
                     &mut refusal,
                 );
@@ -1865,6 +1934,7 @@ mod tests {
                 TARGET,
                 core::ptr::null(),
                 1,
+                core::ptr::null(),
                 core::ptr::null_mut(),
                 core::ptr::null_mut(),
             )
@@ -2003,6 +2073,7 @@ mod tests {
                     TARGET,
                     to.as_ptr(),
                     to.len(),
+                    core::ptr::null(),
                     core::ptr::null_mut(),
                     refusal,
                 )
@@ -2212,28 +2283,19 @@ mod tests {
         // SAFETY: a null struct is the defaults.
         let read = unsafe { endpoint_options(core::ptr::null()) };
         assert_eq!(read, Ok(Options::default()));
-        crate::sized_in::the_size_rule_holds(
+        crate::sized_in::the_size_rule_holds::<zext_transfer_endpoint_options_t>(
             &zext_transfer_endpoint_options_t::default(),
             Z_OK,
             // SAFETY: the rule's buffers hold their `struct_size` bytes.
             |at| unsafe { endpoint_options(at) }.map_or_else(|code| code, |_| Z_OK),
         );
         let defaults = zext_transfer_endpoint_options_t::default();
-        for at in 0..defaults.reserved_size.len() {
-            let mut set = defaults;
-            set.reserved_size[at] = 1;
-            // SAFETY: a live struct of this build's size.
-            let read = unsafe { endpoint_options(&set) };
-            assert_eq!(read, Err(ZEXT_ERR_UNSUPPORTED), "byte {at}");
-        }
-        // A program built before `put_bytes`, `stall_ms`, `decide_ms` and `judge_ms`, or one that
-        // leaves them 0, has the defaults; one built before `decides` and `judges` judges nothing.
+        // A program that leaves `put_bytes`, `stall_ms`, `decide_ms` and `judge_ms` 0 has the
+        // defaults, and one that leaves `decides` and `judges` false judges nothing.
         let unset = zext_transfer_endpoint_options_t {
             put_bytes: 0,
             stall_ms: 0,
-            decides: 0,
             decide_ms: 0,
-            judges: 0,
             judge_ms: 0,
             ..defaults
         };
@@ -2252,7 +2314,7 @@ mod tests {
         // SAFETY: a live struct of this build's size.
         let read = unsafe { endpoint_options(&judges) }.map(|o| (o.decides, o.judges));
         assert_eq!(read, Ok((true, true)), "any value but 0");
-        // A program built before `continues` keeps a quiet time, as the default does.
+        // The default keeps a quiet time.
         // SAFETY: a live struct of this build's size.
         let read = unsafe { endpoint_options(&defaults) }.map(|o| o.continues);
         assert_eq!(read, Ok(false));
@@ -2263,17 +2325,16 @@ mod tests {
         // SAFETY: a live struct of this build's size.
         let read = unsafe { endpoint_options(&continues) }.map(|o| o.continues);
         assert_eq!(read, Ok(true), "any value but 0");
-        let reserved = zext_transfer_endpoint_options_t {
-            reserved: 1,
-            ..defaults
-        };
-        // SAFETY: a live struct of this build's size.
-        let read = unsafe { endpoint_options(&reserved) };
-        assert_eq!(read, Err(ZEXT_ERR_UNSUPPORTED));
+        for at in 0..defaults.reserved.len() {
+            let mut reserved = defaults;
+            reserved.reserved[at] = 1;
+            // SAFETY: a live struct of this build's size.
+            let read = unsafe { endpoint_options(&reserved) };
+            assert_eq!(read, Err(ZEXT_ERR_UNSUPPORTED), "reserved byte {at}");
+        }
     }
 
-    /// A link lost ends the transfer under way at once for both ends, and only once; a struct of a
-    /// program built before `key` is written up to it. Turned red by a door that does not reach
+    /// A link lost ends the transfer under way at once for both ends, and only once. Turned red by a door that does not reach
     /// the endpoint's transfers of that node, or a failure mapped to another constant.
     #[test]
     #[cfg_attr(
@@ -2287,12 +2348,7 @@ mod tests {
         // The offer, its answer and a first piece.
         assert!(link.step(0) && link.step(1) && link.step(0));
         let (sender, receiver) = (link.peers[0].loan(), link.peers[1].loan());
-        let base = core::mem::offset_of!(zext_transfer_endpoint_event_t, key);
-        let mut short = zext_transfer_endpoint_event_t {
-            struct_size: base,
-            key: u64::MAX,
-            ..zext_transfer_endpoint_event_t::default()
-        };
+        let mut told = zext_transfer_endpoint_event_t::default();
         // SAFETY: the link's endpoints and live locals.
         unsafe {
             assert_eq!(zext_transfer_endpoint_node_gone(sender, &zid(2), 0), Z_OK);
@@ -2301,62 +2357,108 @@ mod tests {
             let none = zext_transfer_endpoint_node_gone(receiver, core::ptr::null(), 0);
             assert_eq!(none, Z_ERR_NULL);
             assert_eq!(zext_transfer_endpoint_node_gone(receiver, &zid(1), 0), Z_OK);
-            assert_eq!(
-                zext_transfer_endpoint_next_event(receiver, &mut short),
-                Z_OK
-            );
+            assert_eq!(zext_transfer_endpoint_next_event(receiver, &mut told), Z_OK);
         }
-        assert_eq!(short.kind, ZEXT_TRANSFER_EVENT_FAILED);
+        assert_eq!(told.kind, ZEXT_TRANSFER_EVENT_FAILED);
+        assert_eq!((told.failure, told.bytes), (ZEXT_TRANSFER_FAILURE_GONE, 10));
         assert_eq!(
-            (short.failure, short.bytes),
-            (ZEXT_TRANSFER_FAILURE_GONE, 10)
-        );
-        assert_eq!(
-            short.has & ZEXT_TRANSFER_HAS_REASON,
+            told.has & ZEXT_TRANSFER_HAS_REASON,
             0,
             "its sender said nothing"
         );
-        assert_eq!((short.struct_size, short.key), (base, u64::MAX));
         link.listen();
         // What the receiver last said is its answer, which took the transfer.
         assert_eq!(link.ended(number), (ZEXT_TRANSFER_END_GONE, Some(1)));
     }
 
-    /// A key is refused by a protocol whose messages have no place for one. Turned red by a keyed
-    /// send that reaches the endpoint without its key.
+    /// The offer a send with `options` puts first, on a sender of `protocol`; or the code the send is
+    /// refused by, and the reason told.
+    unsafe fn offered_with(
+        protocol: &str,
+        options_: *const zext_transfer_send_options_t,
+    ) -> Result<Vec<u8>, (ZResult, String)> {
+        let whole = message(30);
+        let to = [zext_transfer_recipient_t {
+            number: 2,
+            node: zid(2),
+        }];
+        let mut owned =
+            made(&mut [], &shape(1, 0), protocol.as_ptr().cast(), &options(1)).expect("made");
+        let this = zext_transfer_endpoint_loan(&owned);
+        let mut refusal: z_owned_string_t = core::mem::zeroed();
+        let code = zext_transfer_endpoint_send(
+            this,
+            whole.as_ptr(),
+            whole.len(),
+            TARGET,
+            to.as_ptr(),
+            to.len(),
+            options_,
+            core::ptr::null_mut(),
+            &mut refusal,
+        );
+        let said = take_text(&mut refusal);
+        let offered = if code == Z_OK {
+            let mut put = zext_transfer_put_t::default();
+            assert_eq!(zext_transfer_endpoint_next_put(this, &mut put), Z_OK);
+            Ok(core::slice::from_raw_parts(put.bytes, put.len).to_vec())
+        } else {
+            Err((code, said))
+        };
+        zext_transfer_endpoint_drop(zext_transfer_endpoint_move(&mut owned));
+        offered
+    }
+
+    /// The options of a send name its key: the offer states it, for a protocol whose messages do;
+    /// null options, the defaults and a key under a false `has_key` name none, which that protocol
+    /// refuses as it did, and as one with no place for a key refuses one named. Turned red by an
+    /// option the send does not reach the endpoint with, or a key read where `has_key` is false.
     #[test]
     #[cfg_attr(
         all(miri, wz_additional_library),
         ignore = "the door reaches a C import of the core library here, which the \
                   interpreter does not call"
     )]
-    fn a_keyed_send_needs_a_protocol_with_keys() {
-        let link = Link::new();
-        let whole = message(30);
-        let one = [zext_transfer_recipient_t {
-            number: 2,
-            node: zid(2),
-        }];
-        // SAFETY: the link's endpoint and live locals.
+    fn the_options_of_a_send_name_its_key() {
+        crate::sized_options::the_default_writes_no_further_than_its_size(
+            SEND_DEFAULTS,
+            &zext_transfer_send_options_t::default(),
+            |a, b| a == b,
+            // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
+            |at| unsafe { zext_transfer_send_options_default(at) },
+        );
+        let none = zext_transfer_send_options_t::default();
+        let keyed = |has_key| zext_transfer_send_options_t {
+            key: 0x0104,
+            has_key,
+            ..none
+        };
+        let unread = keyed(0);
+        // SAFETY: live options, or null.
         unsafe {
-            let mut refusal: z_owned_string_t = core::mem::zeroed();
-            let code = zext_transfer_endpoint_send_keyed(
-                link.peers[0].loan(),
-                whole.as_ptr(),
-                whole.len(),
-                TARGET,
-                4,
-                one.as_ptr(),
-                1,
-                core::ptr::null_mut(),
-                &mut refusal,
-            );
-            assert_eq!(code, Z_EINVAL);
-            assert_eq!(
-                take_text(&mut refusal),
-                "a key is named and the protocol has no place for one, or the other way"
-            );
+            // Any value of the byte but 0 is true, so no program's bool is read as another's.
+            for has_key in [1, 0x80] {
+                let offer = [1, 0, TARGET as u8, 1, 4, 0, 30];
+                assert_eq!(offered_with(KEYED, &keyed(has_key)), Ok(offer.to_vec()));
+            }
+            let mismatch = "a key is named and the protocol has no place for one, or the other way";
+            let mismatched = Err((Z_EINVAL, mismatch.to_string()));
+            for options in [core::ptr::null(), &none, &unread] {
+                assert_eq!(offered_with(KEYED, options), mismatched);
+                let offer = offered_with(PROTOCOL, options).expect("sent with no key");
+                assert_eq!(
+                    offer,
+                    offered_with(PROTOCOL, core::ptr::null()).expect("sent")
+                );
+            }
+            assert_eq!(offered_with(PROTOCOL, &keyed(1)), mismatched);
         }
+        crate::sized_in::the_size_rule_holds::<zext_transfer_send_options_t>(
+            &keyed(1),
+            Z_OK,
+            // SAFETY: the rule's buffers hold their `struct_size` bytes.
+            |at| unsafe { offered_with(KEYED, at) }.map_or_else(|(code, _)| code, |_| Z_OK),
+        );
     }
 
     /// Every door answers a null endpoint and the gravestone without touching either, and a second
@@ -2394,17 +2496,7 @@ mod tests {
                         0,
                         one.as_ptr(),
                         1,
-                        core::ptr::null_mut(),
-                        core::ptr::null_mut(),
-                    ),
-                    zext_transfer_endpoint_send_keyed(
-                        this,
-                        byte.as_ptr(),
-                        1,
-                        0,
-                        0,
-                        one.as_ptr(),
-                        1,
+                        core::ptr::null(),
                         core::ptr::null_mut(),
                         core::ptr::null_mut(),
                     ),
@@ -2418,8 +2510,8 @@ mod tests {
                     zext_transfer_endpoint_next_event(this, &mut event),
                     zext_transfer_endpoint_get_counts(this, &mut counts),
                     zext_transfer_endpoint_admit(this, 0, ZEXT_TRANSFER_ANSWER_ACCEPTED, 0, 0),
-                    zext_transfer_endpoint_judge(this, 0, ZEXT_TRANSFER_ABORT_REASON_NONE, 0),
-                    zext_transfer_endpoint_reject(this, 0, 7, 0),
+                    zext_transfer_endpoint_judge(this, 0, ZEXT_TRANSFER_ABORT_REASON_NONE, 0, 0),
+                    zext_transfer_endpoint_judge(this, 0, ZEXT_TRANSFER_ABORT_REASON_STATED, 7, 0),
                     zext_transfer_endpoint_give_back(this, 0, 0),
                 ];
                 assert!(codes.iter().all(|code| *code == Z_ERR_NULL), "{codes:?}");
@@ -2494,7 +2586,7 @@ mod tests {
 
     /// A message the program judges is rejected for a value of the protocol's own, which its sender
     /// hears; a value the abort's reason does not hold is turned away and the message still judged,
-    /// and a place with no message to judge is not found. Turned red by the reject door giving
+    /// and a place with no message to judge is not found. Turned red by the door giving
     /// another reason than it was handed, or taking one no abort could say.
     #[test]
     #[cfg_attr(
@@ -2509,9 +2601,8 @@ mod tests {
         };
         let mut link = Link::of(&judges);
         let (_, number) = link.send(30);
-        let reject = |link: &Link, place: u32, reason: u64| {
-            // SAFETY: the peer's endpoint.
-            unsafe { zext_transfer_endpoint_reject(link.peers[1].loan(), place, reason, link.now) }
+        let reject = |link: &Link, place: u32, stated: u64| {
+            link.judge_stated(place, ZEXT_TRANSFER_ABORT_REASON_STATED, stated)
         };
         assert_eq!(reject(&link, 0, 42), ZEXT_ERR_NOT_FOUND, "none is there");
         link.settle();
@@ -2575,7 +2666,7 @@ mod tests {
         let offered = link.offered();
         assert_eq!(offered.len(), 1);
         let offer = offered[0];
-        assert_eq!((offer.asks, offer.place, offer.total), (1, 0, 30));
+        assert_eq!((offer.asks, offer.place, offer.total), (true, 0, 30));
         assert!(offer.has & ZEXT_TRANSFER_HAS_TOTAL != 0);
         assert!(link.peers[1].received.is_empty(), "nothing before it says");
         assert_eq!(link.admit(0, ZEXT_TRANSFER_ANSWER_NONE, 0), Z_EINVAL);
@@ -2639,17 +2730,11 @@ mod tests {
 /// is the subject, so these are apart from the unit tests above, which run in the endpoint alone.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod header_tests {
-    /// zext.h whole, after zenoh-pico.h, as a C program of a build with every transfer door
-    /// includes it, compiles with every warning an error. No Rust test reads the headers, so a
-    /// header that declares a name another one already declares passes every other test of this
-    /// crate. The config.h is the one `wz_config.py --pico-config-h` renders for that build, the
-    /// one its programs compile against; a missing interpreter or compiler fails the test.
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test starts python3 and a C compiler, which the interpreter does not"
-    )]
-    fn the_whole_extension_header_compiles_with_every_transfer_door() {
+    /// The host C compiler's words for the programs `texts` it refuses, each beside its name, with
+    /// every warning an error: a program of a build with every transfer door, whose config.h is the
+    /// one `wz_config.py --pico-config-h` renders for that build. A missing interpreter or
+    /// compiler fails the test.
+    fn refused(texts: &[(String, String)]) -> Vec<String> {
         use std::process::Command;
 
         let rendered = Command::new("python3")
@@ -2665,44 +2750,98 @@ mod header_tests {
             "wz_config.py --pico-config-h refused the build:\n{}",
             String::from_utf8_lossy(&rendered.stderr)
         );
-        let scratch = wz_codegen_build::ScratchDir::new("wz-zext-whole-header");
+        let scratch = wz_codegen_build::ScratchDir::new("wz-zext-headers");
         let overlay = scratch.path().join("overlay");
         std::fs::create_dir_all(overlay.join("zenoh-pico")).expect("the overlay directory");
         std::fs::write(overlay.join("zenoh-pico/config.h"), &rendered.stdout)
             .expect("the build's config.h");
-        let program = scratch.path().join("whole_header.c");
-        std::fs::write(
-            &program,
-            "#include \"zenoh-pico.h\"\n#include \"zext.h\"\nint main(void) { return 0; }\n",
-        )
-        .expect("the program");
         let platform = if cfg!(target_os = "macos") {
             "-DZENOH_MACOS"
         } else {
             "-DZENOH_LINUX"
         };
         let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
-        let compiled = Command::new(&cc)
-            .args([
-                "-std=gnu11",
-                "-Wall",
-                "-Werror",
-                "-fsyntax-only",
-                platform,
-                "-I",
-            ])
-            .arg(&overlay)
-            .arg("-I")
-            .arg(wz_codegen_build::data_dir("vendor/zenoh-pico/include"))
-            .arg("-I")
-            .arg(crate::zext_headers::include())
-            .arg(&program)
-            .output()
-            .unwrap_or_else(|e| panic!("the host C compiler `{cc}` could not be started: {e}"));
-        assert!(
-            compiled.status.success(),
-            "zext.h does not compile whole:\n{}",
-            String::from_utf8_lossy(&compiled.stderr)
-        );
+        let mut said = Vec::new();
+        for (name, text) in texts {
+            let program = scratch.path().join("program.c");
+            std::fs::write(&program, text).expect("the program");
+            let compiled = Command::new(&cc)
+                .args([
+                    "-std=gnu11",
+                    "-Wall",
+                    "-Werror",
+                    "-fsyntax-only",
+                    platform,
+                    "-I",
+                ])
+                .arg(&overlay)
+                .arg("-I")
+                .arg(wz_codegen_build::data_dir("vendor/zenoh-pico/include"))
+                .arg("-I")
+                .arg(crate::zext_headers::include())
+                .arg(&program)
+                .output()
+                .unwrap_or_else(|e| panic!("the host C compiler `{cc}` could not be started: {e}"));
+            if !compiled.status.success() {
+                let why = String::from_utf8_lossy(&compiled.stderr);
+                said.push(format!("{name}:\n{why}"));
+            }
+        }
+        said
+    }
+
+    /// zext.h whole, after zenoh-pico.h, as a C program includes it. No Rust test reads the
+    /// headers, so a header that declares a name another one already declares passes every other
+    /// test of this crate.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test starts python3 and a C compiler, which the interpreter does not"
+    )]
+    fn the_whole_extension_header_compiles_with_every_transfer_door() {
+        let whole =
+            "#include \"zenoh-pico.h\"\n#include \"zext.h\"\nint main(void) { return 0; }\n";
+        let said = refused(&[("zext.h".to_string(), whole.to_string())]);
+        assert!(said.is_empty(), "{}", said.join("\n"));
+    }
+
+    /// Each header of `zext/` compiles as the only one a program includes after zenoh-pico.h (H2
+    /// of docs/design/zext-conventions.md), and those that once took a neighbour whole for one type
+    /// of it bring none of that neighbour, which its include guard tells.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test starts python3 and a C compiler, which the interpreter does not"
+    )]
+    fn each_extension_header_compiles_alone_and_brings_no_neighbour_for_one_type() {
+        let apart = [
+            ("config.h", "SESSION"),
+            ("routing.h", "PUBLICATION"),
+            ("memory.h", "NODE"),
+        ];
+        let entries = std::fs::read_dir(crate::zext_headers::include().join("zext"))
+            .expect("the zext/ directory");
+        let mut names: Vec<String> = entries
+            .map(|entry| entry.expect("an entry").file_name())
+            .map(|name| name.into_string().expect("a UTF-8 name"))
+            .collect();
+        names.sort();
+        for (name, _) in apart {
+            assert!(names.iter().any(|n| n == name), "zext/{name} is gone");
+        }
+        let programs: Vec<(String, String)> = names
+            .into_iter()
+            .map(|name| {
+                let mut text = format!("#include \"zenoh-pico.h\"\n#include \"zext/{name}\"\n");
+                for (_, neighbour) in apart.iter().filter(|(of, _)| *of == name) {
+                    text += &format!(
+                        "#ifdef INCLUDE_ZEXT_{neighbour}_H\n#error \"it brings {neighbour}\"\n#endif\n"
+                    );
+                }
+                (name, text + "int main(void) { return 0; }\n")
+            })
+            .collect();
+        let said = refused(&programs);
+        assert!(said.is_empty(), "{}", said.join("\n"));
     }
 }

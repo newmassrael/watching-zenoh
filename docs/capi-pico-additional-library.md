@@ -27,8 +27,10 @@ versioned C interface through which the doors read what the core holds beyond th
 session's facts, a payload's bytes in place, and the core's in-callback mark. Of the other crates
 of the stack a door names only stateless libraries (`wz-app-frame`, the models and pure values of
 `wz-session-core`). No file of the core names a door, comments included.
-`scripts/lib/layer_direction_gate.py` holds both directions over the sources (its rules 4 to 8 and
-`EXTENSION_DOORS`).
+A module the doors' library compiles for itself from the same file (`wz-capi-pico-ext/src/lib.rs`
+says which) a door names freely, and that file is held to the doors' rules.
+`scripts/wz-verify.sh layer_direction_gate` holds both directions over the sources (its rules 4 to 8
+and `EXTENSION_DOORS`).
 
 ## 2. Two forms from one source
 
@@ -63,7 +65,7 @@ again, by path, with the same cfgs, and gives them what they name:
 - `crate::ffi`: the core's `ffi/boundary.rs`, the panic guard and the thread-crossing pointer,
   which hold no state and which each library compiles for itself; with `call-cause`, the guard of an
   export and the calls a door makes of the core go through `zext_interface_call`, since the record
-  of why a call failed is the core's (`crates/wz-capi-pico-ext/src/ffi/told.rs`; section 3, 5);
+  of why a call failed is the core's (`crates/wz-capi-pico-ext/src/core_view.rs`, `told`; section 3, 5);
 - `crate::door_reads` and `crate::e2e_verdict`: the runtime's rows and the program's time base
   held as a clock, each read through the extension interface, and a judge's verdict as C reads it
   with its writer, which hold no state either and which each library compiles for itself;
@@ -97,9 +99,9 @@ state, allocator and runtime.
    for a program to set (`z_get_options_t`) or read (`zext_session_facts_t`,
    `zext_declaration_event_t`, `z_id_t`). A door's own handles (`zext_owned_e2e_sender_t`, ...) are a
    word the core never reads.
-   One behaviour differs for it: a query that finds every place of a replay cache's answers taken
-   waits for one in the one library, held by a field of the kept queries, and is told at once that
-   there is none in the two (`Kept::lined_up` in `replay_publisher.rs`).
+   Where a door needs a word of the core's in such a value it asks for it: the queries that find every
+   place of a replay cache's answers taken are a line whose links the core keeps in them
+   (`ZEXT_AFTER_ANSWER_LINE`).
 2. **What a library allocates, that library frees.** A door boxes its own state and frees it in its
    own `*_drop`. A refusal string a door writes is made by the core's `z_string_copy_from_substr`
    and dropped by the program with the core's `z_string_drop`. A payload a door puts is made by the
@@ -111,7 +113,7 @@ state, allocator and runtime.
    storage and C function pointers. Each library defines its own allocator and panic handler, and
    links no `std` in a `capi-nostd` build.
 4. **The interface's version is asked.** `zext_interface_version` answers the core's major and
-   minor version. The doors call `zext_interface_major_2`, a function named by the major
+   minor version. The doors call `zext_interface_major_3`, a function named by the major
    version, so the system's loader does not load the doors' library over a core of another major
    version, and a function added in a later minor version is an import the loader resolves by name
    too. At run time `zext_additional_interface` answers the version the doors were built against
@@ -120,12 +122,17 @@ state, allocator and runtime.
    (`zext_call_get_cause`, with `call-cause`) is the core's. A door built apart has the core run its
    body as the program's call, and each core function it calls as a step of that call or aside from
    it (`zext_interface_call`), so a refusal inside a door is told as in the one library: of the
-   door's call where the door answers its code, and of no call otherwise.
+   door's call where the door answers its code, and of no call otherwise. A door that finds the
+   storage a program gave it too short has the core note how many bytes it lacks
+   (`zext_interface_short_storage`), so that is told alike too.
 6. **A get a door asks ends with the door.** A replay subscriber asks its queries under a
    cancellation token the core makes for it (`zext_interface_cancellation_token_new`), none of those
    the program's pools state for itself, and cancels it as it goes, inside
    `zext_interface_run_in_callback`, so it waits for no callback of theirs. The body is the door's
    own, compiled into either library over the same C functions.
+7. **The log is the core's.** A program gives the core alone a sink for its log
+   (`zext_log_set_callback`, with `log-sink`), and a library built apart links a log of its own that
+   nobody reads: what a door has to warn of it hands to the core (`zext_interface_warn`).
 
 ## 4. How the two forms are held to one behaviour
 
@@ -134,7 +141,7 @@ state, allocator and runtime.
   alignment and field offsets of each type, the value of each constant, and the signature of each
   imported function, type for type. A declaration that drifts fails the core's build.
 - **A door's calls are counted alike.** The same tests run the doors' boundary helpers
-  (`wz-capi-pico-ext/src/ffi/told.rs`) over the core and hold them to the one rule the core's own are
+  (`wz-capi-pico-ext/src/core_view.rs`, `told`) over the core and hold them to the one rule the core's own are
   held to.
 - **The doors keep to the interface.** `layer_direction_gate.py`, as above; a door that named a
   core item the view does not declare would not compile in the doors' library.
@@ -179,7 +186,7 @@ No door called either. Both left with `std`.
 
 ### What `std` gave the doors: nothing they name
 
-The files the crate root compiles (the doors, `result.rs`, `ffi.rs`, `ffi/told.rs`, `ffi/boundary.rs`, `sized*.rs`,
+The files the crate root compiles (the doors, `result.rs`, `ffi.rs`, `ffi/boundary.rs`, `sized*.rs`,
 `option_defaults.rs`, `core_view.rs`) name no `std` path outside their tests: the doors are
 written over `alloc`, `wz-host-sync` and the stateless libraries, as the core is. The crates of
 the library's graph have no `std` feature on either. So `wz-capi-pico-ext` has no `std` feature,

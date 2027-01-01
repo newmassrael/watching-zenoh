@@ -45,10 +45,12 @@ use wz_capi_pico::e2e_sender::*;
 use wz_capi_pico::e2e_verdict::*;
 use wz_capi_pico::instance_key::*;
 use wz_capi_pico::result::{
-    Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK, Z_RES_CHANNEL_NODATA,
+    ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
+    Z_RES_CHANNEL_NODATA,
 };
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
 use wz_host_test_support::fed_input::units;
+use wz_host_test_support::program_storage::ProgramStorage;
 
 /// The room each instance's last value has, chosen by bits 1 to 3 of the choices.
 const ROOMS: [usize; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
@@ -102,7 +104,8 @@ fuzz_target!(|data: &[u8]| {
 
     // The instances are known once a keyer is made, and the storage of the last values is sized
     // from them, so a keyer that keeps them is the second one made from the same text.
-    let mut probe = new_keyer(set, &description, None);
+    let mut storage = ProgramStorage::holding(0, 0);
+    let mut probe = new_keyer(set, &description, &storage, None);
     if !unsafe { zext_internal_instance_keyer_check(&probe) } {
         return;
     }
@@ -116,18 +119,19 @@ fuzz_target!(|data: &[u8]| {
         "instance_keyer_get_instances: a live keyer answered {rc}"
     );
 
-    let mut storage: Vec<u8> = Vec::new();
     let mut keyer = if keep {
         drop_keyer(&mut probe);
-        storage = vec![0u8; instances * room];
         let mut options: zext_instance_keyer_options_t = unsafe { core::mem::zeroed() };
         options.struct_size = core::mem::size_of::<zext_instance_keyer_options_t>();
         // SAFETY: `options` is writable.
         unsafe { zext_instance_keyer_options_default(&mut options) };
-        options.storage = storage.as_mut_ptr();
-        options.storage_len = storage.len();
         options.value_capacity = room;
-        let keyer = new_keyer(set, &description, Some(&options));
+        let mut size = 0;
+        // SAFETY: both are this frame's.
+        let sized = unsafe { zext_instance_keyer_storage_size(instances, &options, &mut size) };
+        assert_eq!((sized, size), (Z_OK, instances * room));
+        storage = ProgramStorage::holding(size, 1);
+        let keyer = new_keyer(set, &description, &storage, Some(&options));
         assert!(
             unsafe { zext_internal_instance_keyer_check(&keyer) },
             "instance_keyer_new: a schema it made a keyer of is refused with room for each instance"
@@ -216,15 +220,18 @@ fuzz_target!(|data: &[u8]| {
 fn new_keyer(
     set: &[u8],
     description: &CString,
+    storage: &ProgramStorage,
     options: Option<&zext_instance_keyer_options_t>,
 ) -> zext_owned_instance_keyer_t {
     let mut this: zext_owned_instance_keyer_t = unsafe { core::mem::zeroed() };
     let mut refusal = empty_string();
     let options = options.map_or(core::ptr::null(), |o| o as *const _);
-    // SAFETY: every argument is valid for the call; the storage the options name outlives the keyer.
+    // SAFETY: every argument is valid for the call; the storage outlives the keyer.
     let rc = unsafe {
-        zext_instance_keyer_from_descriptor_set(
+        zext_instance_keyer_from_descriptor_set_in(
             &mut this,
+            storage.at(),
+            storage.bytes(),
             set.as_ptr(),
             set.len(),
             description.as_ptr(),
@@ -554,9 +561,10 @@ fn protect(
 fn flush(keyer: &zext_owned_instance_keyer_t, model: &mut Model, now_ms: u64) {
     let mut out = zext_instance_key_t::default();
     // SAFETY: `keyer` is a live owned keyer; `out` is writable.
-    let due =
+    let rc =
         unsafe { zext_instance_keyer_flush(zext_instance_keyer_loan(keyer), now_ms, &mut out) };
-    if !due {
+    stated("instance_keyer_flush", rc, &[Z_OK, ZEXT_ERR_NOT_FOUND]);
+    if rc == ZEXT_ERR_NOT_FOUND {
         assert_eq!(
             out,
             zext_instance_key_t::default(),

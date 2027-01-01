@@ -96,26 +96,41 @@ static void on_frame(const zext_replay_sample_t *sample, void *context) {
     if (handed.count < HANDED) {
         int n = handed.count++;
         char expected[32];
-        int len = payload_of((unsigned long long)sample->verdict.counter, expected, sizeof expected);
+        int len = payload_of((unsigned long long)sample->verdict->counter, expected, sizeof expected);
         handed.from_replay[n] = sample->from_replay;
         handed.judged[n] = sample->judged;
-        handed.status[n] = sample->verdict.status;
-        handed.counter[n] = sample->verdict.counter;
-        handed.payload_ok[n] = sample->judged && len > 0 && sample->verdict.payload_len == (size_t)len &&
-                               sample->verdict.payload_offset + sample->verdict.payload_len <= sample->len &&
-                               memcmp(sample->frame + sample->verdict.payload_offset, expected, (size_t)len) == 0;
+        handed.status[n] = sample->verdict->status;
+        handed.counter[n] = sample->verdict->counter;
+        handed.payload_ok[n] = sample->judged && len > 0 && sample->verdict->payload_len == (size_t)len &&
+                               sample->verdict->payload_offset + sample->verdict->payload_len <= sample->len &&
+                               memcmp(sample->frame + sample->verdict->payload_offset, expected, (size_t)len) == 0;
     } else {
         handed.extra++;
     }
     z_mutex_unlock(z_mutex_loan_mut(&handed.lock));
 }
 
-/* Runs once, when the subscriber lets go of the context it was given. */
+/* Runs once, when the subscriber lets go of the context it was given, which is the storage it lies
+ * in: only from here is the storage the program's again. zext_replay_subscriber_drop may return
+ * before this runs, where a callback of the subscriber is still running, so the program does not
+ * free the storage after that call. */
 static void on_context_drop(void *context) {
-    (void)context;
+    free(context);
     z_mutex_lock(z_mutex_loan_mut(&handed.lock));
     handed.context_dropped++;
     z_mutex_unlock(z_mutex_loan_mut(&handed.lock));
+}
+
+/* Whether the context's drop ran, once, within about 10 s. */
+static int context_dropped_once(void) {
+    int n = 0;
+    for (int i = 0; i < 1000 && n == 0; i++) {
+        z_mutex_lock(z_mutex_loan_mut(&handed.lock));
+        n = handed.context_dropped;
+        z_mutex_unlock(z_mutex_loan_mut(&handed.lock));
+        if (n == 0) z_sleep_ms(10);
+    }
+    return n == 1;
 }
 
 static int handed_count(void) {
@@ -178,12 +193,18 @@ static int publish(const zext_loaned_replay_publisher_t *cache, const zext_loane
     return rc == Z_OK && dispatch == ZEXT_REPLAY_SENT;
 }
 
+/* The subscriber's phase, or 255 when the call is refused. */
+static unsigned phase_of(const zext_loaned_replay_subscriber_t *subscriber) {
+    zext_replay_round_phase_t phase;
+    return zext_replay_subscriber_get_phase(subscriber, &phase) == Z_OK ? (unsigned)phase : 255u;
+}
+
 /* Poll `subscriber`, which judges its deadlines, until its round is in `phase` (any, when it is
  * negative) and `count` frames were handed on, or about 10 s pass; whether that came. */
 static int poll_until(const zext_loaned_replay_subscriber_t *subscriber, int phase, int count) {
     for (int i = 0; i < 1000; i++) {
         zext_replay_subscriber_poll(subscriber);
-        if ((phase < 0 || zext_replay_subscriber_get_phase(subscriber) == phase) && handed_count() >= count) return 1;
+        if ((phase < 0 || phase_of(subscriber) == (unsigned)phase) && handed_count() >= count) return 1;
         z_sleep_ms(10);
     }
     return 0;
@@ -231,18 +252,18 @@ int main(void) {
     zext_owned_replay_publisher_t cache;
     zext_internal_replay_publisher_null(&cache);
     if (storage != NULL) {
-        /* Refused by name: storage one byte short of what the shape needs. */
+        /* Refused: storage one byte short of what the shape needs. */
         zext_owned_replay_publisher_t short_cache;
-        rc = zext_replay_publisher_new(&short_cache, z_session_loan(&pub_session), z_publisher_loan(&publisher),
-                                         storage, storage_len - 1, &shape, &refusal);
-        show_refusal("zext_replay_publisher_new", &refusal);
-        CHECK(rc == _Z_ERR_CONFIG_INVALID_VALUE && !zext_internal_replay_publisher_check(&short_cache),
+        rc = zext_replay_publisher_new_in(&short_cache, storage, storage_len - 1, z_session_loan(&pub_session),
+                                          z_publisher_loan(&publisher), &shape, &refusal);
+        show_refusal("zext_replay_publisher_new_in", &refusal);
+        CHECK(rc == Z_EINVAL && !zext_internal_replay_publisher_check(&short_cache),
               "a cache over storage one byte short was not refused (rc %d)", (int)rc);
         zext_replay_publisher_drop(zext_replay_publisher_move(&short_cache));
 
-        rc = zext_replay_publisher_new(&cache, z_session_loan(&pub_session), z_publisher_loan(&publisher), storage,
-                                         storage_len, &shape, &refusal);
-        show_refusal("zext_replay_publisher_new", &refusal);
+        rc = zext_replay_publisher_new_in(&cache, storage, storage_len, z_session_loan(&pub_session),
+                                          z_publisher_loan(&publisher), &shape, &refusal);
+        show_refusal("zext_replay_publisher_new_in", &refusal);
         CHECK(rc == Z_OK, "the cache was refused (rc %d)", (int)rc);
     }
 
@@ -267,30 +288,32 @@ int main(void) {
             show_refusal("zext_e2e_receiver_new", &refusal);
             CHECK(rc == Z_OK, "the receiver was refused (rc %d)", (int)rc);
 
-            /* The subscriber's table of publishers, and a store for live frames that arrive
-             * while history is still coming, read only under the replay-live-before-answer
-             * policy hold-back: both the program's, left to the subscriber while it lives. */
-            static zext_replay_publisher_slot_t rows[PUBLISHER_ROWS];
-            static uint8_t held[8 * (4 + FRAME_MAX)];
+            /* The subscriber's table of publishers, and room for eight live frames that arrive
+             * while history is still coming, held only under the replay-live-before-answer
+             * policy hold-back: both in one storage, the program's, left to the subscriber until
+             * the drop of its closure has run. */
             zext_replay_subscriber_options_t options = {.struct_size = sizeof(zext_replay_subscriber_options_t)};
             zext_replay_subscriber_options_default(&options);
-            options.slots = rows;
             options.slot_count = PUBLISHER_ROWS;
-            options.held = held;
-            options.held_len = sizeof held;
+            options.held_count = 8;
             options.held_cell = FRAME_MAX;
             options.depth = DEPTH;
             options.progress_ms = 3000;
             options.round_ms = 9000;
-            /* The receiver is taken on every path, and so is the closure: on a refusal the
-             * receiver is dropped and on_context_drop has run before this returns. */
+            size_t rows_len = 0;
+            rc = zext_replay_subscriber_storage_size(&options, &rows_len);
+            CHECK(rc == Z_OK, "zext_replay_subscriber_storage_size answered %d", (int)rc);
+            void *rows = malloc(rows_len);
+            CHECK(rows != NULL, "no memory for %zu bytes of the subscriber's", rows_len);
+            /* The receiver is taken on every path, and so is the closure: a refusal drops both, and
+             * on_context_drop, which frees the storage, runs on that path too. */
             zext_owned_closure_replay_sample_t on_frames;
-            CHECK(zext_closure_replay_sample(&on_frames, on_frame, on_context_drop, NULL) == Z_OK,
+            CHECK(zext_closure_replay_sample(&on_frames, on_frame, on_context_drop, rows) == Z_OK,
                   "zext_closure_replay_sample");
             zext_owned_replay_subscriber_t subscriber;
-            rc = zext_replay_subscriber_new(&subscriber, z_session_loan(&sub_session), z_view_keyexpr_loan(&ke),
-                                              SUFFIX, zext_e2e_receiver_move(&receiver),
-                                              zext_closure_replay_sample_move(&on_frames), &options);
+            rc = zext_replay_subscriber_new_in(&subscriber, rows, rows_len, z_session_loan(&sub_session),
+                                               z_view_keyexpr_loan(&ke), SUFFIX, zext_e2e_receiver_move(&receiver),
+                                               zext_closure_replay_sample_move(&on_frames), &options);
             CHECK(rc == Z_OK, "the replay subscriber was refused (rc %d)", (int)rc);
             if (rc == Z_OK) {
                 const zext_loaned_replay_subscriber_t *sub = zext_replay_subscriber_loan(&subscriber);
@@ -298,7 +321,7 @@ int main(void) {
                  * handed on; then the subscriber is live. */
                 CHECK(poll_until(sub, ZEXT_REPLAY_ROUND_LIVE, DEPTH),
                       "the round did not end with the history handed on (phase %u, %d frames)",
-                      (unsigned)zext_replay_subscriber_get_phase(sub), handed_count());
+                      phase_of(sub), handed_count());
                 CHECK(handed_count() == DEPTH, "%d frames of history were handed on, not %d", handed_count(),
                       DEPTH);
 
@@ -332,13 +355,11 @@ int main(void) {
                       (unsigned long long)counts.duplicates, (unsigned long long)counts.stale,
                       (unsigned long long)counts.late_replies, (unsigned long long)counts.abandoned);
 
-                /* Nothing is handed on after the drop returns, and the context's drop has run. */
+                /* Nothing is handed on after the drop returns. The storage is not freed here: the
+                 * context's drop frees it, when the library is done with it. */
                 zext_replay_subscriber_drop(zext_replay_subscriber_move(&subscriber));
             }
-            z_mutex_lock(z_mutex_loan_mut(&handed.lock));
-            CHECK(handed.context_dropped == 1, "the subscriber let go of its context %d times, not once",
-                  handed.context_dropped);
-            z_mutex_unlock(z_mutex_loan_mut(&handed.lock));
+            CHECK(context_dropped_once(), "the subscriber did not let go of its context once");
             ex_close(&sub_session);
         }
 

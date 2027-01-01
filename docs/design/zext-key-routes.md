@@ -11,7 +11,8 @@ call it extends and why its shape is the one that does not change.
 The links of a session are named as the doors of `switch-doors` name them already
 (`crates/wz-capi-pico/src/link_sets.rs`, `zext/links.h` section "The links an entity may use"): a
 `zext_link_set_t` of 64 slots, numbered by the row each link came from (`ZEXT_LINK_SLOT_DIAL(r)`,
-`ZEXT_LINK_SLOT_LISTENER(n)`, `ZEXT_LINK_SLOT_GROUP(k)`)
+`ZEXT_LINK_SLOT_LISTENER(n)`, `ZEXT_LINK_SLOT_GROUP(k)`) or by the node a table of peers names
+(`ZEXT_LINK_SLOT_NODE(n)`)
 (`docs/design/entity-link-sets.md` section 3). Nothing here adds a second way to name a link:
 every door below takes or answers that value. The 64 slots are fixed (the type is in the
 baseline since revision 7): a set of more links is a new type with doors of its own, as a stream's
@@ -167,14 +168,15 @@ z_result_t zext_config_set_link_sets(z_loaned_config_t *config,
                                      const zext_link_set_t *sets, size_t count);
 
 typedef struct zext_key_set_entity_t {
+  uint32_t key;
+  uint16_t link_set;  /* the number of the entity's set, from 1; 0 for none */
   zext_entity_kind_t kind;
-  uint8_t link_set;   /* the number of the entity's set, from 1; 0 for none */
-  uint16_t key;
+  uint8_t reserved;   /* zero */
 } zext_key_set_entity_t;
 ```
 
 - **The set is the entity's, not its key's.** The config numbers its sets from 1 (set `n` is
-  `sets[n - 1]`, at most 255), and each entity row of the closed key set (item 4) names its set
+  `sets[n - 1]`, at most 65,535), and each entity row of the closed key set (item 4) names its set
   by that number. An entity declared on a session opened from the config by a call that states
   no set (the upstream twin, or a declaring door whose options state none) takes the set its own
   row names, the row of its kind on exactly its key, found as the key gate finds the entity a
@@ -191,7 +193,7 @@ typedef struct zext_key_set_entity_t {
   No copy and no heap, which the form without `std` and without a heap needs.
 - A count of 0 takes the table back; a second call replaces the first. Each set is judged at the
   call: `Z_ERR_NULL` for a NULL config or a NULL array with sets; `Z_EINVAL` for a set of no
-  slot and for more than 255 sets; a refused call leaves the config as it was. `z_open` refuses
+  slot and for more than 65,535 sets; a refused call leaves the config as it was. `z_open` refuses
   with `_Z_ERR_CONFIG_INVALID_VALUE`, before anything is dialled, a config that states sets or
   an entity naming one whose session resolves `entity-link-restriction` off, an entity naming a
   set past the table, and sets with no closed key set. `zext_config_set_key_set` of a build
@@ -293,8 +295,9 @@ pointing to the arrays `KeyCatalogue::try_new` checks (the key text, the key end
 offsets and members, the entity rows), in the program's memory as 2b's rows are. The door judges
 the whole table at the call: the kind byte of each entity row against `EntityKind::of_index`, then
 the table, and keeps the catalogue it built over the borrowed arrays in the config. The rows are
-read in place: `EntityRow` is `#[repr(C)]` over a one-byte `EntityKind` and a `u16` key, laid
-out as `zext_key_set_entity_t`, and `EntityId` and `KeyId` are `u16`s.
+read in place: `EntityRow` is `#[repr(C)]` over a one-byte `EntityKind`, a `u16` set and a `u32` key,
+laid out as `zext_key_set_entity_t`, and `EntityId` and `KeyId` are `u32`s. The gate and a
+subscriber's row keep one in RAM as a `Kept`, in the four bytes an `Option` of a `u16` took.
 
 The `key-set` policy is honoured as the open resolved it, not as the build's default: the
 cooperative engine holds the catalogue (`Prepared::hold_key_set`, before its open) and the open

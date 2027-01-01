@@ -796,6 +796,9 @@ struct SourceState {
     /// What is so of [`Self::LOST`] and the marks after it.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     links: Marks,
+    /// What is so of [`Self::GONE`] and the marks after it.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    said: Marks,
 }
 
 /// What the gets of one kind that are out were asked for, a source's or every publisher's history:
@@ -851,6 +854,13 @@ impl Attempt {
         let step = self.0 & !(Self::NEED | Self::ANY);
         self.over();
         self.0 |= step;
+    }
+
+    /// The need is about to be asked once more for what an answer left, which was heard: a silence after it
+    /// is waited for as after the first (RFC 6298, section 5.7).
+    fn left(&mut self) {
+        self.rest();
+        self.again();
     }
 
     /// The need is about to be asked once more.
@@ -1225,6 +1235,14 @@ impl SourceState {
     /// often that is asked for.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const TELLS: Marks = Marks(1 << 7);
+    /// The source's token was told gone, and neither a token nor a live sample of it came since: a sample
+    /// that comes ahead of the token of a publisher that is back is the first word of it.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const GONE: Marks = Marks(1);
+    /// A get of the source's history that a sample of it asked ahead of its token
+    /// ([`State::first_source`]) is out: the token that follows asks for the same.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const BY_SAMPLE: Marks = Marks(1 << 1);
     /// This sequenced source's periodic job was asked to start, where the machine runs one per
     /// source (`State::SOURCE_JOBS`): asked once, as zenoh-pico spawns it once, a refused start not
     /// asked again.
@@ -1271,6 +1289,14 @@ impl SourceState {
     /// and goes on as it comes ([`Self::runs`]). A mark of the numbered sources' alone otherwise.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const ALONE: Marks = Self::TELLS;
+
+    /// What this timestamped source held back went on as its node gave all of its answer with nothing lost
+    /// ([`State::node_answered`]): its history is whole, though nothing held tells it any more. Until
+    /// another is asked, or a loss that may be of any node's. It tells of the history of every node alone
+    /// ([`State::history_told`]), and not of a node that went, which is no such one: it was not heard to the
+    /// end. A mark of the numbered sources' alone otherwise.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const WENT_WHOLE: Marks = Self::JOB;
 
     /// This timestamped source's history is asked for again, for the samples a full hold-back let go
     /// of ([`Self::asks_again`]): a mark of the numbered sources' alone otherwise.
@@ -1781,6 +1807,8 @@ impl SourceState {
             waits_from: 0,
             #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
             links: Marks::NONE,
+            #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+            said: Marks::NONE,
         }
     }
 
@@ -1846,7 +1874,10 @@ impl SourceState {
     #[cfg(feature = "advanced-history")]
     fn came_anew(&mut self) {
         #[cfg(feature = "engine-host")]
-        self.links.set(Self::HISTORY, true);
+        {
+            self.links.set(Self::HISTORY, true);
+            self.said = Marks::NONE;
+        }
         if self.delivers() {
             self.marks.set(Self::RENEWED, true);
             #[cfg(feature = "engine-host")]
@@ -1896,6 +1927,8 @@ impl SourceState {
         #[cfg(feature = "engine-host")]
         if none {
             self.attempt.rest();
+            #[cfg(feature = "advanced-history")]
+            self.said.set(Self::BY_SAMPLE, false);
             if self.owed == Owes::Answer {
                 self.owed = Owes::Nothing;
             }
@@ -3243,9 +3276,9 @@ pub struct State {
     /// What is so of the subscriber of [`Self::SOURCE_JOBS`] and the marks after it.
     #[cfg(feature = "advanced-recovery")]
     marks: Marks,
-    /// Whether a source may be one to ask for the rest of its history ([`Self::next_rest`]).
+    /// What is so of [`Self::RESTS`] and the marks after it.
     #[cfg(feature = "advanced-history")]
-    rests: bool,
+    history: Marks,
     /// What is so of [`Self::UNHEARD`] and the marks after it.
     #[cfg(feature = "engine-host")]
     unheard: Marks,
@@ -3458,6 +3491,9 @@ impl State {
     /// The one counted of the history asked for was taken back ([`Self::numbers_tell`]).
     #[cfg(feature = "engine-host")]
     const TOLD: Marks = Marks(1 << 7);
+    /// Whether a source may be one to ask for the rest of its history ([`Self::next_rest`]).
+    #[cfg(feature = "advanced-history")]
+    const RESTS: Marks = Marks(1);
     /// A message of a node every publisher's history is asked of was lost, and no answer brought a sample
     /// since ([`Self::note_answer`]).
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
@@ -3468,12 +3504,6 @@ impl State {
     const LOST: Marks = Marks(1 << 1);
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const LOSS_OR_LOST: Marks = Marks(Self::LOSS.0 | Self::LOST.0);
-    /// The history was asked for again once, or more often, for an answer that brought nothing new and said
-    /// nothing of what is missing ([`Self::asks_barren`]).
-    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    const BARREN: Marks = Marks(1 << 2);
-    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    const BARREN_LAST: Marks = Marks(1 << 3);
     /// The answer walked is to a get of a source's own ([`Self::note_answer`]).
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const OWN: Marks = Marks(1 << 4);
@@ -3484,11 +3514,27 @@ impl State {
     /// ([`Self::asks_barren`]).
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const REFUSED: Marks = Marks(1 << 6);
+    /// As [`Self::LOSS`], of the node alone that answers next, in a build whose gets tell one node's losses
+    /// from another's.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const LOSS_OF_ONE: Marks = Marks(1 << 1);
+    /// As [`Self::LOST`], of one node or another, each told of the sources it has one of.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const LOST_OF_ONE: Marks = Marks(1 << 2);
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const LOSS_OR_LOST_OF_ONE: Marks = Marks(Self::LOSS_OF_ONE.0 | Self::LOST_OF_ONE.0);
     /// An answer began past what came before it ([`Held::begins_past`]), and is not over.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const LET_GO: Marks = Marks(1 << 7);
+    /// How many times in turn the history was asked for again for an answer that brought nothing new and said
+    /// nothing of what is missing ([`Self::asks_barren`]): the count, in units of its lowest bit, and the
+    /// most of them.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    const BARREN_ANY: Marks = Marks(Self::BARREN.0 | Self::BARREN_LAST.0);
+    const BARREN: Marks = Marks(1 << 3);
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const BARREN_ANY: Marks = Marks(7 << 3);
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const BARREN_MOST: Marks = Marks(6 << 3);
 }
 
 impl State {
@@ -3543,7 +3589,7 @@ impl State {
             #[cfg(feature = "advanced-recovery")]
             marks: Marks::NONE,
             #[cfg(feature = "advanced-history")]
-            rests: false,
+            history: Marks::NONE,
             #[cfg(feature = "engine-host")]
             nodes_at_ask: 0,
             #[cfg(feature = "engine-host")]
@@ -3665,7 +3711,7 @@ impl State {
                 Marks::NONE
             };
             core::ptr::addr_of_mut!((*at).marks).write(jobs);
-            left_empty(core::ptr::addr_of_mut!((*at).rests));
+            core::ptr::addr_of_mut!((*at).history).write(Marks::NONE);
             left_empty(core::ptr::addr_of_mut!((*at).nodes_at_ask));
             core::ptr::addr_of_mut!((*at).late_histories).write(Doublings::new());
             left_empty(core::ptr::addr_of_mut!((*at).links_at_first));
@@ -3703,7 +3749,7 @@ impl State {
                 #[cfg(feature = "link-history-gate")]
                     links_asked: _,
                 marks: _,
-                rests: _,
+                history: _,
                 nodes_at_ask: _,
                 late_histories: _,
                 links_at_first: _,
@@ -3801,7 +3847,7 @@ impl State {
                 if out.is_none() && !drain.how.passes() {
                     let (lost, rests) = state.drained(source, &mut held);
                     self.lost = self.lost.saturating_add(lost);
-                    self.rests |= rests;
+                    self.history.0 |= u8::from(rests) * Self::RESTS.0;
                 }
                 out
             }
@@ -3835,7 +3881,7 @@ impl State {
                     }
                     let (lost, rests) = state.drained(source, &mut held);
                     self.lost = self.lost.saturating_add(lost);
-                    self.rests |= rests;
+                    self.history.0 |= u8::from(rests) * Self::RESTS.0;
                     #[cfg(feature = "engine-host")]
                     {
                         state.marks.set(SourceState::GOES_ON, false);
@@ -3939,7 +3985,7 @@ impl State {
     /// with. A cache that reads no such time answers with all it has, and what went on goes on no more.
     #[cfg(feature = "advanced-history")]
     pub(super) fn next_rest(&mut self, asks: bool) -> Option<(SourceTag, Option<SourceKey>)> {
-        if !self.rests {
+        if !self.history.has(Self::RESTS) {
             return None;
         }
         let history_pending = self.global_pending_queries != 0;
@@ -3974,7 +4020,7 @@ impl State {
             let again = state.asks_again(from, held.as_mut()) && asks;
             return Some((tag, again.then(|| source.clone())));
         }
-        self.rests = waits;
+        self.history.set(Self::RESTS, waits);
         None
     }
 
@@ -3992,25 +4038,22 @@ impl State {
 
     /// The live `sample` of `source` came over the link of a node whose own history is out: the source
     /// waits beside it, as that may bring older samples the same session stamped, until it is over
-    /// ([`Self::next_rest`]).
+    /// ([`Self::next_rest`]). And whether the sample is the first word of that node: its token was told gone
+    /// ([`SourceState::GONE`]), or may still come where nothing was heard of it.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     #[inline(never)]
-    fn waits_beside(&mut self, source: &SourceKey, sample: &Delivery<'_>) -> u32 {
-        let (SourceKey::Timestamped(stamper), Some(peer)) = (source, sample.0.stated_link_peer())
-        else {
-            return 0;
+    fn waits_beside(&mut self, source: &SourceKey, sample: &Delivery<'_>) -> (u32, bool) {
+        let Some(node) = node_beside(source, sample) else {
+            return (0, false);
         };
-        if wz_session_core::peer_target::names_node(stamper.as_slice(), &peer) {
-            return 0;
+        let Some((slot, state)) = self.sources.get_mut(&node) else {
+            return (0, sample.0.is_link_untold());
+        };
+        if state.pending_queries == 0 {
+            return (0, state.said.has(SourceState::GONE));
         }
-        let Some(node) = TimestampZid::new(peer.as_slice()) else {
-            return 0;
-        };
-        let bit = (self.sources.get_mut(&SourceKey::Timestamped(node)))
-            .filter(|(_, state)| state.pending_queries != 0)
-            .map_or(0, |(slot, _)| row_bit(slot));
-        self.rests |= bit != 0;
-        bit
+        self.history.set(Self::RESTS, true);
+        (row_bit(slot), false)
     }
 
     /// Admit `sample` ([`Self::admit`]) and hand on what its step says, with the state borrowed.
@@ -4125,7 +4168,7 @@ impl State {
 ///   keyed by the timestamp's id and ordered by its time.
 /// * WITH neither — nothing to order by and nothing to de-duplicate against: `None`, and the
 ///   sample goes on as it came. It stays LAST: it is the fallback, not the rule.
-fn ordered_by(sample: &Delivery<'_>) -> Option<(SourceKey, u64)> {
+pub(super) fn ordered_by(sample: &Delivery<'_>) -> Option<(SourceKey, u64)> {
     if let Some(info) = sample.source_info() {
         let time = sample.0.timestamp.map_or(0, |(time, _)| time);
         let key = numbered_key(info.sn(), time);
@@ -4134,6 +4177,18 @@ fn ordered_by(sample: &Delivery<'_>) -> Option<(SourceKey, u64)> {
     sample
         .timestamp_hint()
         .map(|ts| (SourceKey::Timestamped(ts.zid), ts.time))
+}
+
+/// The source that is the node at the far end of the link `sample` came over, where the samples of
+/// `source` are ordered by the time another session stamped.
+#[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+pub(super) fn node_beside(source: &SourceKey, sample: &Delivery<'_>) -> Option<SourceKey> {
+    let SourceKey::Timestamped(stamper) = source else {
+        return None;
+    };
+    let peer = (sample.0.stated_link_peer())
+        .filter(|peer| !wz_session_core::peer_target::names_node(stamper.as_slice(), peer))?;
+    TimestampZid::new(peer.as_slice()).map(SourceKey::Timestamped)
 }
 
 /// Whether the sample of `source` at `key`, its place in the source's order, goes on now past the
@@ -4288,7 +4343,7 @@ impl State {
         #[cfg(not(feature = "advanced-history"))]
         let held_for_history = false;
         #[cfg(feature = "engine-host")]
-        let stops_at_first = live && self.marks.has(Self::STOPS_AT_FIRST) && !held_for_history;
+        let stops_at_first = live && self.marks.has(Self::STOPS_AT_FIRST);
         #[cfg(feature = "advanced-history")]
         let max_history_depth = self.max_history_depth;
         // With no history config there is no bound, which is upstream's answer (below).
@@ -4329,14 +4384,19 @@ impl State {
         let after_loss = match &ordered {
             // Its get is asked for that source's samples alone.
             _ if live || own => (!live && self.losses.take(Self::OWN_LOSS), false),
-            Some((source, _)) if self.losses.has(Self::LOSS_OR_LOST) => self.follows_loss(source),
+            Some((source, _))
+                if self.losses.has(Self::LOSS_OR_LOST)
+                    || self.history.has(Self::LOSS_OR_LOST_OF_ONE) =>
+            {
+                self.follows_loss(source)
+            }
             _ => (false, false),
         };
         #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-        let (let_go, beside) = match &ordered {
+        let (let_go, (beside, node_gone)) = match &ordered {
             Some((source, _)) if live => (false, self.waits_beside(source, &sample)),
-            Some((source, key)) => (self.begins_past(source, *key, own), 0),
-            None => (false, 0),
+            Some((source, key)) => (self.begins_past(source, *key, own), (0, false)),
+            None => (false, (0, false)),
         };
         #[cfg(feature = "engine-host")]
         let patience_ms = self.patience_ms;
@@ -4366,6 +4426,28 @@ impl State {
         #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
         if beside & !state.over_at != 0 {
             state.waits_beside(beside);
+        }
+        // Before what the sample says of its source's life is read: what asks for its history tells the
+        // source that its publisher may have begun another.
+        #[cfg(feature = "engine-host")]
+        if stops_at_first && state.pending_queries == 0 {
+            let numbered = matches!(source, SourceKey::Sequenced(_));
+            let first = if numbered {
+                state.last_sn().is_none()
+            } else {
+                made
+            };
+            #[cfg(feature = "advanced-history")]
+            let gone = node_gone || state.said.has(SourceState::GONE);
+            #[cfg(not(feature = "advanced-history"))]
+            let gone = false;
+            if gone || first && !held_for_history {
+                if made && numbered {
+                    out.start_job(state, tag);
+                }
+                run.lent = Handed::First;
+                return run;
+            }
         }
         // What another source waits for is asked of its own marks.
         let history_pending = held_for_history;
@@ -4480,18 +4562,6 @@ impl State {
             }
             state.links.set(SourceState::TELLS, numbered);
             state.links.set(speaks, true);
-        }
-        #[cfg(feature = "engine-host")]
-        if stops_at_first
-            && matches!(source, SourceKey::Sequenced(_))
-            && state.last_sn().is_none()
-            && state.pending_queries == 0
-        {
-            if made {
-                out.start_job(state, tag);
-            }
-            run.lent = Handed::First;
-            return run;
         }
 
         // How many held samples spill, where the sample is held back.
@@ -5260,9 +5330,16 @@ impl State {
     /// last such get is over, or another is asked of every node.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     pub(super) fn node_answered(&mut self, tag: SourceTag) -> Run {
-        let (watched, by) = (self.marks.has(Self::WATCHED), self.every_by.0);
+        let (watched, by, held) = (self.marks.has(Self::WATCHED), self.every_by.0, self.held);
         if let Some((source, state)) = self.sources.tagged_mut(tag) {
             state.went.set(SourceState::heard(source.order()), true);
+            if let (SourceKey::Timestamped(_), Some(held)) = (source, held) {
+                // None it holds that an answer brought is one that brought nothing of it.
+                let holed = held.all_answered(&state.held, Order::Time).0
+                    == crate::advanced_cache::records::Answered::Loose;
+                let whole = !holed && !state.went_on();
+                state.marks.set(SourceState::WENT_WHOLE, whole);
+            }
             if watched && state.pending_queries == 0 {
                 state.owed_by = by;
             }
@@ -5279,6 +5356,9 @@ impl State {
         let mut slot = 0;
         while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
             state.went.set(SourceState::heard(source.order()), false);
+            if matches!(source, SourceKey::Timestamped(_)) {
+                state.marks.set(SourceState::WENT_WHOLE, false);
+            }
         }
     }
 
@@ -5356,7 +5436,7 @@ impl State {
                         back.let_go_notes(state.noted());
                     }
                 }
-                if state.marks.has(SourceState::JOB) {
+                if matches!(source, SourceKey::Sequenced(_)) && state.marks.has(SourceState::JOB) {
                     out.stop_job(tag);
                 }
             }
@@ -5773,10 +5853,12 @@ impl State {
         if told == Some(true) {
             return false;
         }
-        let asks = brought || mended || told.is_some() && Self::asks_barren(&mut self.losses);
+        let asks = brought
+            || mended
+            || told.is_some() && Self::asks_barren(&mut self.history, &mut self.losses);
         self.losses.set(Self::REFUSED, false);
         if brought || mended {
-            self.losses.set(Self::BARREN_ANY, false);
+            self.history.set(Self::BARREN_ANY, false);
         }
         if !asks {
             self.count_unheard();
@@ -5868,12 +5950,49 @@ impl State {
         takes
     }
 
-    /// Stop at the first live sample of each numbered source from here on ([`Self::admit_first`]),
-    /// the engine's links as `links` says.
+    /// Stop at the first live sample of each source from here on, and at the first of one whose token was
+    /// told gone ([`Self::admit_first`]), the engine's links as `links` says.
     #[cfg(feature = "engine-host")]
     pub(super) fn stop_at_first(&mut self, links: u64) {
         self.marks.set(Self::STOPS_AT_FIRST, true);
         self.links_at_first = links;
+    }
+
+    /// The token of `source` was told gone: the next live sample of it, or one over the link of the node
+    /// it is, stops ([`Self::admit_first`]).
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn token_gone(&mut self, source: &SourceKey) {
+        if let Some((_, state)) = self.sources.get_mut(source) {
+            state.said = SourceState::GONE;
+        }
+    }
+
+    /// Whether the token of `source` was told gone, which its live sample says it is back from: from here
+    /// on it is not.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn is_back(&mut self, source: &SourceKey) -> bool {
+        (self.sources.get_mut(source)).is_some_and(|(_, state)| {
+            let gone = state.said.has(SourceState::GONE);
+            state.said.set(SourceState::GONE, false);
+            gone
+        })
+    }
+
+    /// As [`Self::late_source`], for a live sample of `source` that came ahead of its token.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn first_source(&mut self, source: &SourceKey, now_ms: u64) -> Option<SourceTag> {
+        let tag = self.late_source(source, now_ms)?;
+        let (_, state) = self.sources.tagged_mut(tag)?;
+        state.said.set(SourceState::BY_SAMPLE, true);
+        Some(tag)
+    }
+
+    /// Whether the history of `source`, whose token came, is asked for by a get that is out, as a sample
+    /// of it came first ([`Self::first_source`]): whoever put that had declared the cache before.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn is_asked_by_sample(&mut self, source: &SourceKey) -> bool {
+        (self.sources.get_mut(source))
+            .is_some_and(|(_, state)| state.said.has(SourceState::BY_SAMPLE))
     }
 
     /// The engine's links as they were at [`Self::stop_at_first`].
@@ -6363,6 +6482,19 @@ impl State {
         no_later(by_ms, state.owed_by)
     }
 
+    /// How long an answer says nothing for before it is taken for silent, where the engine takes one so after
+    /// `silence_ms`, zero for one that takes none so: no more than a part of a get's time, or one that
+    /// waits no longer than that has the end it lost asked for by none.
+    #[cfg(feature = "engine-host")]
+    fn takes_for_silent(&mut self, silence_ms: u32) -> u32 {
+        let most = match self.patience_ms {
+            0 => u32::MAX,
+            patience_ms => (patience_ms / 4).max(1),
+        };
+        self.silence_ms = silence_ms.min(most);
+        self.silence_ms
+    }
+
     /// A get of the source `tag` names is about to be asked at `now_ms`, over at `by_ms`, of an
     /// engine that came to reach `nodes` nodes so far and takes an answer for silent once it said
     /// nothing for `silence_ms`, zero for one that takes none so: the instant it is over at, which
@@ -6375,7 +6507,7 @@ impl State {
         nodes: u32,
         (now_ms, silence_ms): (u64, u32),
     ) -> u64 {
-        self.silence_ms = silence_ms;
+        let silence_ms = self.takes_for_silent(silence_ms);
         self.note_get();
         let Some((source, state)) = self.sources.tagged_mut(tag) else {
             return by_ms;
@@ -6410,7 +6542,7 @@ impl State {
         by_ms: u64,
         (now_ms, silence_ms): (u64, u32),
     ) -> u64 {
-        self.silence_ms = silence_ms;
+        let silence_ms = self.takes_for_silent(silence_ms);
         self.note_get();
         #[cfg(feature = "advanced-history")]
         self.asks_anew();
@@ -6624,12 +6756,20 @@ impl State {
     /// not given with an error said of it (`refused`). The loss stays until a sample comes, as an answer may
     /// bring none.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    pub(super) fn note_answer(&mut self, own: bool, lost: bool, refused: bool) {
+    pub(super) fn note_answer(
+        &mut self,
+        own: bool,
+        lost: wz_session_core::reply_sink::LostBefore,
+        refused: bool,
+    ) {
+        use wz_session_core::reply_sink::LostBefore;
         self.losses.set(Self::OWN, own);
         if refused {
             self.losses.set(Self::REFUSED, true);
         }
-        if lost || refused {
+        if lost == LostBefore::OfResponder && !own && !refused {
+            self.history.set(Self::LOSS_OF_ONE, true);
+        } else if lost != LostBefore::Nothing || refused {
             self.losses
                 .set(if own { Self::OWN_LOSS } else { Self::LOSS }, true);
         }
@@ -6644,27 +6784,45 @@ impl State {
 
     /// An answer to every publisher's history brings a sample of `source`: whether something was lost since
     /// the last one it brought of that source, and whether that stays so past this one. A loss names no
-    /// source, so it is each one's until an answer brings the next of it; and while another such get is out
-    /// the next may be that one's.
+    /// source, so it is each one's, or each one's of its node's where that is known, until an answer brings
+    /// the next of it; and while another such get is out the next may be that one's.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     #[cold]
     #[inline(never)]
     fn follows_loss(&mut self, source: &SourceKey) -> (bool, bool) {
         let met = self.sources.get_mut(source);
         let met = met.map(|(slot, state)| (slot, state.links.has(SourceState::LOST)));
-        let lost = self.losses.take(Self::LOSS);
-        if lost {
+        let (of_any, of_one) = (
+            self.losses.take(Self::LOSS),
+            self.history.take(Self::LOSS_OF_ONE),
+        );
+        if of_any {
             self.losses.set(Self::LOST, true);
-            let mut slot = 0;
-            while let Some((tag, _, state)) = self.sources.next_held(&mut slot) {
-                if met.is_none_or(|(own, _)| own != tag.slot()) {
-                    state.links.set(SourceState::LOST, true);
-                }
-            }
         }
-        // The first of a source may follow any loss there was.
-        let before = met.is_none_or(|(_, before)| before);
-        (lost || before, before && self.every_out() > 1)
+        // The first of a source may follow any loss there was of its node's, which may be known by another
+        // source of it.
+        let mut before = self.losses.has(Self::LOST);
+        let (mut slot, one_lost) = (0, self.history.has(Self::LOST_OF_ONE));
+        while let Some((tag, beside, state)) = self.sources.next_held(&mut slot) {
+            if of_any && matches!(beside, SourceKey::Timestamped(_)) {
+                // Another node may have kept a sample of it, lost past its own node's answer.
+                state.marks.set(SourceState::WENT_WHOLE, false);
+            }
+            if met.is_some_and(|(own, _)| own == tag.slot()) {
+                continue;
+            }
+            let of_its_node =
+                wz_session_core::peer_target::names_node(beside.node(), source.node());
+            if of_any || of_one && of_its_node {
+                state.links.set(SourceState::LOST, true);
+            }
+            before |= one_lost && of_its_node;
+        }
+        if of_one {
+            self.history.set(Self::LOST_OF_ONE, true);
+        }
+        let before = met.map_or(before, |(_, before)| before);
+        (of_any || of_one || before, before && self.every_out() > 1)
     }
 
     /// Whether an answer, to a get of the source's `own` or of every publisher's history, begins with the
@@ -6717,6 +6875,7 @@ impl State {
             return;
         }
         self.losses.set(Self::LOSS_OR_LOST, false);
+        self.history.set(Self::LOSS_OR_LOST_OF_ONE, false);
         let mut slot = 0;
         while let Some((_, _, state)) = self.sources.next_held(&mut slot) {
             state.links.set(SourceState::LOST, false);
@@ -6748,7 +6907,8 @@ impl State {
         } else {
             (Self::OWN_LOSS, SourceState::OWN_SPEAKS)
         };
-        let heard = !self.losses.take(loss)
+        let lost = self.losses.take(loss) | (every && self.history.take(Self::LOSS_OF_ONE));
+        let heard = !lost
             && matches!(end, GetOutcome::Answered | GetOutcome::HOLED_EARLIER)
             && (!every || self.every_out() <= 1);
         let mut slot = 0;
@@ -6774,21 +6934,27 @@ impl State {
     /// history of the source `of` names, or of every one they brought a sample of: `Some(true)` where one
     /// answer or another lost nothing right before each sample, nor after the last, so nothing lies
     /// between two that came. `None` where that says nothing: none of it is held, or some went on or was
-    /// let go of. And whether the last answer said it of a place none had before.
+    /// let go of. What went on whole ([`SourceState::WENT_WHOLE`]) leaves the others' to say so, and
+    /// `Some(false)` where they say nothing: no end was heard that tells of a node all of whose answer was
+    /// lost. And whether the last answer said it of a place none had before.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     fn history_told(&mut self, of: Option<SourceTag>) -> (Option<bool>, bool) {
         let Some(held) = self.held else {
             return (None, false);
         };
-        let (mut told, mut mended, mut slot) = (None, false, 0);
+        let (mut told, mut went, mut mended, mut slot) = (None, None, false, 0);
         while let Some((tag, source, state)) = self.sources.next_held(&mut slot) {
             let came = state.delivers() || state.held.len() != 0;
             if !came || of.is_some_and(|of| of != tag) {
                 continue;
             }
             mended |= state.links.take(SourceState::MENDED);
-            let left = matches!(source, SourceKey::Timestamped(_))
-                && state.went.has(SourceState::LEFT_ANSWER);
+            let timed = matches!(source, SourceKey::Timestamped(_));
+            if timed && state.marks.has(SourceState::WENT_WHOLE) {
+                went = Some(false);
+                continue;
+            }
+            let left = timed && state.went.has(SourceState::LEFT_ANSWER);
             if state.delivers() || state.untold != 0 || left {
                 return (None, mended);
             }
@@ -6801,7 +6967,7 @@ impl State {
             };
             told = Some(whole && told.unwrap_or(true));
         }
-        (told, mended)
+        (told.or(went), mended)
     }
 
     /// What a history's get is asked from. Of the source `of` names whose rest is asked for
@@ -6832,7 +6998,7 @@ impl State {
             None if link => !self.unheard.has(Self::BRINGS),
             None => self.every_attempt.step() != 0,
         };
-        if !again || from.since.is_some() || self.losses.has(Self::BARREN_LAST) {
+        if !again || from.since.is_some() || Self::is_barren_last(self.history) {
             return from;
         }
         let (held, mut slot) = (self.held, 0);
@@ -6850,18 +7016,24 @@ impl State {
         from
     }
 
+    /// Whether a history that brought nothing new was asked for again as often in turn as it is.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn is_barren_last(history: Marks) -> bool {
+        history.0 & Self::BARREN_ANY.0 == Self::BARREN_MOST.0
+    }
+
     /// Whether a history asked for again that brought nothing new is asked for once more, as it is a few
     /// times over where what is missing can be told ([`Self::history_told`]): one more loss at the same
-    /// place says little of what lies there. An answerer that says an error of it again says it all.
+    /// place says little of what lies there, as both the datagrams about it are to come in one answer. An
+    /// answerer that says an error of it again says it all.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    fn asks_barren(losses: &mut Marks) -> bool {
-        let asks = !losses.take(Self::REFUSED) && !losses.has(Self::BARREN_LAST);
-        let next = if losses.has(Self::BARREN) {
-            Self::BARREN_LAST
+    fn asks_barren(history: &mut Marks, losses: &mut Marks) -> bool {
+        let asks = !losses.take(Self::REFUSED) && !Self::is_barren_last(*history);
+        if asks {
+            history.0 += Self::BARREN.0;
         } else {
-            Self::BARREN
-        };
-        losses.set(next, asks);
+            history.set(Self::BARREN_ANY, false);
+        }
         asks
     }
 
@@ -6880,7 +7052,7 @@ impl State {
         let mut brought = self.unheard.has(Self::BRINGS);
         let (told, mended) = self.history_told(of);
         if told == Some(true) {
-            self.losses.set(Self::BARREN_ANY, false);
+            self.history.set(Self::BARREN_ANY, false);
             return Holed::Over;
         }
         // What it asks for is too old by now to go on.
@@ -6917,7 +7089,7 @@ impl State {
                     && !is_come(state.owed_by, now_ms) =>
             {
                 if state.went.take(SourceState::BRINGS) {
-                    state.attempt.again();
+                    state.attempt.left();
                     return Holed::Ask;
                 }
                 return if watched && state.owed == Owes::Answer {
@@ -6931,9 +7103,11 @@ impl State {
         let asked = attempt.step() != 0;
         let brought = brought || mended;
         if brought {
-            self.losses.set(Self::BARREN_ANY, false);
+            self.history.set(Self::BARREN_ANY, false);
         }
-        let barren = asked && !brought && !(told.is_some() && Self::asks_barren(&mut self.losses));
+        let barren = asked
+            && !brought
+            && !(told.is_some() && Self::asks_barren(&mut self.history, &mut self.losses));
         if barren {
             self.count_short(of);
             return Holed::Over;
@@ -6950,10 +7124,44 @@ impl State {
             }
             self.global_pending_queries += 1;
         }
-        attempt.again();
+        attempt.left();
         self.losses.set(Self::REFUSED, false);
         self.unheard.set(Self::BRINGS, false);
         Holed::Ask
+    }
+
+    /// The get of a history, of the source `of` names or of every publisher's, ran out of its time at
+    /// `now_ms` in an engine that takes an answer for silent: whether what it left is asked for once more,
+    /// with a get's time anew, as what an answer with a hole left is ([`Self::asks_holed`]): so it is for as
+    /// long as each of them brought something in its time. Of samples in the order of their times alone: a
+    /// publisher's numbers tell what is missing of its own, which waits no longer.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn goes_on_past_its_time(&mut self, of: Option<SourceTag>, now_ms: u64) -> bool {
+        if self.silence_ms == 0 || self.patience_ms == 0 {
+            return false;
+        }
+        let (mut brought, mut timed, mut slot) = (self.unheard.has(Self::BRINGS), false, 0);
+        while let Some((tag, source, state)) = self.sources.next_held(&mut slot) {
+            if of.is_some_and(|of| of != tag) || !state.delivers() && state.held.len() == 0 {
+                continue;
+            }
+            match source {
+                SourceKey::Timestamped(_) => timed = true,
+                SourceKey::Sequenced(_) if state.held.len() != 0 => return false,
+                SourceKey::Sequenced(_) => {}
+            }
+            brought |= state.links.has(SourceState::MENDED);
+        }
+        if !brought || !timed {
+            return false;
+        }
+        let by = now_ms.saturating_add(u64::from(self.patience_ms)) as u32;
+        match of.map(|of| self.sources.tagged_mut(of)) {
+            Some(Some((_, state))) => state.owed_by = by,
+            Some(None) => {}
+            None => self.every_by.0 = by,
+        }
+        true
     }
 
     /// What is asked again for the source `tag` names, a get of its own not having reached the node

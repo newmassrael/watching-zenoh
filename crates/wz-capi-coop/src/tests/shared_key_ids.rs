@@ -805,7 +805,13 @@ mod shared_get_allocations {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             assert_eq!(
-                key_wire(KeyNaming::Shared, &dictionary(), "lab/q/x", 0, false),
+                key_wire(
+                    KeyNaming(KeyWireForm::Shared),
+                    &dictionary(),
+                    "lab/q/x",
+                    0,
+                    false
+                ),
                 KeyWire::Shared {
                     id: 43,
                     suffix: Some("/x")

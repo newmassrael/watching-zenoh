@@ -152,7 +152,7 @@ config WZ_CAP_LINK_HISTORY_GATE
 	select WZ_CAP_CONNECTIVITY
 	select WZ_CAP_LINK_PEER
 	help
-	  The history of each new link of an advanced subscriber (the link_history member of zext_advanced_subscriber_options_t, wz-own): a link that comes up after the declaration has its far node's history asked of that node alone, and its live samples are held until that history is in; a second link to the node has it asked again. And each new link of an advanced publisher gated on its cache (the link_history_ms member of zext_advanced_publisher_options_t, wz-own): a link that comes up after the declaration takes none of its puts until the cache has answered a query that came over it or the wait has passed, while another link to the same node takes each of them. The zenoh-c ABI states the publisher's gate through wz_capi_c_declare_advanced_publisher_ext (the link_history_ms member of wz_capi_c_advanced_publisher_ext_t, wz-own), and the Rust API through AdvancedPublisherBuilder::link_history.
+	  The history of each new link of an advanced subscriber (the link_history member of zext_advanced_subscriber_options_t, wz-own): a link that comes up after the declaration has its far node's history asked of that node alone, and its live samples are held until that history is in; a second link to the node has it asked again. And each new link of an advanced publisher gated on its cache (the link_history_ms member of zext_advanced_publisher_options_t, wz-own): a link that comes up after the declaration takes none of its puts until the cache has answered a query that came over it or the wait has passed, while another link to the same node takes each of them. The zenoh-c ABI states the publisher's gate through wz_capi_c_declare_advanced_publisher (the link_history_ms member of wz_capi_c_advanced_publisher_options_t, wz-own), and the Rust API through AdvancedPublisherBuilder::link_history.
 	  Exported by: pico, c.
 
 config WZ_CAP_ADVANCED_NODE_CLOCK
@@ -496,7 +496,7 @@ config WZ_CAP_CONFIG_DRIVE
 	bool "config-drive"
 	default n
 	help
-	  A session driven by the application on the thread that opened it, chosen per config (zext_config_set_drive and wz_capi_c_config_drive, wz-own doors).
+	  A session driven by the application on the thread that opened it, chosen per config (zext_config_set_drive and wz_capi_c_config_set_drive, wz-own doors).
 	  Exported by: pico, c.
 
 config WZ_CAP_REDECLARE
@@ -602,7 +602,7 @@ config WZ_CAP_LINK_REPORT
 	select WZ_CAP_GET_OPTIONS
 	select WZ_CAP_PUBLICATION_OPTIONS
 	help
-	  What became of each send of a get, link by link, in an array the program owns (the report member of zext_get's options, zext_link_report_t, wz-own).
+	  What became of each send of a get, link by link, in an array the program owns (the link_report member of zext_get's options, zext_link_report_t, wz-own).
 	  Exported by: pico.
 
 config WZ_CAP_CALLBACKS_REFUSED
@@ -641,7 +641,7 @@ config WZ_CAP_ENCODING_PARTS
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_get_parts, zext_encoding_name, wz-own doors).
+	  An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_get_parts, zext_encoding_get_name, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_PUBLICATION_OPTIONS
@@ -712,7 +712,7 @@ config WZ_CAP_TLS_MBEDTLS
 	default n
 	select WZ_CAP_LINK_TLS
 	help
-	  The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_place, zext_tls_memory_release, wz-own doors).
+	  The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_storage_size, zext_tls_memory_place, zext_tls_memory_release, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_LINK_TLS_PSK
@@ -861,7 +861,7 @@ config WZ_CAP_CONFIG_VERDICT
 	bool "config-verdict"
 	default n
 	help
-	  A configuration judged, emitted and costed without opening it: the defects of one node and of a topology, the config a stock node would start with, the link schemes of the build, and what an open of it asks of the operating system (wz_capi_c_config_validate*, wz_capi_c_config_to_json5, wz_capi_c_config_*link_scheme*, wz_capi_c_config_verdict_*, wz_capi_c_config_device_requires, wz-own doors).
+	  A configuration judged, emitted and costed without opening it: the defects of one node and of a topology, the config a stock node would start with, the link schemes of the build, and what an open of it asks of the operating system (wz_capi_c_config_validate*, wz_capi_c_config_to_json5, wz_capi_c_config_*link_scheme*, wz_capi_c_config_verdict_*, wz_capi_c_config_get_device_requires, wz-own doors).
 	  Exported by: c.
 
 config WZ_CAP_IDENTITY_MAKE
@@ -890,7 +890,7 @@ config WZ_CAP_CONFIG_SURFACE
 	bool "config-surface"
 	default n
 	help
-	  Which keys of a stock zenoh config this build honours, and what it does with one asked by name, read out of the library by a tool in another language (wz_capi_c_config_honoured, wz_capi_c_config_honoured_count, wz_capi_c_config_disposition, wz-own doors).
+	  Which keys of a stock zenoh config this build honours, and what it does with one asked by name, read out of the library by a tool in another language (wz_capi_c_config_honoured, wz_capi_c_config_honoured_count, wz_capi_c_config_get_disposition, wz-own doors).
 	  Exported by: c.
 
 config WZ_CAP_SEGMENT_SENDER
@@ -975,7 +975,7 @@ config WZ_CAP_PROTO_TEXT
 	depends on WZ_CAP_MESSAGE_PAYLOAD || WZ_CAP_INSTANCE_KEY
 	select WZ_CAP_UNSTABLE_API
 	help
-	  The message payload and instance key doors that read a schema from .proto text at run time (zext_payload_schema_new, zext_instance_keyer_new, wz-own doors); without it a schema is read only from the FileDescriptorSet protoc compiled.
+	  The message payload and instance key doors that read a schema from .proto text at run time (zext_payload_schema_new, zext_instance_keyer_new_in, wz-own doors); without it a schema is read only from the FileDescriptorSet protoc compiled.
 	  Exported by: pico.
 
 config WZ_CAP_APP_TRANSPORT
@@ -984,7 +984,7 @@ config WZ_CAP_APP_TRANSPORT
 	select WZ_CAP_UNSTABLE_API
 	select WZ_CAP_READER_NEVER_WAITS
 	help
-	  A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz_capi_c_transport_* and wz_capi_c_config_transport, wz-own doors).
+	  A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz_capi_c_transport_* and wz_capi_c_config_set_transport, wz-own doors).
 	  Exported by: pico, c.
 
 config WZ_CAP_APP_TRANSPORT_LEND
@@ -1000,7 +1000,7 @@ config WZ_CAP_TIME_BASE
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  A time base the program supplies in place of the system's clock: the timers of a session opened from a config that names it (lease, keep-alive, handshake and the other deadlines) run on the program's time, which the program reads to the library and says when it has moved on (zext_time_base_* and zext_config_set_time_base, wz_capi_c_time_base_* and wz_capi_c_config_time_base, wz-own doors).
+	  A time base the program supplies in place of the system's clock: the timers of a session opened from a config that names it (lease, keep-alive, handshake and the other deadlines) run on the program's time, which the program reads to the library and says when it has moved on (zext_time_base_* and zext_config_set_time_base, wz_capi_c_time_base_* and wz_capi_c_config_set_time_base, wz-own doors).
 	  Exported by: pico, c.
 
 config WZ_CAP_ENTROPY_SOURCE
@@ -1174,7 +1174,7 @@ config WZ_CAP_RX_CALLBACK_OFFLOAD
 	bool "rx-callback-offload"
 	default n
 	help
-	  A subscriber whose callback runs off the receive path: every face copies its samples into one bounded lane and the callback runs on the application runtime, in order (wz_capi_c_declare_subscriber_offloaded, wz_capi_c_subscriber_offload_stats, wz-own doors).
+	  A subscriber whose callback runs off the receive path: every face copies its samples into one bounded lane and the callback runs on the application runtime, in order (wz_capi_c_declare_subscriber_offloaded, wz_capi_c_subscriber_get_offload_counts, wz-own doors).
 	  Exported by: c.
 
 config WZ_CAP_SWITCH_DOORS
@@ -1284,7 +1284,7 @@ config WZ_CAP_CONFORMANCE_DIGEST
 	bool "conformance-digest"
 	default n
 	help
-	  zext_conformance_digest: the digest of the configuration this library was built with, which equals the digest of the build statement that describes it (wz-own).
+	  zext_library_get_conformance_digest: the digest of the configuration this library was built with, which equals the digest of the build statement that describes it (wz-own).
 	  Exported by: pico.
 
 config WZ_CAP_CAPABILITY_QUERY

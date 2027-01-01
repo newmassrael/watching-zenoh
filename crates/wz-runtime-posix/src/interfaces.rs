@@ -449,7 +449,9 @@ fn name_group_interface_in(source: Source<'_>, word: &str, v6: bool, name: &mut 
 /// is read only of an entry that holds the address, and the unspecified address reads no entry.
 /// `None` when the entries could not be read. See [`InterfaceTable::indices_of_address`] for the
 /// rule.
+// Out of line: a judge of a configured address asks it of each, and carried the fold at each.
 #[cfg(unix)]
+#[inline(never)]
 fn indices_of_address_in(source: Source<'_>, address: IpAddr, out: &mut [u32]) -> Option<Kept> {
     if address.is_unspecified() {
         return Some(Kept::default());

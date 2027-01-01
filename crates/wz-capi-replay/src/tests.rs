@@ -134,13 +134,12 @@ fn dissect_record_clocks(pushes: &[u64]) -> Vec<u64> {
     }
 
     let mut handle: *mut wz_capi_dissect::live::LiveDissection = core::ptr::null_mut();
+    let options = wz_capi_dissect::WzDissectLiveOptions {
+        limits: wz_capi_dissect::WZ_DISSECT_LIMITS_NONE,
+        ..wz_capi_dissect::WzDissectLiveOptions::ZERO
+    };
     assert_eq!(
-        unsafe {
-            wz_capi_dissect::wz_dissect_live_open(
-                wz_capi_dissect::WZ_DISSECT_LIMITS_NONE,
-                &mut handle,
-            )
-        },
+        unsafe { wz_capi_dissect::wz_dissect_live_open(&options, &mut handle) },
         wz_capi_dissect::WZ_DISSECT_OK
     );
     for ts_ns in pushes {
@@ -160,6 +159,8 @@ fn dissect_record_clocks(pushes: &[u64]) -> Vec<u64> {
     // SAFETY: an all-zero record is a valid bit pattern for every field.
     let mut records =
         vec![unsafe { core::mem::zeroed::<wz_capi_dissect::WzDissectRecord>() }; pushes.len() + 4];
+    // The drain strides its rows by the first one's size.
+    records[0].struct_size = core::mem::size_of::<wz_capi_dissect::WzDissectRecord>();
     let mut written = 0usize;
     assert_eq!(
         unsafe {

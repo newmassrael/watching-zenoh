@@ -238,6 +238,36 @@ fn a_record_at_the_level_reaches_the_sink_and_one_below_is_not_formatted() {
     assert_eq!(kept.of(TARGET).len(), 2, "nor handed to the sink let go of");
 }
 
+/// What a library of the additional features built apart hands through the interface reaches the sink as
+/// a warning of the library's own, its text as it came; no text and one that is not UTF-8 are refused and
+/// nothing is written. Turned red by a text read as a format, or one of a refused call handed on.
+#[cfg(feature = "transfer-endpoint")]
+#[test]
+fn a_warning_handed_through_the_interface_reaches_the_sink() {
+    use wz_capi_pico::ext_interface::zext_interface_warn;
+    use wz_capi_pico::result::{Z_EINVAL, Z_ERR_NULL};
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let text = "warned of {} and {key}";
+    // SAFETY: each text is its bytes for the call, or none.
+    let told = unsafe {
+        [
+            zext_interface_warn(std::ptr::null(), 4),
+            zext_interface_warn([0xff_u8; 4].as_ptr().cast(), 4),
+            zext_interface_warn(text.as_ptr().cast(), text.len()),
+        ]
+    };
+    assert_eq!(told, [Z_ERR_NULL, Z_EINVAL, Z_OK]);
+    wz_session_core::diag::flush();
+    assert_eq!(
+        kept.messages("session"),
+        [(ZEXT_LOG_LEVEL_WARN, text.to_owned())]
+    );
+    unset();
+}
+
 /// A record the state machines' runtime writes under its own name reaches the sink under
 /// "machine", the word of what it is about, and no record names the runtime. Turned red by a
 /// record handed on under the target it was written with.
@@ -2768,8 +2798,9 @@ fn a_bound_endpoint_passes_over_a_group_s_samples_and_tells_the_sink_once() {
                     1,
                     recipients.as_ptr(),
                     recipients.len(),
+                    core::ptr::null(),
                     std::ptr::null_mut(),
-                    std::ptr::null_mut(),
+                    std::ptr::null_mut()
                 ),
                 Z_OK
             );
@@ -2877,7 +2908,7 @@ fn a_put_or_a_get_that_reaches_no_node_is_told_and_seldom() {
         let mut report: zext_link_report_t = std::mem::zeroed();
         report.struct_size = std::mem::size_of::<zext_link_report_t>();
         let stated = zext_get_options_t {
-            report: &mut report,
+            link_report: &mut report,
             ..zext_get_options_t::default()
         };
         assert_eq!(

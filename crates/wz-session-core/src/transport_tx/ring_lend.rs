@@ -29,6 +29,18 @@ pub struct RingLend {
     keeps: bool,
 }
 
+/// How a claimed record is handed to its link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RecordHand {
+    /// Only where the link has room for it, the record the claim's still otherwise. The record is
+    /// the link's whatever room that has where this is not said.
+    #[cfg(wz_ring_offers)]
+    pub(super) keeps: bool,
+    /// Whether it may wait in the link's ring for the batches behind it.
+    #[cfg(wz_ring_offers)]
+    pub(super) parks: bool,
+}
+
 impl core::fmt::Debug for RingLend {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("RingLend")
@@ -75,17 +87,21 @@ impl RingLend {
         false
     }
 
-    /// The claimed record committed to its link (`TxRoute::commit_record`), or, where `parks`, left
-    /// in its ring for the batches behind it, answered as the place makes of what the link made of
-    /// it (`TransportTx::told`); a link that went took the record with it, and the batch is lost.
-    // The record goes on from its place: by value it is copied to this frame, under every send.
+    /// The claimed record handed to its link as `hand` says (`TxRoute::commit_record`), answered as
+    /// the place makes of what the link made of
+    /// it (`TransportTx::told`), or [`PlaceOffer::Full`] where it is the claim's still; a link that
+    /// went took the record with it, and the batch is lost.
+    // The record goes on from its place: by value it is copied to this frame, under every send. Out of
+    // line, the route's commit inlined in it: a send hands a record over in one of three ways
+    // (`RecordHand`), and the commit laid out for each of them was most of its body.
+    #[inline(never)]
     fn hand_on<R: SessionRuntime>(
         &mut self,
         wire: &LinkWire<'_, '_, R>,
         len: usize,
         priority: Priority,
         reliable: bool,
-        parks: bool,
+        hand: RecordHand,
     ) -> PlaceOffer {
         #[cfg(feature = "link-loss-count")]
         if let Some(record) = &mut self.claim {
@@ -98,8 +114,8 @@ impl RingLend {
         };
         let reliability = Reliability::from_reliable_bool(reliable);
         wire.route
-            .commit_record(&*driver, &mut self.claim, len, reliability, priority, parks)
-            .offer()
+            .commit_record(&*driver, &mut self.claim, len, reliability, priority, hand)
+            .map_or(PlaceOffer::Full, super::Took::offer)
     }
 
     /// Reserve the record of the binding's link for a batch of up to `want` bytes opened as
@@ -226,11 +242,34 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for RingLend {
         priority: Priority,
         reliable: bool,
     ) -> PlaceOffer {
-        self.hand_on(wire, len, priority, reliable, false)
+        let hand = RecordHand {
+            #[cfg(wz_ring_offers)]
+            keeps: false,
+            #[cfg(wz_ring_offers)]
+            parks: false,
+        };
+        self.hand_on(wire, len, priority, reliable, hand)
     }
 
-    /// As [`Self::offer`], the record left in the link's ring for the batches behind it while the
-    /// ring has room for another ([`BoxedLinkDriver::ring_park`]).
+    /// As [`Self::offer`], the record the claim's still where the link has no room for it
+    /// ([`BoxedLinkDriver::ring_offer`]).
+    #[cfg(feature = "transport-batching")]
+    fn offer_kept(
+        &mut self,
+        wire: &LinkWire<'r, 'a, R>,
+        len: usize,
+        priority: Priority,
+        reliable: bool,
+    ) -> PlaceOffer {
+        let hand = RecordHand {
+            keeps: true,
+            parks: false,
+        };
+        self.hand_on(wire, len, priority, reliable, hand)
+    }
+
+    /// As [`Self::offer_kept`], the record left in the link's ring for the batches behind it while the
+    /// ring has room for another.
     #[cfg(wz_link_parks)]
     fn offer_parked(
         &mut self,
@@ -239,7 +278,11 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for RingLend {
         priority: Priority,
         reliable: bool,
     ) -> PlaceOffer {
-        self.hand_on(wire, len, priority, reliable, true)
+        let hand = RecordHand {
+            keeps: true,
+            parks: true,
+        };
+        self.hand_on(wire, len, priority, reliable, hand)
     }
 
     fn release(&mut self, wire: &LinkWire<'r, 'a, R>) {

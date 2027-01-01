@@ -21,8 +21,8 @@ use crate::abi::{
 use crate::bytes::z_bytes_copy_from_buf;
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::result::{
-    WZ_CAPI_C_E_FULL, WZ_CAPI_C_E_NOT_FOUND, WZ_CAPI_C_E_POLICY_OFF, WZ_CAPI_C_E_UNSUPPORTED,
-    Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK,
+    WZ_CAPI_C_E_FULL, WZ_CAPI_C_E_NOT_FOUND, WZ_CAPI_C_E_POLICY_OFF, Z_EINVAL, Z_ENULL, Z_EPARSE,
+    Z_OK,
 };
 use crate::session::z_session_loan;
 use crate::sim_world::{Node, World};
@@ -240,6 +240,7 @@ impl End {
                 TARGET,
                 recipients.as_ptr(),
                 recipients.len(),
+                core::ptr::null(),
                 core::ptr::null_mut(),
                 core::ptr::null_mut(),
             )
@@ -635,13 +636,6 @@ fn a_binding_is_refused_what_it_cannot_carry() {
             said,
             "the key of channel 1 holds a wildcard, which no put names"
         );
-        if core::mem::size_of::<usize>() < 8 {
-            let reserved = wz_capi_c_transfer_binding_options_t {
-                reserved_tail: [1; 8 - core::mem::size_of::<usize>()],
-                ..defaults
-            };
-            assert_eq!(bind(&this, zs, &keys, &reserved).0, WZ_CAPI_C_E_UNSUPPORTED);
-        }
         assert_eq!(
             bind(&this, z_session_loan(&*off), &keys, &defaults).0,
             WZ_CAPI_C_E_POLICY_OFF
@@ -979,6 +973,7 @@ fn a_put_is_settled_by_what_the_fan_out_answered() {
         FanoutError::Expired,
         FanoutError::NoRoom,
         FanoutError::ComesBack,
+        FanoutError::NotBegun,
     ] {
         assert_eq!(outcome_of(Err(full)), Outcome::Later);
     }
@@ -998,4 +993,79 @@ fn a_put_is_settled_by_what_the_fan_out_answered() {
             "{in_part:?}: put again, the receivers that took it would be sent it twice"
         );
     }
+}
+
+/// What a wake of this test counts: its calls, and the runs of its drop.
+#[derive(Default)]
+struct Woken {
+    calls: AtomicUsize,
+    drops: AtomicUsize,
+}
+
+unsafe extern "C" fn on_wake(context: *mut c_void) {
+    let woken = &*context.cast_const().cast::<Woken>();
+    woken.calls.fetch_add(1, Ordering::SeqCst);
+}
+
+unsafe extern "C" fn on_wake_drop(context: *mut c_void) {
+    let woken = &*context.cast_const().cast::<Woken>();
+    woken.drops.fetch_add(1, Ordering::SeqCst);
+}
+
+/// This ABI's binding options carry the wake to the body: a message moves with each side driven
+/// only after its wake and its own send, and each wake's drop runs once as its endpoint goes.
+/// Turned red by a door that drops the wake, or one that never makes it.
+#[test]
+fn a_bound_message_moves_with_each_side_driven_only_when_woken() {
+    let world = World::new();
+    let (sent, received_by) = (Woken::default(), Woken::default());
+    let woken_by = |woken: &Woken| wz_capi_c_transfer_binding_options_t {
+        wake: Some(on_wake),
+        wake_drop: Some(on_wake_drop),
+        wake_context: core::ptr::from_ref(woken).cast_mut().cast(),
+        ..defaults()
+    };
+    // SAFETY: every endpoint and session is let go of before the world ends, and what the wakes
+    // count in outlives them.
+    unsafe {
+        let sender = End::of(&ASKED, peer(&world, true, "on"), 1, &woken_by(&sent));
+        let receiver = End::of(
+            &ASKED,
+            peer(&world, false, "on"),
+            2,
+            &woken_by(&received_by),
+        );
+        ready(&world, &sender, &receiver);
+        let whole = message();
+        sender.send(&whole, &receiver);
+        sender.drive();
+        let seen = [Cell::new(0), Cell::new(0)];
+        let (received, over) = (RefCell::new(Vec::new()), Cell::new(false));
+        world.turns_until("the message moved by the wakes", || {
+            let calls = received_by.calls.load(Ordering::SeqCst);
+            if calls != seen[1].get() {
+                seen[1].set(calls);
+                receiver.drive();
+                for (event, bytes) in receiver.events() {
+                    if event.kind == ZEXT_TRANSFER_EVENT_RECEIVED {
+                        received.borrow_mut().push(bytes);
+                    }
+                }
+            }
+            let calls = sent.calls.load(Ordering::SeqCst);
+            if calls != seen[0].get() {
+                seen[0].set(calls);
+                sender.drive();
+                let mut events = sender.events().into_iter();
+                if events.any(|(event, _)| event.kind == ZEXT_TRANSFER_EVENT_OVER) {
+                    over.set(true);
+                }
+            }
+            over.get() && !received.borrow().is_empty()
+        });
+        assert_eq!(received.into_inner(), [whole]);
+        world.end([sender.unbind(), receiver.unbind()]);
+    }
+    let drops = |woken: &Woken| woken.drops.load(Ordering::SeqCst);
+    assert_eq!((drops(&sent), drops(&received_by)), (1, 1));
 }

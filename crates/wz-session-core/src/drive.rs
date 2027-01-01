@@ -2931,6 +2931,110 @@ fn pass_over_records<F: crate::driver_loop::EventSink + ?Sized>(
         .map_or(payload.len(), |(read, _)| read)
 }
 
+/// What the unit a link holds `part` of says as far as it came: the first answer in it
+/// ([`IterationEvent::AnswerComes`]), one of the records of a `Frame` or of a lean batch, or the message a
+/// `Fragment` begins or goes on with in `router`; of a part that answers nothing one by one, and of one
+/// that ends before it says so, as every one of a batch sent compressed, that something comes
+/// ([`IterationEvent::PartComes`]); and nothing of a link's own control message.
+///
+/// Read at most once in a millisecond the link received in, as a get counts its time in those: a
+/// stream that runs brings many parts in one, and each part of a long batch is read from its front.
+#[cfg(wz_hears_parts)]
+pub(crate) fn part_answers<R, T, Router, F>(
+    part: &[u8],
+    actions: &SessionLinkActions<R, T>,
+    router: &mut Router,
+    on_event: &mut F,
+) -> Option<crate::driver_loop::IterationEvent<'static, 'static>>
+where
+    R: SessionRuntime,
+    T: TimeSource,
+    Router: RxReassembly,
+    F: crate::driver_loop::EventSink + ?Sized,
+{
+    use crate::driver_loop::IterationEvent;
+    let now_ms = actions.clock.now_monotonic_ms();
+    if (actions.link).fact_last_inbound_at(|heard| *heard == Some(now_ms)) {
+        return None;
+    }
+    #[cfg(feature = "transport-compression")]
+    let part = if actions.compresses_batches() {
+        crate::compression::sent_plain(part).unwrap_or_default()
+    } else {
+        part
+    };
+    let said = |answered: Option<_>| {
+        Some(answered.map_or(IterationEvent::PartComes, IterationEvent::AnswerComes))
+    };
+    #[cfg(not(feature = "reassembly"))]
+    let _ = router;
+    let mut units = part;
+    while !units.is_empty() {
+        let payload_at = match read_unit(units, actions) {
+            Unit::Frame(_, payload_at) => payload_at,
+            #[cfg(feature = "reassembly")]
+            Unit::Fragment(head, payload_at) => {
+                let first = units.get(payload_at..).unwrap_or_default();
+                let channel = (head.reliable, head.priority());
+                return said(router.answer_under_way(channel, first, actions));
+            }
+            #[cfg(feature = "transport-lowlatency")]
+            Unit::Lean => 0,
+            Unit::Control | Unit::Refused(..) => return None,
+        };
+        let payload = units.get(payload_at..).unwrap_or_default();
+        let first = core::cell::Cell::new(None);
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+        let mut walk = crate::driver_loop::LentWalk::new(
+            actions.chain_rules(),
+            payload,
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+            false,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            &mut uncounted,
+        )
+        .up_to_answer(&first);
+        let walked = on_event.walk_lent(&mut walk);
+        // A record that does not read is one the part ends in.
+        let (None, Ok((read, _))) = (first.get(), walked) else {
+            return said(first.get());
+        };
+        units = payload.get(read..).unwrap_or_default();
+    }
+    said(None)
+}
+
+/// What `reasm` holds of the message the fragments of `channel` go on with, in the session of
+/// `actions`: none where the next begins one.
+#[cfg(all(feature = "reassembly", wz_hears_parts))]
+pub(crate) fn staged_for<'r, R, T, const SLOTS: usize, const CAP: usize, S, P>(
+    reasm: &'r ReassemblyDispatcher<SLOTS, CAP, S, P>,
+    (reliable, priority): (bool, crate::qos::Priority),
+    actions: &SessionLinkActions<R, T>,
+) -> &'r [u8]
+where
+    R: SessionRuntime,
+    T: TimeSource,
+    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers,
+{
+    let (peer_key, peer_len) = chain_peer::<R, T, P>(actions);
+    // The plan reads the chain a fragment is of, and nothing else of it.
+    let plan = reasm.plan(&ReassemblyFragment {
+        peer_key: peer_key.get(..peer_len).unwrap_or_default(),
+        reliable,
+        sn: 0,
+        more: 1,
+        payload: &[],
+        priority,
+        markers: crate::extfragment::FragmentMarkers::default(),
+    });
+    reasm.staged(&plan)
+}
+
 /// The admissible `Frame` at the front of a unit, read where it lies once its head passed the
 /// gates ([`admit_head_in_place`]): how far into the unit the read went, and whether it stopped
 /// before a record of the `Frame` because the host had no room for it (`may_stop`, a link that

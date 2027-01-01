@@ -19,8 +19,9 @@ use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL};
 pub(crate) const NO_TABLE: ZResult = Z_EINVAL;
 
 /// How the bytes after the head are laid out. It moves where a reader of the one before would misread
-/// them, never for a new part or a new field, and a library reads every one up to its own.
-pub(crate) const FORMAT: u32 = 1;
+/// them, never for a new part or a new field, and only with the major of the ABI, whose structs its
+/// rows are: a library reads its own alone.
+pub(crate) const FORMAT: u32 = 2;
 
 /// The bytes of the head this library writes, and reads of any.
 pub(crate) const HEAD_BYTES: usize = 56;
@@ -28,10 +29,10 @@ pub(crate) const HEAD_BYTES: usize = 56;
 /// The bytes of a conformance digest.
 pub(crate) const DIGEST_BYTES: usize = 32;
 
-/// Where the head's numbers before the digest end, which are its size in 8 bytes, the layout and the
-/// table's length, and where the digest ends: behind it lie the flags and zeros.
-pub(crate) const DIGEST_AT: usize = 16;
-pub(crate) const FLAGS_AT: usize = DIGEST_AT + DIGEST_BYTES;
+/// Where the head's flags lie, behind its size in 8 bytes, the layout and the table's length, and where
+/// the digest lies, behind the flags: behind it lie zeros.
+pub(crate) const FLAGS_AT: usize = 16;
+pub(crate) const DIGEST_AT: usize = FLAGS_AT + core::mem::size_of::<u32>();
 
 /// The table is opened by the build of its digest alone.
 pub(crate) const BOUND: u32 = 1;
@@ -40,7 +41,7 @@ pub(crate) const ASKS_TRANSPORT: u32 = 1 << 1;
 /// It names values the device brings.
 pub(crate) const ASKS_VALUES: u32 = 1 << 2;
 /// Every flag this library knows.
-const KNOWN_FLAGS: u32 = BOUND | ASKS_TRANSPORT | ASKS_VALUES;
+pub(crate) const KNOWN_FLAGS: u32 = BOUND | ASKS_TRANSPORT | ASKS_VALUES;
 
 /// The mark of a part that a library which does not know it refuses, in the half of the part's first
 /// word above its number.
@@ -513,13 +514,13 @@ impl<'t> Table<'t> {
     fn admit_layout(format: u32) -> Result<(), ZResult> {
         match format {
             0 => Err(NO_TABLE),
-            1..=FORMAT => Ok(()),
-            later => Err(absent(format_args!("itself in layout {later}"))),
+            FORMAT => Ok(()),
+            other => Err(absent(format_args!("itself in layout {other}"))),
         }
     }
 
     /// The table `words` are, whole: [`NO_TABLE`] for bytes that are none or that are cut, and
-    /// `ZEXT_ERR_UNSUPPORTED` for one of a later layout, or whose head states what this library does
+    /// `ZEXT_ERR_UNSUPPORTED` for one of another layout, or whose head states what this library does
     /// not know. Which build it is bound to is the open's to ask ([`Self::admit_build`]).
     pub(crate) fn of(words: &'t [u32]) -> Result<Self, ZResult> {
         // SAFETY: words are bytes, borrowed as long.
@@ -540,13 +541,10 @@ impl<'t> Table<'t> {
             .filter(|size| *size >= HEAD_BYTES && size.is_multiple_of(4))
             .and_then(|size| bytes.split_at_checked(size))
             .ok_or(NO_TABLE)?;
-        let (digest, ends) = head
-            .get(DIGEST_AT..)
-            .and_then(|head| head.split_first_chunk())
-            .ok_or(NO_TABLE)?;
-        let mut ends = Bytes(ends);
-        let flags = ends.word().ok_or(NO_TABLE)?;
-        if flags & !KNOWN_FLAGS != 0 || size_past != 0 || !all_zero(ends.0) {
+        let mut head = Bytes(head.get(FLAGS_AT..).ok_or(NO_TABLE)?);
+        let flags = head.word().ok_or(NO_TABLE)?;
+        let (digest, ends) = head.0.split_first_chunk().ok_or(NO_TABLE)?;
+        if flags & !KNOWN_FLAGS != 0 || size_past != 0 || !all_zero(ends) {
             return Err(absent(format_args!(
                 "what a later library says in its head"
             )));
@@ -854,12 +852,10 @@ impl Out {
         // The rest of the head is the zeros it was begun with.
         let front = [HEAD_BYTES as u32, 0, FORMAT, whole].map(u32::to_le_bytes);
         bytes
-            .get_mut(..DIGEST_AT)?
+            .get_mut(..FLAGS_AT)?
             .copy_from_slice(front.as_flattened());
-        bytes
-            .get_mut(DIGEST_AT..FLAGS_AT)?
-            .copy_from_slice(&OWN_DIGEST);
         *bytes.get_mut(FLAGS_AT..)?.first_chunk_mut()? = (flags | asks).to_le_bytes();
+        *bytes.get_mut(DIGEST_AT..)?.first_chunk_mut()? = OWN_DIGEST;
         Some(bytes)
     }
 }
@@ -869,7 +865,7 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
-    use crate::open_table::format_1;
+    use crate::open_table::format_2;
     use crate::open_table::tests::{
         bringing, bytes_of, counted, joined, part, stated, table, value, word, words, LEN,
     };
@@ -914,7 +910,7 @@ mod tests {
     /// length read past what is there.
     #[test]
     fn a_table_cut_short_is_refused() {
-        let whole = bytes_of(&format_1::TABLE);
+        let whole = bytes_of(&format_2::TABLE);
         let mut ends = Vec::from([HEAD_BYTES]);
         while let Some(len) = ends.last().and_then(|at| whole.get(at + 4..at + 8)) {
             let len = u32::from_le_bytes(len.try_into().expect("four bytes")) as usize;

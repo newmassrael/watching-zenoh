@@ -246,20 +246,20 @@ refused (`begin_initiator_as`); the udp ports that take whoever sends first are 
 
 ```c
 typedef struct zext_link_address_t {
-  uint8_t family;      /* 0 none, 4 IPv4, 6 IPv6 */
-  uint8_t reserved;    /* zero */
-  uint16_t port;       /* host order */
   uint32_t scope_id;   /* IPv6 scope, 0 otherwise */
+  uint16_t port;       /* host order */
   uint8_t address[16]; /* network order; an IPv4 address in the first four */
+  zext_link_address_family_t family; /* 0 none, 4 IPv4, 6 IPv6 */
+  uint8_t reserved;    /* zero */
 } zext_link_address_t;
 
 typedef struct zext_group_binding_t {
   size_t struct_size;             /* sizeof, set by the program */
+  const char *iface;              /* iface= as written, in the locator handed; NULL if none */
+  size_t iface_len;
   zext_link_address_t group;      /* the group's address and port */
   zext_link_address_t send;       /* bind=: the address the sending side binds; family 0 if none */
   zext_link_address_t receive;    /* iface= when it is an address: the receiving side's interface */
-  const char *iface;              /* iface= as written, in the locator handed; NULL if none */
-  size_t iface_len;
 } zext_group_binding_t;
 
 z_result_t zext_group_binding_from_locator(const char *locator, zext_group_binding_t *out);

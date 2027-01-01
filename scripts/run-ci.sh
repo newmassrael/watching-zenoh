@@ -5499,7 +5499,7 @@ layer_c0_test_discipline() {
     #
     # The population is read from the CODE (a body calling a bounded
     # constructor) rather than from a `_bounded` suffix, because
-    # `wz_dissect_pcap_census_where_limited` takes its ceiling as an argument
+    # `wz_dissect_pcap_census` takes its ceiling as an argument
     # and no name match would have found it.
     _runci_leg bounded_output_parity -- bash scripts/wz-verify.sh bounded_output_parity
     # R311y888 (debt-packet-fixture-witness, debt-packet-edit-after-build) —
@@ -13376,7 +13376,7 @@ layer_c1ch_capi_c_config_surface() {
     # as in zenoh-c's own build. So are the doors of the program's own drive (`app-transport`,
     # `config-drive`, `session-step`) and the router's lent reassembly (`reassembly-router`). So is
     # the door an advanced publisher states its link gate through
-    # (`wz_capi_c_declare_advanced_publisher_ext`), which is `advanced`'s, off by default. So are
+    # (`wz_capi_c_declare_advanced_publisher`), which is `advanced`'s, off by default. So are
     # the doors of a transfer protocol's endpoint (`transfer-endpoint`), off by default too.
     local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors,config-surface,app-transport,config-drive,session-step,reassembly-router,advanced,transfer-endpoint"
     # A leg ledger (open-debt item 938): the two gates read different builds,
@@ -14221,13 +14221,13 @@ layer_c1p32_pico_i686() {
         --features "os-host,peer,multi-thread,link-udp,link-tcp,connectivity,object-pool,link-admission,config-policy,reconnect-pace,app-transport,time-base,session-step,config-drive" \
         "${WZ_TEST_ARGS[@]}"
     # The one build that holds the program's transport, the answering capability and the config
-    # door that turns its policy on, which the living test of `it` needs together; no leg above
-    # builds them in one form.
+    # door that turns its policy on, which the living test of `it` needs together, in the
+    # simulation the whole file runs in (`model`); no leg above builds them in one form.
     wz_test_args wz-capi-pico app_transport_doors \
         living::a_peers_liveliness_interest_is_answered_with_the_listeners_token
     _runci_leg coop-living -- _runci_guarded_test "C1p32 a peer's liveliness interest answered" \
         cargo test -p wz-capi-pico --target "$target" --no-default-features \
-        --features "$coop,interest-answer,config-policy,object-pool" "${WZ_TEST_ARGS[@]}"
+        --features "$coop,interest-answer,config-policy,object-pool,model" "${WZ_TEST_ARGS[@]}"
     _runci_leg linked-crates -- _runci_guarded_test "C1p32 the crates the library links" \
         cargo test --target "$target" --lib --no-fail-fast -p wz-abi-stamp -p wz-app-frame -p wz-app-schema \
         -p wz-capi-coop -p wz-capi-port -p wz-codecs -p wz-ext-pubsub -p wz-host-net \
@@ -15918,8 +15918,9 @@ layer_c1bf_cargo_clippy_all_features() {
             [[ -n "$crate" && -n "${held["$crate/$label"]:-}" ]] && mine+="$crate $label $args_line"$'\n'
         done <<<"$plan"
         plan="$mine"
+        # Last, so that the leg's verdict is its own.
         if [[ -n "$tier" ]]; then
-            python3 scripts/lib/lane_times.py --plan C1bf --tier "$tier" --seconds "$seconds" <<<"$keys" || return 1
+            python3 scripts/lib/lane_times.py --plan C1bf --tier "$tier" --seconds "$seconds" <<<"$keys"
         fi
     }
     _c1bf_clippy() {
@@ -17609,23 +17610,6 @@ layer_c1bo_dissect_c_abi() {
     _runci_leg capi_abi_pin --after release-build,nm,capi_abi_pin.selftest -- \
         python3 scripts/lib/capi_abi_pin.py
 
-    # R2116 (open-debt item 466) — and what the HEADER says about those same
-    # symbols, held against what the library answers.
-    #
-    # The gate above pins WHICH symbols ship. This asks whether a person
-    # reading the header can tell a current door from an older one, which
-    # R311y932 made askable at runtime (`doors`) and left unsaid in the file a
-    # linking consumer actually reads. Measured before it was written: the
-    # header said nothing about subsumption at all.
-    #
-    # Beside `capi_abi_pin.py` on purpose -- both read the RELEASE cdylib this
-    # lane just built, and this one calls `wz_dissect_readable_surfaces`
-    # through ctypes rather than parsing the Rust `Door` walk, so the header is
-    # compared with the artifact instead of with another file in the same
-    # commit.
-    _runci_leg capi_header_subsumption --after release-build -- \
-        python3 scripts/lib/capi_header_subsumption.py
-
     # R2120 (open-debt item 467) — and what the header's PARAMETER NAMES
     # promise, held to the discipline the header declares for each.
     #
@@ -18416,7 +18400,7 @@ layer_c1bn_passive_dissection_features() {
     # adjudicator and its two controls joined the file, and thirteen until the
     # hosted run on protoc 3.12.4, which omits a proto3 `-0.0`, added the probe,
     # its reader and the door-only test. Sixteen until the reading door
-    # (`wz_dissect_e2e_open_body`) joined with its adjudicator and its
+    # (`wz_dissect_e2e_open` with a body) joined with its adjudicator and its
     # text-format control: eighteen. Twenty when the description door's comments
     # (`wz_dissect_proto_describe`) joined with their adjudicator, which reads
     # `protoc`'s `SourceCodeInfo`, and its control.
@@ -28131,12 +28115,8 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_client_that_scouted_its_node_does_not_search_again_when_it_is_lost_on_wz_and_libzenohc"
-    # R3126 -- an IPv6 scouting group, on the four scopes one can have. The real library fails the
-    # open on a link-local group (the kernel refuses to bind a link-local multicast address that
-    # carries no scope id; upstream binds the scouting socket to the group itself) and opens on a
-    # wider one but finds nobody (its default interface list holds IPv4 addresses alone). wz was
-    # refused by the config parser, then opened on a link-local group because it bound the
-    # wildcard; the group-address bind is `UdpDriver::bind_scouting_group`.
+    # R3126 -- an IPv6 scouting group of a scope wider than a link's own. The real library opens on
+    # one and finds nobody: its default interface list holds IPv4 addresses alone.
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
     _runci_leg a-node-scouting-on-an-ipv6-group-behaves-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
         "C1cc a_node_scouting_on_an_ipv6_group_behaves_identically_on_wz_and_libzenohc" \
@@ -28144,6 +28124,16 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_node_scouting_on_an_ipv6_group_behaves_identically_on_wz_and_libzenohc"
+    # The same of a link's own scope, where the two part. The real library fails the open: it binds
+    # the scouting socket to the group with no scope id, which the kernel refuses. wz binds the
+    # group in the zone of an interface, and two wz peers find each other on it.
+    wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
+    _runci_leg a-node-scouting-on-an-ipv6-group-of-a-links-scope-opens-where-libzenohc-cannot --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_node_scouting_on_an_ipv6_group_of_a_links_scope_opens_where_libzenohc_cannot" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_node_scouting_on_an_ipv6_group_of_a_links_scope_opens_where_libzenohc_cannot"
     # R3127 -- the same group with an IPv6 interface named for it, on every address of the host
     # that can carry one. The real library takes the address literal as the interface and joins
     # the group once, on interface 0, so whether its Scout is heard is the host's (two peers find
@@ -30301,13 +30291,13 @@ layer_vmiri_interpreter() {
     # --shard` deals it by the seconds of the file `WZ_VMIRI_SECONDS` names (`test_sets.py --timed
     # Vmiri`), so the shards of one count run every part once.
     local -a shard_units=()
-    local tier=""
+    local tier="" times="${WZ_VMIRI_SECONDS:-}"
     if [[ -n "${WZ_VMIRI_SHARD:-}${WZ_VMIRI_SHARDS:-}" ]]; then
         if [[ -z "${WZ_VMIRI_SHARD:-}" || -z "${WZ_VMIRI_SHARDS:-}" ]]; then
             echo "  Layer Vmiri FAIL: WZ_VMIRI_SHARD and WZ_VMIRI_SHARDS name a shard together, and only one is set" >&2
             return 1
         fi
-        local dealt shard_part times="${WZ_VMIRI_SECONDS:-}"
+        local dealt shard_part
         if ! dealt="$(python3 scripts/lib/miri_units.py --parts miri --shard "$WZ_VMIRI_SHARD/$WZ_VMIRI_SHARDS" \
             ${times:+--seconds "$times"})"; then
             echo "  Layer Vmiri FAIL: shard $WZ_VMIRI_SHARD of $WZ_VMIRI_SHARDS was not dealt (python3 scripts/lib/miri_units.py --parts miri --shard)" >&2
@@ -30319,14 +30309,16 @@ layer_vmiri_interpreter() {
             fi
         done <<<"$dealt"
         tier="$(_runci_timed_tier)"
-        if [[ -n "$tier" && -n "$times" ]]; then
-            local parts
-            parts="$(python3 scripts/lib/miri_units.py --parts miri)" || return 1
-            python3 scripts/lib/lane_times.py --plan Vmiri --tier "$tier" --seconds "$times" <<<"$parts" || return 1
-        fi
     fi
+    _vmiri_timed_plan() {
+        python3 scripts/lib/miri_units.py --parts miri \
+            | python3 scripts/lib/lane_times.py --plan Vmiri --tier "$tier" --seconds "$times"
+    }
     _runci_legs_open Vmiri || return 1
     _runci_leg miri_units.selftest -- python3 scripts/lib/miri_units.py --selftest
+    if [[ -n "$tier" && -n "$times" ]]; then
+        _runci_leg timed-plan --after miri_units.selftest -- _vmiri_timed_plan
+    fi
     _runci_leg interpret --after miri_units.selftest -- env WZ_VERIFY_TIMED="${tier:+Vmiri $tier}" \
         bash scripts/verify-miri.sh ${shard_units[@]+"${shard_units[@]}"}
     _runci_legs_close

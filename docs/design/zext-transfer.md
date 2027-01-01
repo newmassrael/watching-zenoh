@@ -289,7 +289,7 @@ lock and must not call its own receiver.
   size the profile's offsets do not count; the refusal says which (E5, last
   parameter, may be NULL).
 - From `storage_size`: `ZEXT_ERR_SYSTEM_OUT_OF_MEMORY` for a size past what an
-  object may span; `Z_EINVAL` for a `struct_size` short of the struct or a
+  object may span; `Z_EINVAL` for a `struct_size` short of the base or a
   shape with no message, no segment or no stream; `ZEXT_ERR_UNSUPPORTED` for
   a longer struct with a non-zero member this library does not have (V3).
 - A time base in a build without the time base's doors:
@@ -405,7 +405,7 @@ Door unit tests, `crates/wz-capi-pico/src/transfer_receiver.rs` and
 `transfer_sender.rs`: the sized structs (short, longer with a zero tail,
 longer with a non-zero tail), NULL and dropped handles, storage short, a
 stream past the shape, the moved protection dropped on a refusal, the phase
-family answering `ZEXT_TRANSFER_NO_RECEIVER`, the closure told once per
+door's code for no receiver and no stream, the closure told once per
 completed or ended transfer.
 
 Loopback, `crates/wz-capi-pico/tests/it/files/transfer_doors.rs`: the

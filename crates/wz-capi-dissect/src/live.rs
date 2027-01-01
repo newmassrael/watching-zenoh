@@ -76,7 +76,7 @@ use wz_session_core::passive::Direction;
 /// is handed back untouched; this library never reads through it.
 #[derive(Clone, Copy)]
 pub struct ProgressHook {
-    callback: unsafe extern "C" fn(*mut core::ffi::c_void, u64, u64) -> core::ffi::c_int,
+    callback: unsafe extern "C" fn(u64, u64, *mut core::ffi::c_void) -> core::ffi::c_int,
     user: *mut core::ffi::c_void,
 }
 
@@ -92,7 +92,7 @@ unsafe impl Sync for ProgressHook {}
 impl ProgressHook {
     /// A hook that asks `callback`, handing it `user` each time.
     pub fn new(
-        callback: unsafe extern "C" fn(*mut core::ffi::c_void, u64, u64) -> core::ffi::c_int,
+        callback: unsafe extern "C" fn(u64, u64, *mut core::ffi::c_void) -> core::ffi::c_int,
         user: *mut core::ffi::c_void,
     ) -> Self {
         Self { callback, user }
@@ -102,7 +102,7 @@ impl ProgressHook {
     fn ask(&self, done: u64, total: u64) -> bool {
         // SAFETY: the caller of the setter promised `callback` may be called with
         // `user` for as long as the hook is set.
-        unsafe { (self.callback)(self.user, done, total) != 0 }
+        unsafe { (self.callback)(done, total, self.user) != 0 }
     }
 }
 
@@ -150,20 +150,21 @@ pub const NO_TIMESTAMP: u64 = u64::MAX;
 /// R2102 (open-debt item 524) — ONE decoded transport message, as the bytes a C
 /// consumer receives.
 ///
-/// 56 bytes, 8-aligned. `#[repr(C)]` with explicitly sized fields and the
-/// widest first, so the
-/// layout is the one the header declares on every ABI this library is built
-/// for. Its size is pinned on both sides of the boundary — see
+/// 64 bytes, 8-aligned. `#[repr(C)]` with explicitly sized fields and the
+/// widest first, so the layout is the one the header declares on every ABI this
+/// library is built for. Its size is pinned on both sides of the boundary — see
 /// `the_record_layout_is_the_one_the_header_declares` here and the matching
 /// `sizeof` assertion in `tests/c_abi_consumer.c`.
 ///
-/// The name carries a VERSION and that is the whole compatibility story for
-/// this type: field names are read from a header, not by name at runtime, so a
-/// layout change is a new struct and a new door rather than a silently
-/// different meaning for the same one.
+/// It states its size first (`struct_size`), so a field is added at its end and
+/// a drain strides by what the program states (`crate::sized`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WzDissectRecord {
+    /// The size of the struct, in bytes, which the program sets.
+    pub struct_size: usize,
+    /// Zero; with [`Self::struct_size`] it takes 8 bytes on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// When this message was CAPTURED, in nanoseconds: the instant of the packet
     /// that carried its first byte, or [`NO_TIMESTAMP`] if no clock was ever
     /// set.
@@ -218,6 +219,8 @@ pub struct WzDissectRecord {
     pub batch_index: u32,
     /// Byte offset of this message within its framing unit.
     pub unit_offset: u32,
+    /// `FLAG_*` bits. Zero for an ordinary message.
+    pub flags: u32,
     /// 0 = direction A, the half that travels from the flow's lower endpoint to
     /// its higher one; 1 = B, the other half. Not a role: the initiator's half
     /// is A or B according to which end sorts lower. The header states the rule
@@ -233,8 +236,6 @@ pub struct WzDissectRecord {
     /// The message kind: [`KIND_UNDECODABLE`], or
     /// `wz_session_core::inbound::InboundFrame::kind_code`.
     pub kind: u8,
-    /// `FLAG_*` bits. Zero for an ordinary message.
-    pub flags: u32,
 }
 
 /// R2102 — the number a record's `origin` field carries.
@@ -1036,6 +1037,16 @@ impl LiveDissection {
     /// Sorting here would mean holding messages back until it was known that
     /// nothing older could still arrive, which on a live link is never.
     pub fn drain(&mut self, out: &mut [WzDissectRecord]) -> usize {
+        self.drain_into(out.len(), &mut |at, record| out[at] = record)
+    }
+
+    /// [`Self::drain`] into rows the caller places, `cap` of them: `put` is handed each
+    /// record and its index, so a caller whose rows are not this struct's size writes them.
+    pub(crate) fn drain_into(
+        &mut self,
+        cap: usize,
+        put: &mut dyn FnMut(usize, WzDissectRecord),
+    ) -> usize {
         // Destructured so the walk over `dissection` and the bookkeeping in the
         // three maps are disjoint borrows rather than one borrow of `self`.
         let Self {
@@ -1083,9 +1094,9 @@ impl LiveDissection {
             // The rows not yet handed out, as many as the buffer has room for,
             // read as one run rather than looked up one position at a time.
             let start = (mark.drained - first_held) as usize;
-            let take = (produced.saturating_sub(mark.drained) as usize).min(out.len() - written);
+            let take = (produced.saturating_sub(mark.drained) as usize).min(cap - written);
             for frame in list.heads_from(start).take(take) {
-                out[written] = record_of(&frame, flow_id, list_id, origin);
+                put(written, record_of(&frame, flow_id, list_id, origin));
                 written += 1;
                 mark.drained += 1;
             }
@@ -1144,12 +1155,12 @@ impl LiveDissection {
                     *next_id += 1;
                     id
                 });
-            while mark.drained < produced && written < out.len() {
+            while mark.drained < produced && written < cap {
                 let idx = (mark.drained - first_held) as usize;
                 let Some(datagram) = list.get(idx) else {
                     break;
                 };
-                out[written] = record_of_scouting(&datagram, flow_id, list_id);
+                put(written, record_of_scouting(&datagram, flow_id, list_id));
                 written += 1;
                 mark.drained += 1;
             }
@@ -1326,7 +1337,7 @@ impl LiveDissection {
     /// SEEN, as the same document the capture doors emit.
     ///
     /// `filter` narrows exactly as it does through
-    /// [`crate::wz_dissect_pcap_census_where`], and an EMPTY one selects
+    /// [`crate::wz_dissect_pcap_census`], and an EMPTY one selects
     /// everything — which is why one method answers both the narrowed question
     /// and the plain one.
     ///
@@ -1412,7 +1423,7 @@ impl LiveDissection {
     /// # What it covers
     ///
     /// [`Self::census`], [`Self::fields_where`], [`Self::fields_since`] and
-    /// [`Self::fields_since_windowed`]: the calls whose cost grows with the capture,
+    /// [`Self::fields_since`]: the calls whose cost grows with the capture,
     /// tens of seconds on 100 MB. The callback is asked every 256 steps (a message
     /// folded, a row written) with how many are done and how many are expected, and
     /// returns zero to stop the call, which then answers "stopped" and no document.
@@ -1688,20 +1699,11 @@ impl LiveDissection {
     /// empties the memory, so a caller asks from `0` after changing it. A capture
     /// that only grew cannot have moved a held row, and the list is empty without
     /// the handle comparing anything.
-    pub fn fields_since(
-        &mut self,
-        capture: &[u8],
-        map: Option<&wz_capture::payload::formats::FormatMap<'_>>,
-        declarations_text: &str,
-        after_seq: u64,
-    ) -> Option<String> {
-        self.fields_since_windowed(capture, map, declarations_text, after_seq, 0)
-    }
-
-    /// [`Self::fields_since`] for at most `max_rows` SEQUENCE NUMBERS after the
-    /// cursor, and `0` for no limit (which is [`Self::fields_since`]).
     ///
     /// # What a window is, and what it bounds
+    ///
+    /// At most `max_rows` SEQUENCE NUMBERS after the cursor are covered, and `0`
+    /// is no limit.
     ///
     /// A document of a long capture is as large as the capture, and so is the string
     /// that holds it while it is built. A window covers the numbers
@@ -1725,7 +1727,7 @@ impl LiveDissection {
     /// The walk begins again only where it must (see
     /// [`wz_capture::fields_json::FieldsMemory`]), and then costs what a first call
     /// costs.
-    pub fn fields_since_windowed(
+    pub fn fields_since(
         &mut self,
         capture: &[u8],
         map: Option<&wz_capture::payload::formats::FormatMap<'_>>,
@@ -1745,7 +1747,7 @@ impl LiveDissection {
         )
     }
 
-    /// THE ROW-FACTS DOCUMENT: [`Self::fields_since_windowed`]'s rows with their
+    /// THE ROW-FACTS DOCUMENT: [`Self::fields_since`]'s rows with their
     /// field trees left out, as CBOR, written into the handle until it is taken.
     ///
     /// # What it is for
@@ -1774,30 +1776,13 @@ impl LiveDissection {
     /// and lets them go. `None` when the progress callback stopped the call: no
     /// document is written and what the handle held is let go too, so a later
     /// take cannot hand out an answer to an earlier question.
-    pub fn row_facts_since(
-        &mut self,
-        capture: &[u8],
-        map: Option<&wz_capture::payload::formats::FormatMap<'_>>,
-        declarations_text: &str,
-        after_seq: u64,
-        max_rows: u64,
-    ) -> Option<usize> {
-        self.row_facts_since_heads(
-            capture,
-            map,
-            declarations_text,
-            after_seq,
-            max_rows,
-            wz_capture::fields_json::Heads::Every,
-            wz_capture::numbered_keys::Keys::Text,
-        )
-    }
-
-    /// [`Self::row_facts_since`], writing the flow heads `heads` says
-    /// ([`wz_capture::fields_json::Heads`]). Under `Heads::Every` it is that
-    /// door's document, byte for byte; under `Heads::Changed` a flow whose head
-    /// reads as the one this door last wrote for its `list_id` is written as
-    /// that `list_id`, `"head_unchanged":true`, its rows and their counts.
+    ///
+    /// # Which flow heads are written, and how keys are
+    ///
+    /// Under `Heads::Every` every flow head is written; under `Heads::Changed`
+    /// ([`wz_capture::fields_json::Heads`]) a flow whose head reads as the one
+    /// this door last wrote for its `list_id` is written as that `list_id`,
+    /// `"head_unchanged":true`, its rows and their counts.
     ///
     /// The heads held are the ones the consumer was GIVEN: a document left in
     /// the handle and never taken was not, so the next call writes every head.
@@ -1809,7 +1794,7 @@ impl LiveDissection {
     /// memory holds one form: a call in the other form begins it again, as
     /// another declaration text does, so that call writes every head.
     #[allow(clippy::too_many_arguments)]
-    pub fn row_facts_since_heads(
+    pub fn row_facts_since(
         &mut self,
         capture: &[u8],
         map: Option<&wz_capture::payload::formats::FormatMap<'_>>,
@@ -1961,30 +1946,13 @@ impl LiveDissection {
     ///
     /// `&mut`, for [`Self::fields_where`]'s reason: the ids are settled first by
     /// the reconciliation a drain performs, handing out no record.
-    pub fn field_values_since(
-        &mut self,
-        declarations: &str,
-        selector: &str,
-        filter: &wz_capture::filter::Filter,
-        paths: &str,
-        after_seq: u64,
-    ) -> Result<String, wz_capture::field_values::ValuesError> {
-        self.field_values_since_windowed(
-            declarations,
-            selector,
-            filter,
-            paths.into(),
-            wz_capture::value_limit::ValueLimit::NONE,
-            after_seq,
-            0,
-        )
-    }
-
-    /// [`Self::field_values_since`] for the records of at most `max_rows`
-    /// SEQUENCE NUMBERS after the cursor, and `0` for no limit (which is
-    /// [`Self::field_values_since`]).
     ///
-    /// The window is [`Self::fields_since_windowed`]'s: the numbers
+    /// # The window
+    ///
+    /// At most `max_rows` SEQUENCE NUMBERS after the cursor are covered, and `0`
+    /// is no limit.
+    ///
+    /// The window is [`Self::fields_since`]'s: the numbers
     /// `after_seq + 1 ..= after_seq + max_rows`, never past the highest number
     /// issued, and `window.through_seq` is its last number, the cursor for the
     /// next window. The records in it are read by the declarations and written;
@@ -1998,22 +1966,22 @@ impl LiveDissection {
     /// the records written. It does not bound the selector's walk: that is a fold
     /// in capture order, and the numbers a handle issues follow its lists and not
     /// capture order, so no prefix of the walk ends at a number. The walk takes
-    /// every message that arrived, as [`Self::field_values_since`]'s does, and the
+    /// every message that arrived, and the
     /// payloads it picked past the window are kept until a cursor passes them
     /// ([`Self::memory`] counts them as `values`).
     ///
-    /// `questions` is a path list, or questions that each name the key they are
-    /// asked about; `limit` is how much of one string or byte string is written,
+    /// Each of `questions` is a path and the key expression whose messages it is
+    /// asked of; `limit` is how much of one string or byte string is written,
     /// each value then with its size
     /// ([`wz_capture::value_limit`]).
     // Eight: the ask's six, the window and the handle, each the door's own.
     #[allow(clippy::too_many_arguments)]
-    pub fn field_values_since_windowed(
+    pub fn field_values_since(
         &mut self,
         declarations: &str,
         selector: &str,
         filter: &wz_capture::filter::Filter,
-        questions: wz_capture::field_values::Asked<'_>,
+        questions: &[wz_capture::field_values::Question<'_>],
         limit: wz_capture::value_limit::ValueLimit,
         after_seq: u64,
         max_rows: u64,
@@ -2361,6 +2329,8 @@ fn record_of(
         flags |= FLAG_AFTER_RESYNC;
     }
     WzDissectRecord {
+        struct_size: core::mem::size_of::<WzDissectRecord>(),
+        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
         ts_ns: match frame.observed_at_ns {
             // The instant of the packet that carried the message's first
             // byte, to the nanosecond the caller's clock gave it. It is the
@@ -2674,6 +2644,8 @@ fn advance(
 /// admissible messages, a resync of framing), and a scouting message has none.
 fn record_of_scouting(datagram: &ScoutingDatagram, flow_id: u64, list_id: u64) -> WzDissectRecord {
     WzDissectRecord {
+        struct_size: core::mem::size_of::<WzDissectRecord>(),
+        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
         ts_ns: match datagram.observed_at_ns {
             Some(ns) => ns,
             None => NO_TIMESTAMP,

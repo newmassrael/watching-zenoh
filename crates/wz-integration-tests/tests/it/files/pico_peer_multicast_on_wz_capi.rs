@@ -371,15 +371,15 @@ fn recorded_while_running(programs: &[OnGroup<'_>]) -> Vec<Vec<u8>> {
 }
 
 /// The one Interest a session of wz's drop-in asks the group it joins beside what upstream's
-/// program declares: the subscribers and queryables its members declared before it joined, and
-/// each one after.
-const ASKED_BESIDE: &str = "Interest(1, [current,future,subscribers,queryables], )";
+/// program declares: the subscribers and queryables its members hold. Not the ones to come, which a
+/// member says unasked.
+const ASKED_BESIDE: &str = "Interest(1, [current,subscribers,queryables], )";
 
 /// The Interest by which a session of zenoh-pico built with
 /// `Z_FEATURE_MULTICAST_DECLARATIONS` pulls the keyexprs of the group it joins, and the one a
 /// session of wz's drop-in asks in its place, which is [`ASKED_BESIDE`]'s with the keyexprs in it.
 const PULLED: &str = "Interest(1, [current,keyexprs], )";
-const PULLED_WITH_ASKED: &str = "Interest(1, [current,future,keyexprs,subscribers,queryables], )";
+const PULLED_WITH_ASKED: &str = "Interest(1, [current,keyexprs,subscribers,queryables], )";
 
 /// `declarations` with each entity and Interest numbered from `first` in place of the least id
 /// among them. Those ids are of one count, which a session of zenoh-pico starts at 1 and a session

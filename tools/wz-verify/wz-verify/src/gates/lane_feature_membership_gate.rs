@@ -111,6 +111,37 @@ static READ_ARRAY: LazyLock<Re> = LazyLock::new(|| {
         pyre::NONE,
     )
 });
+/// A scalar filled with the modules of one half of a lane's sweep, by the gate that parts it.
+static HALF_MODULES: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        concat!(
+            r#"\b([A-Za-z_][A-Za-z0-9_]*)="\$\(\s*python3\s+scripts/lib/layer_e_oracle_scope_gate\.py"#,
+            r"\s+--library-modules\s*\)",
+        ),
+        pyre::NONE,
+    )
+});
+/// The head of a loop that reads lines into one name.
+static READ_LOOP: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r"\bwhile\s+read\s+-r\s+([A-Za-z_][A-Za-z0-9_]*)\s*;\s*do\b",
+        pyre::NONE,
+    )
+});
+/// The end of a loop, with the scalar it reads where it reads one.
+static READ_LOOP_END: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r#"\bdone\b(?:\s*<<<\s*"?\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"?)?"#,
+        pyre::NONE,
+    )
+});
+/// A variable appended to an array: the array, then the variable.
+static APPENDED: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r#"\b([A-Za-z_][A-Za-z0-9_]*)\+=\(\s*"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"\s*\)"#,
+        pyre::NONE,
+    )
+});
 static ARRAY_EXPANSION: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\[@\]\}$", pyre::NONE));
 static SCALAR_EXPANSION: LazyLock<Re> =
@@ -151,7 +182,8 @@ enum Event {
 struct Lane {
     events: Vec<(usize, Event)>,
     loops: Vec<Loop>,
-    arrays: BTreeSet<String>,
+    /// The arrays and scalars a command of it expands that select no test apart.
+    unfiltered: BTreeSet<String>,
 }
 
 /// A filter: one name, or the names a `for` loop iterates or a command lists.
@@ -357,6 +389,30 @@ fn cargo_arg_arrays(body: &str) -> BTreeSet<String> {
     resolved
 }
 
+/// The arrays a lane fills with the modules of one half of its sweep, which one of its runs is handed
+/// as filters and the other as `--skip`s. They select nothing apart: `layer_e_oracle_scope_gate.py`
+/// holds that the halves part the sweep and that each is run by one job, so what the lane selects is
+/// what its command selects without them.
+fn half_arrays(body: &str) -> BTreeSet<String> {
+    let modules: BTreeSet<String> = HALF_MODULES.findall(body).into_iter().collect();
+    let mut arrays = BTreeSet::new();
+    for head in READ_LOOP.finditer(body) {
+        let rest = &body[head.end()..];
+        let Some(end) = READ_LOOP_END.search(rest) else {
+            continue;
+        };
+        if !modules.contains(end.g(1)) {
+            continue;
+        }
+        for m in APPENDED.finditer(&rest[..end.start()]) {
+            if m.g(2) == head.g(1) {
+                arrays.insert(m.g(1).to_string());
+            }
+        }
+    }
+    arrays
+}
+
 /// The names `var` takes at offset `at`: the last loop declaring it before `at`.
 fn resolve_loop_var<'l>(loops: &'l [Loop], var: &str, at: usize) -> Option<&'l Vec<String>> {
     loops
@@ -516,7 +572,10 @@ fn lane_table(run_ci: &str) -> Vec<(String, Lane)> {
         let lane = Lane {
             events,
             loops: loop_vars(body),
-            arrays: cargo_arg_arrays(body),
+            unfiltered: cargo_arg_arrays(body)
+                .into_iter()
+                .chain(half_arrays(body))
+                .collect(),
         };
         match lanes.iter_mut().find(|(n, _)| n == name) {
             Some((_, slot)) => *slot = lane,
@@ -627,7 +686,7 @@ fn check(
     let mut parsed: Vec<Parsed> = Vec::new();
     for (lane, table) in &lanes {
         for (at, cmd, builds) in lane_runs(&table.events) {
-            match parse_invocation(&cmd, &table.loops, at, &table.arrays) {
+            match parse_invocation(&cmd, &table.loops, at, &table.unfiltered) {
                 Ok(inv) => parsed.push((lane.clone(), inv, builds)),
                 Err(Stop::Unexpressable(why)) => res.unexpressable.push((lane.clone(), cmd, why)),
                 Err(Stop::Crash(why)) => return Err(format!("{lane}: {why}")),
@@ -1161,6 +1220,39 @@ mod tests {
         .expect("read");
         assert_eq!(inv.package.as_deref(), Some("wz-capi-c"));
         assert_eq!(inv.positive, None);
+    }
+
+    /// The half of a sweep a run is handed narrows nothing the lane selects, while an array filled
+    /// with the lines of another program does. Turned red by a half's array read as a filter
+    /// assembled at runtime, or by any array filled in a loop read as one.
+    #[test]
+    fn lane_feature_membership_gate_reads_a_half_of_a_sweep_as_the_sweep() {
+        let body = concat!(
+            "    local -a of_half=() other=() names=()\n",
+            "    modules=\"$(python3 scripts/lib/layer_e_oracle_scope_gate.py --library-modules)\" || return 1\n",
+            "    while read -r name; do\n",
+            "        names+=(\"$name\")\n",
+            "    done < <(ls)\n",
+            "    while read -r module; do\n",
+            "        [[ \"$half\" == library ]] || of_half+=(--skip)\n",
+            "        of_half+=(\"$module\")\n",
+            "        other+=(\"$half\")\n",
+            "    done <<<\"$modules\"\n",
+            "    while read -r name; do\n",
+            "        names+=(\"$name\")\n",
+            "    done <<<\"$listed\"\n",
+        );
+        let arrays = half_arrays(body);
+        assert_eq!(arrays, ["of_half".to_string()].into());
+        let read = |cmd: &str| parse_invocation(cmd, &[], body.len(), &arrays);
+        let inv =
+            read("cargo test -p p -- --ignored \"${of_half[@]}\" --skip zenohd").expect("read");
+        assert_eq!(inv.positive, None);
+        assert_eq!(inv.skips, strings(&["zenohd"]));
+        assert!(matches!(
+            read("cargo test -p p -- --ignored \"${names[@]}\""),
+            Err(Stop::Unexpressable(_))
+        ));
     }
 
     #[test]

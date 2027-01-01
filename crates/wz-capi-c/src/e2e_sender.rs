@@ -46,7 +46,7 @@
 //! # Refusals are documents
 //!
 //! A text this library was handed and refused is a successful DIAGNOSIS, the rule
-//! every document door in this tree keeps: [`wz_capi_c_e2e_sender_wrap`] returns
+//! every document door in this tree keeps: [`wz_capi_c_e2e_sender_protect`] returns
 //! `Z_OK` and writes the `e2e_wrap` document, `"ok":false` with the reason and
 //! the place, so the return value says whether the call was well formed and the
 //! document says whether a frame was built. The constructor is the exception that
@@ -70,12 +70,14 @@ use wz_host_sync::{Mutex, MutexGuard};
 use wz_capture::e2e_sender::{Rollover, Sender};
 
 use crate::abi::{z_owned_string_t, Handle};
-use crate::ffi::guarded;
-use crate::result::{ZResult, WZ_CAPI_C_E_FULL, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
+use crate::ffi::{guarded, value_into};
+use crate::result::{
+    ZResult, WZ_CAPI_C_E_FULL, WZ_CAPI_C_E_NOT_FOUND, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK,
+};
 use crate::string::{copy_into, null_string};
 
 /// What the counter does after the frame that carried its largest value.
-pub type wz_capi_c_e2e_rollover_t = i32;
+pub type wz_capi_c_e2e_rollover_t = u8;
 
 /// Refuse the next frame. The default a caller should pass unless it has a rule
 /// that says otherwise.
@@ -230,7 +232,7 @@ pub unsafe extern "C" fn wz_capi_c_e2e_sender_new(
 /// `this_` null or a valid loaned sender; `values_json` a NUL-terminated C
 /// string; `payload` readable for `payload_len` bytes; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_e2e_sender_wrap(
+pub unsafe extern "C" fn wz_capi_c_e2e_sender_protect(
     this_: *const wz_capi_c_loaned_e2e_sender_t,
     values_json: *const c_char,
     payload: *const u8,
@@ -266,30 +268,25 @@ pub unsafe extern "C" fn wz_capi_c_e2e_sender_wrap(
     })
 }
 
-/// The value the next frame carries. Returns `false`, and writes nothing, when
-/// the largest value was sent and the sender does not wrap, or when `this_` or
-/// `out` is null.
+/// The value the next frame carries, written to `out`. `WZ_CAPI_C_E_NOT_FOUND`
+/// when the largest value was sent and the sender does not wrap, `Z_ENULL` for a
+/// null argument; zeroed on every error.
 ///
 /// # Safety
 /// `this_` null or a valid loaned sender; `out` null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_e2e_sender_next(
+pub unsafe extern "C" fn wz_capi_c_e2e_sender_get_next(
     this_: *const wz_capi_c_loaned_e2e_sender_t,
     out: *mut u64,
-) -> bool {
-    if out.is_null() {
-        return false;
-    }
-    // SAFETY: the caller's contract.
-    let Some(sender) = (unsafe { sender_of(this_) }) else {
-        return false;
-    };
-    let Some(next) = locked(sender).next() else {
-        return false;
-    };
-    // SAFETY: checked non-null above.
-    unsafe { *out = next };
-    true
+) -> ZResult {
+    guarded(|| {
+        // SAFETY: the caller's contract.
+        let next = unsafe { sender_of(this_) }
+            .ok_or(Z_ENULL)
+            .and_then(|sender| locked(sender).next().ok_or(WZ_CAPI_C_E_NOT_FOUND));
+        // SAFETY: the caller's contract.
+        unsafe { value_into(out, next) }
+    })
 }
 
 /// Make `value` the one the next frame carries. A value past the counter field's
@@ -300,7 +297,7 @@ pub unsafe extern "C" fn wz_capi_c_e2e_sender_next(
 /// # Safety
 /// `this_` null or a valid loaned sender.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_e2e_sender_set(
+pub unsafe extern "C" fn wz_capi_c_e2e_sender_set_next(
     this_: *const wz_capi_c_loaned_e2e_sender_t,
     value: u64,
 ) -> ZResult {

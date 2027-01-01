@@ -35,7 +35,8 @@
 //! refusal runs its `drop(context)` before the door returns, and so does its drop, once; it hands on
 //! nothing after; each sample it hands on states its own size, flags that are 0 or 1, no node for a
 //! live sample and the far end for a reply; its phase is one the header names, and
-//! `ZEXT_REPLAY_NO_SUBSCRIBER` once dropped.
+//! refused with `ZEXT_ERR_NULL` once dropped. This target is one thread, so no callback runs past a
+//! drop and the closure's drop has run as it returns.
 
 #![no_main]
 
@@ -65,6 +66,7 @@ use wz_fuzz_pico_ext::contract::reply_link_peer;
 use wz_fuzz_pico_ext::far_end::{far_zid, FarEnd};
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
 use wz_host_test_support::fed_input::units;
+use wz_host_test_support::program_storage::ProgramStorage;
 use wz_session_wire_fixtures::FIXTURE_LISTENER_ZID;
 
 /// The keys a get is asked on.
@@ -200,7 +202,7 @@ struct GetOptions {
     fallback: u8,
     /// The end is asked for in a struct the door reads.
     told: bool,
-    /// The struct is cut short of its first version, which the size rule refuses.
+    /// The struct is cut a byte short, which the size rule refuses.
     cut: bool,
 }
 
@@ -247,9 +249,7 @@ impl GetOptions {
         options.destination = self.destination();
         options.fallback = self.fallback;
         if self.cut {
-            // A byte short of the whole is a program built before `report`, which is taken: the
-            // first version ends where `report` begins (zext/routing.h, get-link-report).
-            options.struct_size = core::mem::offset_of!(zext_get_options_t, report) - 1;
+            options.struct_size -= 1;
         }
         options
     }
@@ -401,8 +401,7 @@ fn get_to_peer(far: &FarEnd, asked: &Asked, a: &mut Reader) {
 struct Replay {
     owned: zext_owned_replay_subscriber_t,
     seen: Box<ReplaySeen>,
-    _slots: Vec<zext_replay_publisher_slot_t>,
-    _held: Vec<u8>,
+    _storage: ProgramStorage,
 }
 
 /// What a replay subscriber handed the program.
@@ -443,23 +442,29 @@ unsafe extern "C" fn on_replayed(sample: *const Lent, context: *mut c_void) {
         "a replayed sample of {} bytes at null",
         sample.len
     );
-    let len = usize::from(sample.zid_len);
-    assert!(
-        len <= sample.zid.len(),
-        "a replayed sample's node of {len} bytes"
+    let verdict = sample
+        .verdict
+        .as_ref()
+        .expect("a replayed sample with no verdict");
+    assert_eq!(
+        verdict.struct_size,
+        core::mem::size_of_val(verdict),
+        "a replayed sample's verdict states a size other than its struct's"
     );
-    if sample.from_replay {
-        assert_eq!(
-            &sample.zid[..len],
-            &FIXTURE_LISTENER_ZID[..],
-            "a reply names a node other than the far end"
-        );
+    let node = sample.node.id;
+    let named = if sample.from_replay {
+        &FIXTURE_LISTENER_ZID[..]
     } else {
-        assert_eq!(len, 0, "a live sample names a node");
-    }
+        &[]
+    };
+    assert_eq!(
+        &node[..named.len()],
+        named,
+        "a reply names a node other than the far end"
+    );
     assert!(
-        sample.zid[len..].iter().all(|&b| b == 0),
-        "a replayed sample's node is not zero past its length"
+        node[named.len()..].iter().all(|&b| b == 0),
+        "a replayed sample's node is not zero past its length, or a live sample names one"
     );
     seen.samples.set(seen.samples.get() + 1);
 }
@@ -504,27 +509,13 @@ fn replay_new(far: &FarEnd, a: &mut Reader) -> Option<Replay> {
     let progress_ms = u32::from(a.u16());
     let round_ms = u32::from(a.u16());
     let max_in_flight = usize::from(a.u8() % 4);
-    let mut slots: Vec<zext_replay_publisher_slot_t> = (0..slot_count)
-        .map(|_| unsafe { core::mem::zeroed() })
-        .collect();
-    let mut held = vec![0u8; cells * (4 + held_cell)];
     let seen = Box::new(ReplaySeen::default());
     let mut options: zext_replay_subscriber_options_t = unsafe { core::mem::zeroed() };
     options.struct_size = core::mem::size_of::<zext_replay_subscriber_options_t>();
     // SAFETY: `options` is writable for its size.
     unsafe { zext_replay_subscriber_options_default(&mut options) };
-    options.slots = if slots.is_empty() {
-        core::ptr::null_mut()
-    } else {
-        slots.as_mut_ptr()
-    };
     options.slot_count = slot_count;
-    options.held = if held.is_empty() {
-        core::ptr::null_mut()
-    } else {
-        held.as_mut_ptr()
-    };
-    options.held_len = held.len();
+    options.held_count = cells;
     options.held_cell = held_cell;
     options.depth = depth;
     options.max_in_flight = max_in_flight;
@@ -532,6 +523,14 @@ fn replay_new(far: &FarEnd, a: &mut Reader) -> Option<Replay> {
     options.round_ms = round_ms;
     // The replay's deadlines are read on the time the far end's session is timed by.
     options.time_base = far.time_base().cast();
+    let mut size = 0;
+    // SAFETY: both are this frame's.
+    let sized = unsafe { zext_replay_subscriber_storage_size(&options, &mut size) };
+    stated("replay_subscriber_storage_size", sized, &[Z_OK, Z_EINVAL]);
+    // At most a byte fewer than was asked, which is refused.
+    let short = usize::from(a.u8() % 8 == 0);
+    let storage = ProgramStorage::holding(size.saturating_sub(short), usize::from(a.u8() % 16));
+    let (at, len) = (storage.at(), storage.bytes());
     let key = view(REPLAY_KEY);
     let mut rx = receiver();
     let mut callback = zext_owned_closure_replay_sample_t {
@@ -553,8 +552,10 @@ fn replay_new(far: &FarEnd, a: &mut Reader) -> Option<Replay> {
     // SAFETY: a live session; the storage is kept in the `Replay` until the subscriber is
     // dropped; the receiver is moved in; `seen` outlives the subscriber.
     let rc = unsafe {
-        zext_replay_subscriber_new(
+        zext_replay_subscriber_new_in(
             &mut owned,
+            at,
+            len,
             far.session(),
             z_view_keyexpr_loan(&key),
             REPLAY_SUFFIX.as_ptr(),
@@ -587,10 +588,10 @@ fn replay_new(far: &FarEnd, a: &mut Reader) -> Option<Replay> {
         rc == Z_OK,
         "replay_subscriber_new answered {rc} and holds a subscriber: {holds}"
     );
-    if slot_count == 0 || depth == 0 || progress_ms == 0 || round_ms == 0 {
+    if len < size || slot_count == 0 || depth == 0 || progress_ms == 0 || round_ms == 0 {
         assert_ne!(
             rc, Z_OK,
-            "replay_subscriber_new with no table, or a depth or a deadline of 0"
+            "replay_subscriber_new with no publisher, storage too short, or a depth or a deadline of 0"
         );
     }
     if rc != Z_OK {
@@ -604,8 +605,7 @@ fn replay_new(far: &FarEnd, a: &mut Reader) -> Option<Replay> {
     Some(Replay {
         owned,
         seen,
-        _slots: slots,
-        _held: held,
+        _storage: storage,
     })
 }
 
@@ -618,7 +618,12 @@ fn replay_read(replay: &Replay) {
             Z_OK,
             "replay_subscriber_poll"
         );
-        let phase = zext_replay_subscriber_get_phase(loaned);
+        let mut phase = u8::MAX;
+        assert_eq!(
+            zext_replay_subscriber_get_phase(loaned, &mut phase),
+            Z_OK,
+            "replay_subscriber_get_phase"
+        );
         assert!(
             phase <= ZEXT_REPLAY_ROUND_LIVE,
             "a replay subscriber in phase {phase}"
@@ -643,9 +648,10 @@ fn replay_drop(mut replay: Replay) {
             "a replay subscriber's drop did not run its drop(context)"
         );
         let loaned = zext_replay_subscriber_loan(&replay.owned);
+        let mut phase = u8::MAX;
         assert_eq!(
-            zext_replay_subscriber_get_phase(loaned),
-            ZEXT_REPLAY_NO_SUBSCRIBER,
+            zext_replay_subscriber_get_phase(loaned, &mut phase),
+            Z_ERR_NULL,
             "a dropped replay subscriber has a phase"
         );
         assert_eq!(

@@ -946,10 +946,10 @@ instance-key = [
 # serializer refuses no value; without it the serializer keeps no quota and links none of it.
 serialize-quota = ["wz-session-core/serialize-quota"]
 # `proto-text`: the doors that read a schema from the `.proto` text the program hands over when it
-# runs (`zext_payload_schema_new`, `zext_instance_keyer_new`, `zext_proto_file_t`), over the
+# runs (`zext_payload_schema_new`, `zext_instance_keyer_new_in`, `zext_proto_file_t`), over the
 # text reader of `wz-app-frame` (its tokenizer, parser and linker). Without it a schema is read
 # only from the `FileDescriptorSet` `protoc` compiled the files into when the program was built
-# (`zext_payload_schema_from_descriptor_set`, `zext_instance_keyer_from_descriptor_set`) and
+# (`zext_payload_schema_from_descriptor_set`, `zext_instance_keyer_from_descriptor_set_in`) and
 # no text reader is linked, so it is off as the reference build is and in the package; a
 # build that reads the text a person hands over turns it on. wz's own, part of the unstable
 # surface. It adds doors only beside `message-payload` or `instance-key` and turns neither on;
@@ -1089,8 +1089,8 @@ unstable-api = ["wz-session-core/pubsub-source-info"]
 config-policy = [
     "wz-session-core/policy-selection",
 ]
-# `conformance-digest`: `zext_conformance_digest`, the digest of the configuration the library
-# was built with (`src/conformance.rs`). wz's own: on in a build that names nothing and in a
+# `conformance-digest`: `zext_library_get_conformance_digest`, the digest of the configuration the
+# library was built with (`src/conformance.rs`). wz's own: on in a build that names nothing and in a
 # package that has a build statement (the host-peer-ext-admin preset), off in the zenoh-pico preset.
 conformance-digest = []
 # `capability-query`: `zext_capability_present`, whether the library was built with a
@@ -1098,8 +1098,8 @@ conformance-digest = []
 # wz's own: off in a build that names nothing and in the MCU presets, which know their build when
 # they are compiled; on in the host profiles that carry the extension doors (host-peer-ext,
 # host-peer-ext-admin), whose program may run under a library of another build. The ids are
-# declared in every build and `zext_version_info` is exported by every build; this feature adds
-# the one door.
+# declared in every build and `zext_library_get_version_info` is exported by every build; this
+# feature adds the one door.
 capability-query = []
 # `device-requires`: `zext_config_get_device_requires`, the door that answers what an open of a
 # config would ask of the operating system (`src/device_requires.rs`). wz's own, which zenoh-pico
@@ -1924,8 +1924,8 @@ config-plan = []
 # engine.
 locality-check = ["unstable-api"]
 # `encoding-parts`: `zext_encoding_get_parts`, an encoding read as its id, its text and its schema
-# where they lie, with no heap, and `zext_encoding_name`, the text alone, which the table keeps as a C
-# string. They read no session, so they select no engine.
+# where they lie, with no heap, and `zext_encoding_get_name`, the text alone, which the table keeps as
+# a C string. They read no session, so they select no engine.
 encoding-parts = ["unstable-api", "wz-codecs/encoding-names-ended"]
 # `publication-options`: the `qos`, `destination`, `attachment` and `report` members of the
 # options of `zext_put`, `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`, a write
@@ -2777,6 +2777,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "link-end-names",
     "policy-selection",
 ] }
+# The allocator of the unit tests, which counts and refuses what a thread asks of the heap
+# (`test_heap`).
+wz-heap = { path = "../wz-heap", default-features = false, features = ["test-doors"] }
 # Where a test's payload blocks come from, and what it reads of a block (`payload::test_arena`).
 wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["test-doors"] }
 # Each release of a hold of the host's lock told to the test (`wz-host-sync`'s `count-takes`): the

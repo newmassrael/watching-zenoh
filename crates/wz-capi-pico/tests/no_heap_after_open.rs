@@ -1549,16 +1549,18 @@ impl Keyed {
 
     /// A keyer of `INSTANCE_DESCRIPTION` over `INSTANCE_SET`, keeping no last values.
     unsafe fn keyer() -> wz_capi_pico::instance_key::zext_owned_instance_keyer_t {
-        use wz_capi_pico::instance_key::zext_instance_keyer_from_descriptor_set;
+        use wz_capi_pico::instance_key::zext_instance_keyer_from_descriptor_set_in;
         let mut keyer: wz_capi_pico::instance_key::zext_owned_instance_keyer_t = std::mem::zeroed();
         assert_eq!(
-            zext_instance_keyer_from_descriptor_set(
+            zext_instance_keyer_from_descriptor_set_in(
                 &mut keyer,
+                std::ptr::null_mut(),
+                0,
                 INSTANCE_SET.as_ptr(),
                 INSTANCE_SET.len(),
                 INSTANCE_DESCRIPTION.as_ptr(),
                 std::ptr::null(),
-                std::ptr::null_mut(),
+                std::ptr::null_mut()
             ),
             Z_OK,
             "a keyer of the synthetic schema is made"
@@ -1752,26 +1754,26 @@ impl MessagePayload {
     ) -> wz_capi_pico::message_payload::zext_owned_message_payload_t {
         use wz_capi_pico::message_catalog::zext_message_catalog_loan;
         use wz_capi_pico::message_payload::{
-            zext_message_payload_new, zext_message_payload_options_t, zext_owned_message_payload_t,
-            zext_payload_schema_loan,
+            zext_message_payload_new_in, zext_message_payload_options_t,
+            zext_owned_message_payload_t, zext_payload_schema_loan,
         };
         let options = zext_message_payload_options_t {
             struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
-            storage: storage.as_mut_ptr(),
-            storage_len: storage.len(),
             fields: PAYLOAD_FIELDS,
             bytes: PAYLOAD_BYTES,
         };
         let mut payload: zext_owned_message_payload_t = std::mem::zeroed();
         assert_eq!(
-            zext_message_payload_new(
+            zext_message_payload_new_in(
                 &mut payload,
+                storage.as_mut_ptr().cast(),
+                storage.len(),
                 zext_message_catalog_loan(catalog),
                 0,
                 zext_payload_schema_loan(schema),
                 c"syn.noheap.Pose".as_ptr(),
                 &options,
-                std::ptr::null_mut(),
+                std::ptr::null_mut()
             ),
             Z_OK,
             "a payload of the catalog's first message is made"
@@ -1852,9 +1854,8 @@ const SUPERVISED_CELL: usize = 16;
 #[cfg(feature = "e2e-supervision")]
 struct Supervision {
     supervisor: wz_capi_pico::stream_supervision::zext_owned_stream_supervisor_t,
-    /// The table and the value cells, which the supervisor owns until it is dropped.
-    slots: Vec<wz_capi_pico::stream_supervision::zext_stream_slot_t>,
-    values: Vec<u8>,
+    /// Where it lies, the supervisor's until it is dropped.
+    storage: Vec<u8>,
     stream: u32,
 }
 
@@ -1862,21 +1863,25 @@ struct Supervision {
 impl Supervision {
     unsafe fn new() -> Self {
         use wz_capi_pico::stream_supervision::{
-            zext_stream_slot_t, zext_stream_supervisor_add, zext_stream_supervisor_loan_mut,
-            zext_stream_supervisor_new,
+            zext_stream_supervisor_add, zext_stream_supervisor_loan_mut,
+            zext_stream_supervisor_new_in, zext_stream_supervisor_storage_size,
         };
+        let mut len = 0;
+        assert_eq!(
+            zext_stream_supervisor_storage_size(SUPERVISED_STREAMS, SUPERVISED_CELL, &mut len),
+            Z_OK
+        );
         let mut supervision = Self {
             supervisor: std::mem::zeroed(),
-            slots: vec![std::mem::zeroed::<zext_stream_slot_t>(); SUPERVISED_STREAMS],
-            values: vec![0u8; SUPERVISED_STREAMS * SUPERVISED_CELL],
+            storage: vec![0u8; len],
             stream: 0,
         };
         assert_eq!(
-            zext_stream_supervisor_new(
+            zext_stream_supervisor_new_in(
                 &mut supervision.supervisor,
-                supervision.slots.as_mut_ptr(),
-                supervision.slots.len(),
-                supervision.values.as_mut_ptr(),
+                supervision.storage.as_mut_ptr().cast(),
+                supervision.storage.len(),
+                SUPERVISED_STREAMS,
                 SUPERVISED_CELL,
                 0,
                 std::ptr::null(),
@@ -1928,8 +1933,7 @@ impl Supervision {
             zext_stream_supervisor_drop, zext_stream_supervisor_move,
         };
         zext_stream_supervisor_drop(zext_stream_supervisor_move(&mut self.supervisor));
-        drop(self.slots);
-        drop(self.values);
+        drop(self.storage);
     }
 }
 
@@ -1947,7 +1951,7 @@ struct Replay {
 impl Replay {
     unsafe fn new(pair: &Pair) -> Self {
         use wz_capi_pico::replay_publisher::{
-            zext_replay_publisher_new, zext_replay_publisher_storage_size, zext_replay_shape_t,
+            zext_replay_publisher_new_in, zext_replay_publisher_storage_size, zext_replay_shape_t,
         };
         let ke = view(DATA_KEY);
         let mut publisher: z_owned_publisher_t = std::mem::zeroed();
@@ -1981,14 +1985,14 @@ impl Replay {
             time_ms: 0,
         };
         assert_eq!(
-            zext_replay_publisher_new(
+            zext_replay_publisher_new_in(
                 &mut replay.cache,
+                replay.storage.as_mut_ptr().cast(),
+                replay.storage.len(),
                 z_session_loan(pair.dialler()),
                 wz_capi_pico::z_publisher_loan(&replay.publisher),
-                replay.storage.as_mut_ptr(),
-                replay.storage.len(),
                 &shape,
-                std::ptr::null_mut(),
+                std::ptr::null_mut()
             ),
             Z_OK,
             "the replay cache is made"
@@ -3821,7 +3825,7 @@ impl Doors {
         };
         let mut handle = 0u32;
         assert_eq!(
-            zext_clock_source_register(&mut handle, Some(system_clock), std::ptr::null_mut()),
+            zext_clock_source_register(&mut handle, Some(system_clock), None, std::ptr::null_mut()),
             Z_OK,
             "a clock is registered"
         );
@@ -3865,8 +3869,9 @@ impl Doors {
     #[cfg(feature = "resource-snapshot")]
     unsafe fn resource_snapshot(&mut self) {
         use wz_capi_pico::snapshot::{zext_snapshot_poll, zext_snapshot_read};
-        assert!(
-            zext_snapshot_poll(z_session_loan(self.pair.dialler())) >= 0,
+        assert_eq!(
+            zext_snapshot_poll(z_session_loan(self.pair.dialler()), std::ptr::null_mut()),
+            Z_OK,
             "a snapshot is polled"
         );
         let mut length = 0usize;
@@ -4293,7 +4298,7 @@ impl Doors {
         report.entries = entries.as_mut_ptr();
         report.capacity = entries.len();
         let ext = zext_get_options_t {
-            report: &mut report,
+            link_report: &mut report,
             ..Default::default()
         };
         assert_eq!(
@@ -4529,7 +4534,9 @@ unsafe fn supervision() {
     );
     assert_eq!(zext_supervision_feed(0), Z_OK);
     assert_eq!(zext_supervision_check(), Z_OK);
-    assert_eq!(zext_supervision_get_state(0), ZEXT_SUPERVISION_ARMED);
+    let mut state = 0;
+    assert_eq!(zext_supervision_get_state(0, &mut state), Z_OK);
+    assert_eq!(state, ZEXT_SUPERVISION_ARMED);
     assert_eq!(zext_supervision_stop(0), Z_OK, "a checkpoint is disarmed");
 }
 
@@ -4537,7 +4544,7 @@ unsafe fn supervision() {
 #[cfg(feature = "encoding-parts")]
 unsafe fn encoding_parts() {
     use wz_capi_pico::encoding_parts::{
-        zext_encoding_get_parts, zext_encoding_name, zext_encoding_parts_t,
+        zext_encoding_get_name, zext_encoding_get_parts, zext_encoding_parts_t,
     };
     let mut encoding: z_owned_encoding_t = std::mem::zeroed();
     assert_eq!(z_encoding_from_str(&mut encoding, ENCODED.as_ptr()), Z_OK);
@@ -4549,7 +4556,7 @@ unsafe fn encoding_parts() {
     );
     assert!(parts.schema_len > 0, "the encoding's schema is read");
     assert_eq!(
-        zext_encoding_name(wz_capi_pico::z_encoding_loan(&encoding)),
+        zext_encoding_get_name(wz_capi_pico::z_encoding_loan(&encoding)),
         parts.mime,
         "the name is the text the parts name"
     );
@@ -4974,8 +4981,9 @@ impl Endpoints {
                 ENDPOINT_TARGET,
                 to.as_ptr(),
                 to.len(),
+                core::ptr::null(),
                 &mut number,
-                std::ptr::null_mut(),
+                std::ptr::null_mut()
             ),
             Z_OK,
             "a message is sent"
@@ -6273,13 +6281,12 @@ impl GroupWrites {
         let mut entries: [zext_link_outcome_t; 1] = std::mem::zeroed();
         let mut links = zext_link_report_t {
             struct_size: std::mem::size_of::<zext_link_report_t>(),
-            reserved_size: [0; 8 - std::mem::size_of::<usize>()],
             entries: entries.as_mut_ptr(),
             capacity: entries.len(),
             count: 0,
             past_capacity: 0,
             group_entries: 0,
-            reserved_group_entries: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         };
         let ext = zext_put_options_t {
             destination: &self.receiver_id,
@@ -7312,8 +7319,9 @@ unsafe extern "C" fn program_fill(
 unsafe fn on_the_programs_entropy(config: &mut wz_capi_pico::z_owned_config_t) {
     use wz_capi_pico::entropy::{
         zext_config_set_entropy, zext_entropy_drop, zext_entropy_loan, zext_entropy_move,
-        zext_entropy_new, zext_entropy_storage_t, zext_entropy_t, zext_owned_entropy_t,
+        zext_entropy_new_in, zext_entropy_storage_size, zext_entropy_t, zext_owned_entropy_t,
     };
+    use wz_host_test_support::program_storage::ProgramStorage;
     let calls = zext_entropy_t {
         struct_size: core::mem::size_of::<zext_entropy_t>(),
         context: std::ptr::null_mut(),
@@ -7322,9 +7330,10 @@ unsafe fn on_the_programs_entropy(config: &mut wz_capi_pico::z_owned_config_t) {
     };
     // The source lies past the sessions, in a storage the test never takes back, made before
     // the open as the program's own memory is.
-    let storage: &mut zext_entropy_storage_t = Box::leak(Box::new(std::mem::zeroed()));
+    let storage = ProgramStorage::leaked(zext_entropy_storage_size);
     let mut entropy: zext_owned_entropy_t = std::mem::zeroed();
-    assert_eq!(zext_entropy_new(&mut entropy, storage, &calls), Z_OK);
+    let made = zext_entropy_new_in(&mut entropy, storage.at(), storage.bytes(), &calls);
+    assert_eq!(made, Z_OK);
     assert_eq!(
         zext_config_set_entropy(
             wz_capi_pico::z_config_loan_mut(config),
@@ -7379,8 +7388,10 @@ impl TimeBasePair {
     /// (`on_the_pairs_time_base`) while `open` runs.
     unsafe fn open_over(open: impl FnOnce() -> Pair) -> Self {
         use wz_capi_pico::time_base::{
-            zext_owned_time_base_t, zext_time_base_new, zext_time_base_t,
+            zext_owned_time_base_t, zext_time_base_new_in, zext_time_base_storage_size,
+            zext_time_base_t,
         };
+        use wz_host_test_support::program_storage::ProgramStorage;
         let mut time_base: Box<zext_owned_time_base_t> = Box::new(std::mem::zeroed());
         let calls = zext_time_base_t {
             struct_size: core::mem::size_of::<zext_time_base_t>(),
@@ -7388,14 +7399,9 @@ impl TimeBasePair {
             now_ns: Some(program_now_ns),
             drop: None,
         };
+        let storage = ProgramStorage::leaked(zext_time_base_storage_size);
         assert_eq!(
-            zext_time_base_new(
-                &mut *time_base,
-                Box::leak(Box::new(
-                    wz_capi_pico::time_base::zext_time_base_storage_t::new()
-                )),
-                &calls
-            ),
+            zext_time_base_new_in(&mut *time_base, storage.at(), storage.bytes(), &calls),
             Z_OK,
             "the program's time base is made"
         );
@@ -7842,7 +7848,7 @@ const LISTENERS_ID: &CStr = c"11111111-1111-1111-1111-111111111111";
     feature = "time-base",
     feature = "link-facts"
 ))]
-const LISTENERS_SLOT: u8 = 9;
+const LISTENERS_SLOT: u8 = wz_session_core::link_restriction::NODE_SLOTS.start;
 
 /// The table of peers, which names the node of `LISTENERS_ID`. A config borrows its rows for as
 /// long as a session opened from it stands.
@@ -7855,10 +7861,9 @@ const LISTENERS_SLOT: u8 = 9;
 ))]
 static PEER_SLOTS: [wz_capi_pico::peer_slots::zext_peer_slot_row_t; 1] =
     [wz_capi_pico::peer_slots::zext_peer_slot_row_t {
-        zid: [0x11; 16],
-        zid_len: 16,
+        node: [0x11; 16],
         slot: LISTENERS_SLOT,
-        reserved: [0; 6],
+        reserved: [0; 7],
     }];
 
 /// What the sessions of `Stage::PeerSlots` are opened with: the pair's time base, the listener an
@@ -8254,7 +8259,7 @@ impl Stated {
         let mut report = zext_send_report_t {
             struct_size: std::mem::size_of::<zext_send_report_t>(),
             outcome: u8::MAX,
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         };
         self.put_stated(zext_put_options_t {
             qos: zext_qos_t {
@@ -8291,13 +8296,12 @@ impl Stated {
         let mut entries: [zext_link_outcome_t; 1] = std::mem::zeroed();
         let mut links = zext_link_report_t {
             struct_size: std::mem::size_of::<zext_link_report_t>(),
-            reserved_size: [0; 8 - std::mem::size_of::<usize>()],
             entries: entries.as_mut_ptr(),
             capacity: entries.len(),
             count: 0,
             past_capacity: 0,
             group_entries: 0,
-            reserved_group_entries: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         };
         self.put_stated(zext_put_options_t {
             targets: list.as_ptr(),
@@ -8394,11 +8398,11 @@ impl Stated {
 #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
 static KEY_SET_TEXT: &[u8] = b"faults/askfaults/datanoheap/table/sub";
 #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
-static KEY_SET_ENDS: [u16; 3] = [10, 21, 37];
+static KEY_SET_ENDS: [u32; 3] = [10, 21, 37];
 /// The set of links the row of the subscriber on `TABLE_KEY` names: set 1 of `LINK_SETS`, and
 /// none in a build without the table, which refuses a row that names one.
 #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
-const TABLE_SET: u8 = if cfg!(feature = "entity-link-table") {
+const TABLE_SET: u16 = if cfg!(feature = "entity-link-table") {
     1
 } else {
     0
@@ -8409,16 +8413,19 @@ const TABLE_SET: u8 = if cfg!(feature = "entity-link-table") {
 static KEY_SET_ENTITIES: [wz_capi_pico::key_set::zext_key_set_entity_t; 3] = [
     wz_capi_pico::key_set::zext_key_set_entity_t {
         kind: wz_capi_pico::entity_kind::ZEXT_ENTITY_SUBSCRIBER,
+        reserved: 0,
         link_set: 0,
         key: 1,
     },
     wz_capi_pico::key_set::zext_key_set_entity_t {
         kind: wz_capi_pico::entity_kind::ZEXT_ENTITY_SUBSCRIBER,
+        reserved: 0,
         link_set: TABLE_SET,
         key: 2,
     },
     wz_capi_pico::key_set::zext_key_set_entity_t {
         kind: wz_capi_pico::entity_kind::ZEXT_ENTITY_QUERYABLE,
+        reserved: 0,
         link_set: 0,
         key: 0,
     },
@@ -8427,9 +8434,9 @@ static KEY_SET_ENTITIES: [wz_capi_pico::key_set::zext_key_set_entity_t; 3] = [
 /// order publisher, subscriber, queryable, querier, token: the queryable of the first key and the
 /// subscriber of each of the other two.
 #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
-static KEY_SET_OFFSETS: [u16; 16] = [0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3];
+static KEY_SET_OFFSETS: [u32; 16] = [0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3];
 #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
-static KEY_SET_MEMBERS: [u16; 3] = [2, 0, 1];
+static KEY_SET_MEMBERS: [u32; 3] = [2, 0, 1];
 
 /// Close a config's key set and hand it the set of the pair's two keys.
 #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
@@ -8560,22 +8567,30 @@ fn leaked_region(bytes: usize) -> *mut u8 {
     region
 }
 
-/// The short region the probe of `region_bytes` hands each open it reads.
+/// The short region the probe of `size_the_regions` hands each open, which so binds and dials nothing.
 #[cfg(feature = "object-pool-region")]
 #[cfg(feature = "link-tcp")]
 static SHORT_REGION: AtomicUsize = AtomicUsize::new(0);
 
-/// The bytes of the probe's short region: its head and a little arena no session fits in.
+/// The bytes of the probe's short region, which no session fits in.
 #[cfg(feature = "object-pool-region")]
 #[cfg(feature = "link-tcp")]
-const SHORT_REGION_BYTES: usize =
-    wz_capi_pico::session_region::ZEXT_SESSION_REGION_HEAD_BYTES + 1024;
+const SHORT_REGION_BYTES: usize = 1024;
 
-/// Hand a config the probe's short region.
+/// Read what the session of a config takes of a region into the regions' bytes, where it is the most
+/// so far, and hand the config the probe's short region.
 #[cfg(feature = "object-pool-region")]
 #[cfg(feature = "link-tcp")]
 unsafe fn in_the_short_region(config: &mut wz_capi_pico::z_owned_config_t) {
-    use wz_capi_pico::session_region::zext_config_set_session_region;
+    use wz_capi_pico::session_region::{
+        zext_config_get_session_region_size, zext_config_set_session_region,
+    };
+    let mut bytes = 0;
+    assert_eq!(
+        zext_config_get_session_region_size(wz_capi_pico::z_config_loan(config), &mut bytes),
+        Z_OK
+    );
+    REGION_BYTES.fetch_max(bytes, Ordering::SeqCst);
     assert_eq!(
         zext_config_set_session_region(
             wz_capi_pico::z_config_loan_mut(config),
@@ -8587,38 +8602,23 @@ unsafe fn in_the_short_region(config: &mut wz_capi_pico::z_owned_config_t) {
     );
 }
 
-/// What a session of the region pair asks of its region: the most an open of either side over the
-/// pipe asked of a region too short, which refuses it having bound and dialled nothing. Read over
-/// the pipe, as the pair opens: an arena over the program's transport holds the queues of each link
+/// What a session of the region pair asks of its region, into the regions' bytes: the most the config
+/// of either side over the pipe takes. Read over the pipe, as the pair opens: an arena over the program's transport holds the queues of each link
 /// it may take, so one that listens there asks many times what one over the system's sockets does.
 #[cfg(feature = "object-pool-region")]
 #[cfg(feature = "link-tcp")]
-unsafe fn region_bytes() -> usize {
-    use wz_capi_pico::session_region::{
-        zext_session_region_get_state, zext_session_region_state_t,
-    };
+unsafe fn size_the_regions() -> usize {
+    REGION_BYTES.store(0, Ordering::SeqCst);
     let short = leaked_region(SHORT_REGION_BYTES);
     SHORT_REGION.store(short as usize, Ordering::SeqCst);
-    [pipe_pair::Side::Listening, pipe_pair::Side::Dialling]
-        .into_iter()
-        .map(|side| {
-            assert_eq!(
-                pipe_pair::open_answer(side, in_the_short_region),
-                wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
-                "the {side:?} session's arena asks more than a short region holds"
-            );
-            let mut state = zext_session_region_state_t {
-                struct_size: std::mem::size_of::<zext_session_region_state_t>(),
-                ..Default::default()
-            };
-            assert_eq!(
-                zext_session_region_get_state(short.cast(), &mut state),
-                Z_OK
-            );
-            state.asked_bytes
-        })
-        .max()
-        .expect("two sides")
+    for side in [pipe_pair::Side::Listening, pipe_pair::Side::Dialling] {
+        assert_eq!(
+            pipe_pair::open_answer(side, in_the_short_region),
+            wz_capi_pico::result::Z_EINVAL,
+            "the {side:?} session's arena asks more than a short region holds"
+        );
+    }
+    REGION_BYTES.load(Ordering::SeqCst)
 }
 
 /// Hand a config of the region pair the next of the regions.
@@ -8642,8 +8642,7 @@ unsafe fn in_the_next_region(config: &mut wz_capi_pico::z_owned_config_t) {
 #[cfg(feature = "object-pool-region")]
 #[cfg(feature = "link-tcp")]
 unsafe fn open_in_regions() -> Pair {
-    let bytes = region_bytes();
-    REGION_BYTES.store(bytes, Ordering::SeqCst);
+    let bytes = size_the_regions();
     for region in &REGIONS {
         region.store(leaked_region(bytes) as usize, Ordering::SeqCst);
     }

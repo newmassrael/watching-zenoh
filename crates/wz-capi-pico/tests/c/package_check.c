@@ -8,7 +8,7 @@
  *
  *   package_check <digest> <catalog> [--every]
  *
- * 1. The library is the build the package says it is: zext_conformance_digest() equals the
+ * 1. The library is the build the package says it is: zext_library_get_conformance_digest() equals the
  *    digest of the package's build-statement.json, which the packager wrote from the same
  *    preset the library was built from. A library of another feature set, limit or policy
  *    answers another digest.
@@ -22,7 +22,7 @@
  *    of two the doors are the additional library's, and the core the other's, so this holds the
  *    pair a package carries.
  * 4. A set of links is the slots it names (zext_link_set_from_slots): the dialled link's slot 0
- *    and the first group's slot 32 name bits 0 and 32, and a slot past 63 is refused, the set left
+ *    and the first node's slot 32 name bits 0 and 32, and a slot past 63 is refused, the set left
  *    as it was.
  * 5. The QoS and locality defaults are zenoh-pico's: the library's default priority and
  *    reliability, what it writes into each options struct a program defaults (the congestion
@@ -448,7 +448,7 @@ int main(int argc, char **argv) {
     }
 
 #if defined(ZEXT_FEATURE_CONFORMANCE_DIGEST) && ZEXT_FEATURE_CONFORMANCE_DIGEST == 1
-    const char *digest = zext_conformance_digest();
+    const char *digest = zext_library_get_conformance_digest();
     CHECK(digest != NULL && strcmp(digest, argv[1]) == 0,
           "the library is not the build its statement names: the library says %s, the statement %s",
           digest == NULL ? "(null)" : digest, argv[1]);
@@ -470,8 +470,9 @@ int main(int argc, char **argv) {
         }
         CHECK(rc == Z_OK, "zext_message_catalog_new refused the sample (rc %d)", (int)rc);
         if (rc == Z_OK) {
-            size_t messages = zext_message_catalog_len(zext_loan(catalog));
-            CHECK(messages > 0, "the sample catalog declares no message");
+            size_t messages = 0;
+            CHECK(zext_message_catalog_get_len(zext_loan(catalog), &messages) == Z_OK && messages > 0,
+                  "the sample catalog declares no message");
             zext_drop(zext_move(catalog));
         }
         free(text);

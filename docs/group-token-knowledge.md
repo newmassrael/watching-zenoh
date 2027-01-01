@@ -30,7 +30,9 @@ What happens, and what is done with the rows of the member it is of.
 | 11 | The time an earlier life had is over | What that life said and this one did not is told gone |
 
 One node may stand at two addresses. The end of one of them is no end of the node: what it declared
-stays, and is asked for as row 1 has it. It is told gone with the last address.
+stays, and is asked for as row 1 has it. It is told gone with the last address. A node that opens its
+transport anew says nothing of the address it left, so each of a few it was met at stands until its
+lease is over; past those the one it was heard at least lately ends.
 
 ## Rules
 
@@ -38,7 +40,7 @@ stays, and is asked for as row 1 has it. It is told gone with the last address.
    form is chosen for all of them and not by who is known to be there.
 2. **Tokens that stand are asked for in one form.** The key is declared under a number no list of keys
    holds, the Interest names it by that number, and the number is taken back, in one frame
-   (`wz_session_core::group_ask::TokenAsk`). A node that names its keys by a list stops sending for
+   (`wz_session_core::group_ask::KeyedAsk`). A node that names its keys by a list stops sending for
    good on an ask that spells its key or names none. The tests hold each datagram a session sends its
    group to this form.
 3. **The group is asked for `**`** as the session joins, where a liveliness subscriber hears it, and
@@ -47,6 +49,11 @@ stays, and is asked for as row 1 has it. It is told gone with the last address.
 4. **A program asks for its own key.** A liveliness subscriber that wants the history asks once, as it
    is declared, and so does a get. A subscriber that wants none asks nothing. No ask of tokens is held
    by a member, so none is ended, and none is said again as the session joins again: rule 3 has asked.
+   A get is asked once more, by the same id, where a member that owes it its answer is met anew, at
+   another address or in another life (row 3): that member drops what it is sent until it hears a JOIN,
+   so the ask goes behind the JOIN its own is answered with. A member that ended its answer before owes
+   none, and nothing of a second one is handed. What a get is owed is kept by the node, whichever of its
+   addresses it speaks from. A slow member has nothing asked again.
 5. **Beside it, each member is asked to say its own again** (`interest_build::TOKENS_AGAIN`). Only a
    node of this crate reads that ask, so the end of an answer to it is always whole.
 6. **A node that begins is asked for by rule 5 alone.** It is met by a JOIN that states that it sent
@@ -63,6 +70,14 @@ stays, and is asked for as row 1 has it. It is told gone with the last address.
 9. **What a member may have taken back unheard stands** until it says so, its answer is whole, or its
    life ends. No rule keeps both every token that stands and none that was taken back, for a member
    that never answers whole.
+10. **Subscribers and queryables that stand are asked for in the form of rule 2 too.** At an ask for them
+    on no key a node that names its keys by a list declares what it holds to the whole group by numbers of
+    the list, and a zenoh-pico opens its transport anew at each number it was not told. On `**` by a number
+    it declares nothing. What lies on a key with a chunk that begins with `@` is asked for on the key of
+    each write filter that counts it, and what no ask was for stands until its node says so. The keys the
+    members number are asked for alone ahead of it, where this session reads them.
+11. **The asks of one turn leave behind a JOIN in its datagram.** A zenoh-pico that opened anew lost the
+    JOINs it heard before with the keys it was told, and answers no node it heard no JOIN of.
 
 ## What stays open
 

@@ -365,7 +365,7 @@ type MarkCell = crate::atomic::portable::AtomicU8;
 /// (`Session::ask_room`), taken and set again as `ROW` is. `LATE` marks a Final left in its row past its
 /// wait for room, and the replies held past theirs, which wait on as long as the link lives
 /// (`Session::send_owed_at`), taken and set
-/// again as `ROW` is and apart from the debts, as no send is held back for it any more. `PUTS` marks a put held back for an answer
+/// again as `ROW` is and apart from the debts, as nothing is held back for it any more. `PUTS` marks a put held back for an answer
 /// that found the link no room, and comes again once it was looked at (`Session::run_answered`), or
 /// a column's get that did (`Session::look_unasked`): apart from the debts, as neither is an answer.
 /// `INPUT` marks input of the link the store keeps for its
@@ -436,9 +436,8 @@ const WAITS: MarkWord = 256;
 #[cfg(wz_owes_answers)]
 const LEFT: MarkWord = 512;
 /// The bit of a face's mark set while a Final owed to the face's place, the Err before it or a reply
-/// the store holds waits past the link's wait for room (`OwedAnswers::mark_late`). Apart from `OWES`: it holds no send
-/// back, and its wait has no end but the link's. The Requests of the link wait for it as for any answer
-/// ([`Debts::requests_wait`]).
+/// the store holds waits past the link's wait for room (`OwedAnswers::mark_late`). Apart from `OWES`: it keeps no Request
+/// undispatched, stops no read and holds no send back, and its wait has no end but the link's.
 #[cfg(wz_owes_answers)]
 const LATE: usize = LEFT << 1;
 /// The bit of a face's mark set while a queryable's program waits for the face's room to go on with
@@ -515,12 +514,23 @@ const AHEAD: MarkWord = 16;
 /// `OWES`: it is no answer, and waits for the read alone.
 #[cfg(wz_reads_on)]
 const INPUT: usize = 1 << (LINKS_SHIFT + 2 * cfg!(feature = "listen") as u32);
+/// The bit of a face's mark set while the rest of a frame stands first in its link, whose writes each
+/// end in their call (`OwesMark::tell_rest`). Apart from `OWES`: it is no answer. It lies where [`INPUT`]
+/// does in a build whose links are read on, which leaves a write owed and no rest.
+#[cfg(all(not(wz_runtime_link_owes), wz_owes_answers))]
+const REST: MarkWord = 1 << (LINKS_SHIFT + 2 * cfg!(feature = "listen") as u32);
+/// As in the build that owes answers: a low bit, which this one leaves free.
+#[cfg(all(not(wz_runtime_link_owes), not(wz_owes_answers)))]
+const REST: MarkWord = 1 << if cfg!(wz_told_at_once) { 2 } else { 8 };
+/// Whether the build has the bit past the two that order the links of one peer: [`INPUT`] or [`REST`].
+#[cfg(wz_owes_answers)]
+const PAST_LINKS: u32 = cfg!(any(wz_reads_on, not(wz_runtime_link_owes))) as u32;
 /// The bit of a face's mark set while a put lies in its place's ring ([`OwedAnswers::lay`]): set by who
 /// laid one, once it is published, and cleared under the place's send place by who finds none left. No
 /// bit in a build whose places have no ring.
 #[cfg(wz_owes_answers)]
 const LAID: usize = if cfg!(wz_put_rings) {
-    1 << (LINKS_SHIFT + 2 * cfg!(feature = "listen") as u32 + cfg!(wz_reads_on) as u32)
+    1 << (LINKS_SHIFT + 2 * cfg!(feature = "listen") as u32 + PAST_LINKS)
 } else {
     0
 };
@@ -529,7 +539,7 @@ const LAID: usize = if cfg!(wz_put_rings) {
 const LOOKED: usize = OWES | LATE | PUTS;
 /// What a link's own bits are, which go as the row lets the link go: its session's end, the answer
 /// its read owes, the record it left in the link's stream, the end of the declarations it
-/// owes its peer, and the write of its read a send kept out.
+/// owes its peer, the write of its read a send kept out, and the rest of a frame a send left in it.
 const LINKS_OWN: MarkWord = {
     let own = OVER;
     #[cfg(feature = "interest-answer")]
@@ -546,19 +556,22 @@ const LINKS_OWN: MarkWord = {
     let own = own | BEHIND_OLDER | AHEAD;
     #[cfg(wz_reads_on)]
     let own = own | INPUT;
+    #[cfg(not(wz_runtime_link_owes))]
+    let own = own | REST;
     #[cfg(wz_replies_paced)]
     let own = own | TURN;
     own
 };
 /// Everything a turn of the row serves beside its link's input: the answers and the changes of the
 /// declarations it is owed, the Requests kept or left, the rest of an Interest's answer, a wait
-/// for room to end, and the write another send kept out. A build in which a face can owe none of them has no such bits.
+/// for room to end, the write another send kept out, and the rest of a frame. A build in which a face can owe none of them has no such bits.
 #[cfg(any(
     wz_owes_answers,
     not(wz_told_at_once),
     feature = "interest-answer",
     wz_leaves_answers,
     wz_close_waits_place,
+    not(wz_runtime_link_owes),
     feature = "listen"
 ))]
 const SERVED: MarkWord = {
@@ -577,6 +590,8 @@ const SERVED: MarkWord = {
     let served = served | BEHIND_OLDER | AHEAD;
     #[cfg(wz_reads_on)]
     let served = served | INPUT;
+    #[cfg(not(wz_runtime_link_owes))]
+    let served = served | REST;
     served
 };
 /// Every bit that says the face owes answers.
@@ -594,12 +609,10 @@ const fn owes_in(word: MarkWord) -> bool {
 /// Where the place of the first Final kept starts in the word, and the place past the last: each
 /// counted modulo twice the Finals kept, so a full ring and an empty one differ.
 #[cfg(wz_owes_answers)]
-const HEAD_SHIFT: u32 = LINKS_SHIFT
-    + 2 * cfg!(feature = "listen") as u32
-    + cfg!(wz_reads_on) as u32
-    + cfg!(wz_put_rings) as u32;
-/// Where the two bits lie that order the links of one peer (`BEHIND_OLDER`, `AHEAD`), `INPUT` and
-/// `LAID` past them.
+const HEAD_SHIFT: u32 =
+    LINKS_SHIFT + 2 * cfg!(feature = "listen") as u32 + PAST_LINKS + cfg!(wz_put_rings) as u32;
+/// Where the two bits lie that order the links of one peer (`BEHIND_OLDER`, `AHEAD`), `INPUT` or
+/// `REST`, and `LAID` past them.
 #[cfg(wz_owes_answers)]
 const LINKS_SHIFT: u32 = AMID_SHIFT
     + cfg!(wz_holds_chains) as u32
@@ -666,6 +679,7 @@ impl Debts {
             feature = "interest-answer",
             wz_leaves_answers,
             wz_close_waits_place,
+            not(wz_runtime_link_owes),
             feature = "listen"
         ))]
         {
@@ -677,6 +691,7 @@ impl Debts {
             feature = "interest-answer",
             wz_leaves_answers,
             wz_close_waits_place,
+            not(wz_runtime_link_owes),
             feature = "listen"
         )))]
         {
@@ -697,6 +712,13 @@ impl Debts {
     #[inline(always)]
     pub(super) fn kept_out(self) -> bool {
         self.0 & KEPT_OUT != 0
+    }
+
+    /// Whether the rest of a frame stands first in the face's link ([`OwesMark::tell_rest`]).
+    #[cfg(not(wz_runtime_link_owes))]
+    #[inline(always)]
+    pub(super) fn leaves_rest(self) -> bool {
+        self.0 & REST != 0
     }
 
     /// Whether the face's link is read behind an older one of its peer
@@ -737,15 +759,13 @@ impl Debts {
         owes_in(self.0)
     }
 
-    /// Whether a Request of the face's link waited for its dispatch: the face had answers left to send,
-    /// those past their wait for room among them, or its link the end of the declarations. An answer
-    /// past its wait lets the puts go ahead, but the link has no more room for it than before, and a
-    /// Request handed then is answered with nowhere to put its reply and its Final. That end goes before any answer: an answer longer than a
+    /// Whether a Request of the face's link waited for its dispatch: the face owed answers, or its
+    /// link the end of the declarations. That end goes before any answer: an answer longer than a
     /// batch may not go before it, and none of its length is known before its query is dispatched.
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     pub(super) fn requests_wait(self) -> bool {
-        let waits = self.answers_left();
+        let waits = owes_in(self.0);
         #[cfg(wz_holds_chains)]
         let waits = waits || self.amid();
         waits
@@ -829,7 +849,7 @@ impl Debts {
     /// Whether an answer of the face waits past its wait for room ([`LATE`]).
     #[cfg(wz_owes_answers)]
     #[inline(always)]
-    pub(super) fn waits_late(self) -> bool {
+    fn waits_late(self) -> bool {
         self.0 & LATE != 0
     }
 
@@ -990,6 +1010,18 @@ impl OwesMark {
             self.note(ANSWER);
         } else {
             self.take(ANSWER);
+        }
+    }
+
+    /// Say whether the rest of a frame stands first in the face's link, by the holder of its send place
+    /// as it lets go, where the word says otherwise.
+    #[cfg(not(wz_runtime_link_owes))]
+    #[cold]
+    pub(super) fn tell_rest(&self, left: bool) {
+        if left {
+            self.note(REST);
+        } else {
+            self.take(REST);
         }
     }
 
@@ -1630,15 +1662,16 @@ impl OwedAnswers {
         left == 0 || left > u32::MAX / 2
     }
 
-    /// Let go of the puts laid for place `at`, whose link takes no more of them: what they were.
+    /// Let go of the puts laid for place `at`, whose link takes no more of them: how many, and the
+    /// bytes of their messages.
     #[cfg(wz_put_rings)]
-    pub(super) fn let_go_laid_at(&self, at: usize, mark: &OwesMark) -> Gone {
-        let mut gone = Gone::default();
+    pub(super) fn let_go_laid_at(&self, at: usize, mark: &OwesMark) -> (u32, u64) {
+        let (mut gone, mut bytes) = (0u32, 0u64);
         while let Some(put) = self.first_laid(at, mark, Priorities::NONE) {
-            gone = gone.and_message(put.bytes().len());
+            bytes = bytes.saturating_add(put.bytes().len() as u64);
             put.sent();
         }
-        gone
+        (gone, bytes)
     }
 
     /// Let go of all that is held for place `at`, whose link its session's close ends: how many
@@ -1646,7 +1679,7 @@ impl OwedAnswers {
     #[cfg(not(feature = "link-facts"))]
     pub(super) fn let_go_at(&self, at: usize, mark: &OwesMark) -> u32 {
         #[cfg(wz_put_rings)]
-        let mut gone = self.let_go_laid_at(at, mark).messages;
+        let (mut gone, _) = self.let_go_laid_at(at, mark);
         #[cfg(not(wz_put_rings))]
         let mut gone = 0u32;
         let mut held = self.held.lock();
@@ -1864,6 +1897,40 @@ impl OwedAnswers {
     }
 }
 
+/// The mark of a frame's rest, in every build whose links' writes each end in their call: most of those
+/// owe no answer, and have none of `tests`.
+#[cfg(all(test, feature = "std", not(wz_runtime_link_owes)))]
+mod rest_mark {
+    use super::*;
+
+    /// The rest of a frame is a debt of the link alone: its bit stands alone, has the row served, and
+    /// goes with the link. The CONTROL is a new mark. Turned red by `REST` laid over another bit, or left
+    /// out of `SERVED` or `LINKS_OWN`.
+    #[test]
+    fn the_rest_of_a_frame_is_a_bit_of_its_own_and_its_links() {
+        let mark = OwesMark::new();
+        assert!(
+            !mark.word().leaves_rest() && !mark.word().serves(),
+            "CONTROL"
+        );
+        mark.tell_rest(true);
+        assert_eq!(mark.word.load(Ordering::Relaxed), REST, "no other bit");
+        let word = mark.word();
+        assert!(word.leaves_rest() && word.serves() && !word.link_over());
+        #[cfg(wz_owes_answers)]
+        assert!(!word.owes() && !word.looked_for() && !word.leaves_one());
+        #[cfg(feature = "listen")]
+        assert!(!word.ahead() && !word.behind_older());
+        mark.tell_rest(false);
+        assert!(!mark.word().leaves_rest(), "written on");
+        mark.ask_end();
+        mark.tell_rest(true);
+        assert_ne!(mark.word.load(Ordering::Relaxed), REST, "CONTROL");
+        mark.ready_link();
+        assert_eq!(mark.word.load(Ordering::Relaxed), 0, "gone with its link");
+    }
+}
+
 #[cfg(all(test, feature = "std", wz_owes_answers))]
 mod tests {
     use super::*;
@@ -2033,8 +2100,8 @@ mod tests {
         assert!(goes(), "the one held after it does not");
         assert_eq!(
             owed.let_go_laid_at(3, &mark),
-            Gone::default().and_message(4),
-            "as it was written"
+            (1, 4),
+            "the put and its bytes"
         );
         assert!(!mark.holds_laid() && mark.holds_replies());
         assert_eq!(
@@ -2063,11 +2130,7 @@ mod tests {
         assert!(owed.end_lays(), "one lies laid");
         assert!(owed.lays_over() && !owed.laying() && owed.owing_any());
         assert!(owed.lay(3, &mark, (1, 0), put(4, 0xb2)).is_none());
-        assert_eq!(
-            owed.let_go_laid_at(3, &mark),
-            Gone::default().and_message(4),
-            "as it was written"
-        );
+        assert_eq!(owed.let_go_laid_at(3, &mark).0, 1);
         assert!(!mark.owes() && !owed.owing_any() && !owed.laying());
         let of = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
         owed.keep_refused(&mark, of);
@@ -2463,7 +2526,7 @@ mod tests {
     }
 
     /// A face with a Final left past its wait is visited by the look and counted once for it, beside
-    /// whatever it owes, and owes nothing for it: no send waits for it.
+    /// whatever it owes, and owes nothing for it: its Requests are dispatched and its read goes on.
     /// Turned red by a late Final taken for an answer owed, by one the look does not visit, which
     /// nothing then sends, or by a mark that goes with a Final owed within its wait.
     #[test]
@@ -2600,20 +2663,20 @@ mod tests {
         assert!(!mark.owes() && !owed.owing_any(), "every mark cleared");
     }
 
-    /// A reply held past its wait is no answer a send waits for, but the Requests of its link do, and its
-    /// face is looked for until it left, and a Final left in its row beside it is owed as any. The first reply held behind a Final
+    /// A reply held past its wait is no answer the rest waits for, but its face is looked for until it
+    /// left, and a Final left in its row beside it is owed as any. The first reply held behind a Final
     /// past its wait is owed, and so is that Final again. The CONTROL is the reply within its wait.
-    /// Turned red by `REPLIES` read as owing beside `LATE`, by a Request let go beside it, by a face let go of while it holds the reply,
+    /// Turned red by `REPLIES` read as owing beside `LATE`, by a face let go of while it holds the reply,
     /// or by `LATE` left standing for a reply that had no wait.
     #[test]
-    fn a_reply_held_past_its_wait_is_looked_for_and_holds_requests_back_alone() {
+    fn a_reply_held_past_its_wait_is_looked_for_and_holds_nothing_back() {
         let owed = store();
         let mark = OwesMark::new();
         let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
         assert!(owed.hold(to, &mark, reply(1, 0)).is_ok());
         assert!(mark.owes() && mark.word().requests_wait(), "CONTROL");
         owed.mark_late(&mark);
-        assert!(!mark.owes() && !mark.word().owes() && mark.word().requests_wait());
+        assert!(!mark.owes() && !mark.word().owes() && !mark.word().requests_wait());
         assert!(mark.holds_replies() && mark.word().looked_for() && owed.owing_any());
         assert!(owed.hold(to, &mark, reply(1, 1)).is_ok());
         assert!(!mark.owes(), "one more behind it has no wait of its own");
@@ -2861,7 +2924,7 @@ mod tests {
                     while owed.laying() {
                         Parker::new().park_timeout_ns(1);
                     }
-                    let found = [0, 1].map(|at| owed.let_go_laid_at(at, &marks[at]).messages);
+                    let found = [0, 1].map(|at| owed.let_go_laid_at(at, &marks[at]).0);
                     (found, [other.join(), one.join()])
                 });
                 assert_eq!(

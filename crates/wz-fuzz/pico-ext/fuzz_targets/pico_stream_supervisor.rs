@@ -50,10 +50,11 @@ use wz_capi_pico::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 use wz_capi_pico::stream_supervision::*;
 use wz_capi_pico::time_base::{
     zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
-    zext_time_base_new, zext_time_base_storage_t, zext_time_base_t,
+    zext_time_base_new_in, zext_time_base_storage_size, zext_time_base_t,
 };
 use wz_fuzz_pico_ext::{stated, Reader};
 use wz_host_test_support::fed_input::units;
+use wz_host_test_support::program_storage::ProgramStorage;
 
 /// The program's model clock: the milliseconds it sets, which its time base hands the library
 /// as nanoseconds.
@@ -148,13 +149,13 @@ fuzz_target!(|data: &[u8]| {
         last_value: Cell::new(false),
         told: RefCell::new(Vec::new()),
     });
+    let mut bytes = usize::MAX;
+    // SAFETY: a writable count.
+    let sized = unsafe { zext_stream_supervisor_storage_size(rows, cell, &mut bytes) };
+    stated("stream_supervisor_storage_size", sized, &[Z_OK, Z_EINVAL]);
+    assert_eq!(sized == Z_OK, bytes != 0, "stream_supervisor_storage_size");
     // The program's storage, anything in it: the supervisor writes it before it reads it.
-    let mut slots: Vec<zext_stream_slot_t> =
-        vec![
-            unsafe { core::mem::transmute::<[u32; 5], zext_stream_slot_t>([0xA5A5_A5A5; 5]) };
-            rows
-        ];
-    let mut values = vec![0x3Cu8; (rows * cell).max(1)];
+    let table = ProgramStorage::holding(bytes, 1);
 
     let calls = zext_time_base_t {
         struct_size: core::mem::size_of::<zext_time_base_t>(),
@@ -162,29 +163,23 @@ fuzz_target!(|data: &[u8]| {
         now_ns: Some(read_ns),
         drop: None,
     };
-    // Every input lets go of its time base before it returns, so the next is given the storage
-    // again.
-    static STORAGE: zext_time_base_storage_t = zext_time_base_storage_t::new();
+    // Every input lets go of its time base before it returns, and the storage after it.
+    let storage = ProgramStorage::of(zext_time_base_storage_size);
     let mut time_base: zext_owned_time_base_t = unsafe { core::mem::zeroed() };
     // SAFETY: a local owned time base the door fills, over a clock that outlives it, in a storage
-    // never freed.
-    let made = unsafe {
-        zext_time_base_new(
-            &mut time_base,
-            core::ptr::from_ref(&STORAGE).cast_mut(),
-            &calls,
-        )
-    };
+    // freed after its last holder went.
+    let made =
+        unsafe { zext_time_base_new_in(&mut time_base, storage.at(), storage.bytes(), &calls) };
     assert_eq!(made, Z_OK, "time_base_new");
     let mut owned: zext_owned_stream_supervisor_t = unsafe { core::mem::zeroed() };
     // SAFETY: the storage and the clock outlive the supervisor, which is dropped below; the
     // supervisor holds the time base it is lent, so the program's is let go after.
     let rc = unsafe {
-        let rc = zext_stream_supervisor_new(
+        let rc = zext_stream_supervisor_new_in(
             &mut owned,
-            slots.as_mut_ptr(),
+            table.at(),
+            table.bytes(),
             rows,
-            values.as_mut_ptr(),
             cell,
             start_delay_ms,
             zext_time_base_loan(&time_base),
@@ -193,6 +188,7 @@ fuzz_target!(|data: &[u8]| {
         rc
     };
     stated("stream_supervisor_new", rc, &[Z_OK, Z_EINVAL]);
+    assert_eq!(rc, sized, "the size and the supervisor are refused alike");
     let held = unsafe { zext_internal_stream_supervisor_check(&owned) };
     assert_eq!(
         held,
@@ -215,7 +211,10 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let this = unsafe { zext_stream_supervisor_loan_mut(&mut owned) };
-    let notify = unsafe { zext_stream_supervisor_get_notify(this) };
+    let mut notify = 99;
+    // SAFETY: `this` is a live loaned supervisor; `notify` is writable.
+    let rc = unsafe { zext_stream_supervisor_get_notify(this, &mut notify) };
+    assert_eq!(rc, Z_OK, "stream_supervisor_get_notify");
     assert!(
         notify == ZEXT_STREAM_NOTIFY_STATUS_ONLY || notify == ZEXT_STREAM_NOTIFY_LAST_VALUE,
         "stream_supervisor_notify: {notify} is no notification the header names"
@@ -299,8 +298,16 @@ fuzz_target!(|data: &[u8]| {
                 );
             }
             8 => {
-                let _ = unsafe { zext_stream_supervisor_get_node_errors(this) };
-                let phase = unsafe { zext_stream_supervisor_get_phase(this) };
+                let (mut errors, mut phase, mut still) = (0u8, 99, 99);
+                // SAFETY: `this` is a live loaned supervisor; the outs are writable.
+                let codes = unsafe {
+                    [
+                        zext_stream_supervisor_get_node_errors(this, &mut errors),
+                        zext_stream_supervisor_get_phase(this, &mut phase),
+                        zext_stream_supervisor_get_notify(this, &mut still),
+                    ]
+                };
+                assert_eq!(codes, [Z_OK; 3], "the reads of a live supervisor");
                 assert!(
                     matches!(
                         phase,
@@ -312,8 +319,7 @@ fuzz_target!(|data: &[u8]| {
                     "stream_supervisor_phase: {phase} is no phase the header names"
                 );
                 assert_eq!(
-                    unsafe { zext_stream_supervisor_get_notify(this) },
-                    notify,
+                    still, notify,
                     "stream_supervisor_notify: the notification changed after the making"
                 );
             }
@@ -332,9 +338,10 @@ fuzz_target!(|data: &[u8]| {
             "stream_supervisor_drop left a supervisor held"
         );
         let gone = zext_stream_supervisor_loan(&owned);
+        let mut phase = 99;
         assert_eq!(
-            zext_stream_supervisor_get_phase(gone),
-            ZEXT_STREAM_NO_SUPERVISOR
+            (zext_stream_supervisor_get_phase(gone, &mut phase), phase),
+            (Z_ERR_NULL, 0)
         );
         assert_eq!(
             zext_stream_supervisor_poll(gone, core::ptr::null_mut()),
@@ -342,10 +349,9 @@ fuzz_target!(|data: &[u8]| {
         );
         zext_stream_supervisor_drop(zext_stream_supervisor_move(&mut owned));
     }
-    drop(slots);
-    drop(values);
     drop(watch);
     drop(clock);
+    drop(storage);
 });
 
 fn set_callback(this: *mut zext_loaned_stream_supervisor_t, watch: &Watch, on: bool) {
@@ -443,9 +449,12 @@ fn poll(this: *const zext_loaned_stream_supervisor_t, watch: &Watch, called: boo
     let Some(last) = losses.last() else {
         return;
     };
+    let mut node_errors = 0u8;
+    // SAFETY: `this` is a live loaned supervisor; `node_errors` is writable.
+    let rc = unsafe { zext_stream_supervisor_get_node_errors(this, &mut node_errors) };
     assert_eq!(
-        unsafe { zext_stream_supervisor_get_node_errors(this) },
-        last.node_errors,
+        (rc, node_errors),
+        (Z_OK, last.node_errors),
         "the node's error count after the poll is not the one its last loss carried"
     );
     for loss in &losses {

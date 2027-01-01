@@ -3,7 +3,7 @@
 
 //! The doors that read a `.proto` schema a person supplies:
 //! `wz_dissect_proto_messages`, `_describe`, `_encode`,
-//! `wz_dissect_declarations_from_proto` and `_many`, and the doors that build a
+//! `wz_dissect_declarations_from_proto`, and the doors that build a
 //! message in steps, `wz_dissect_proto_schema_open`, `_plan_make` and
 //! `_plan_write`, all over the same files.
 //!
@@ -37,6 +37,7 @@ fuzz_target!(|data: &[u8]| {
         .iter()
         .zip(&texts)
         .map(|(name, text)| WzDissectProtoFile {
+            struct_size: core::mem::size_of::<WzDissectProtoFile>(),
             name: name.as_ptr(),
             text: text.as_ptr(),
             text_len: text.len(),
@@ -62,10 +63,12 @@ fuzz_target!(|data: &[u8]| {
     // plan there is no refusal, and what is planned is what is written.
     let lent = [
         WzDissectBytes {
+            struct_size: core::mem::size_of::<WzDissectBytes>(),
             bytes: data.as_ptr(),
             len: data.len(),
         },
         WzDissectBytes {
+            struct_size: core::mem::size_of::<WzDissectBytes>(),
             bytes: core::ptr::null(),
             len: 0,
         },
@@ -110,26 +113,28 @@ fuzz_target!(|data: &[u8]| {
     }
     // SAFETY: the plans made from it are closed, and it is not used again.
     unsafe { wz_dissect_proto_schema_close(schema) };
-    string_door("declarations_from_proto", |o| unsafe {
-        wz_dissect_declarations_from_proto(key, root, f, count, root_file, o)
-    });
     // The pair as asked, the pair again, and one whose two texts are the other's:
     // a key declared twice and a name that is no message take paths of their own.
     let pairs = [
         WzDissectProtoBinding {
+            struct_size: core::mem::size_of::<WzDissectProtoBinding>(),
             key_pattern: key,
             root_message: root,
         },
         WzDissectProtoBinding {
+            struct_size: core::mem::size_of::<WzDissectProtoBinding>(),
             key_pattern: key,
             root_message: root,
         },
         WzDissectProtoBinding {
+            struct_size: core::mem::size_of::<WzDissectProtoBinding>(),
             key_pattern: root,
             root_message: key,
         },
     ];
-    string_door("declarations_from_proto_many", |o| unsafe {
-        wz_dissect_declarations_from_proto_many(pairs.as_ptr(), pairs.len(), f, count, root_file, o)
-    });
+    for asked in [0, 1, pairs.len()] {
+        string_door("declarations_from_proto", |o| unsafe {
+            wz_dissect_declarations_from_proto(pairs.as_ptr(), asked, f, count, root_file, o)
+        });
+    }
 });

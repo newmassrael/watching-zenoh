@@ -250,11 +250,10 @@ fn a_sender_and_a_receiver_shared_by_threads_keep_each_streams_counter() {
 
         for stream in 0..THREADS {
             let mut next = 0u64;
-            assert!(zext_e2e_sender_get_next(
-                zext_e2e_sender_loan(&tx),
-                stream,
-                &mut next
-            ));
+            assert_eq!(
+                zext_e2e_sender_get_next(zext_e2e_sender_loan(&tx), stream, &mut next),
+                Z_OK
+            );
             assert_eq!(next, ROUNDS as u64, "stream {stream} moved once a frame");
         }
         zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
@@ -439,12 +438,12 @@ fn a_keyer_shared_by_threads_keeps_each_instances_last_value() {
         let mut options: zext_instance_keyer_options_t = std::mem::zeroed();
         options.struct_size = core::mem::size_of::<zext_instance_keyer_options_t>();
         zext_instance_keyer_options_default(&mut options);
-        options.storage = storage.as_mut_ptr();
-        options.storage_len = storage.len();
         options.value_capacity = ROOM;
         let mut keyer: zext_owned_instance_keyer_t = std::mem::zeroed();
-        let rc = zext_instance_keyer_from_descriptor_set(
+        let rc = zext_instance_keyer_from_descriptor_set_in(
             &mut keyer,
+            storage.as_mut_ptr().cast(),
+            storage.len(),
             KEYED_SET.as_ptr(),
             KEYED_SET.len(),
             description.as_ptr(),
@@ -558,14 +557,14 @@ fn a_catalog_and_a_schema_are_read_by_threads_at_once() {
                     let mut storage = vec![0u8; size];
                     let options = zext_message_payload_options_t {
                         struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
-                        storage: storage.as_mut_ptr(),
-                        storage_len: storage.len(),
                         fields,
                         bytes,
                     };
                     let mut payload: zext_owned_message_payload_t = std::mem::zeroed();
-                    let rc = zext_message_payload_new(
+                    let rc = zext_message_payload_new_in(
                         &mut payload,
+                        storage.as_mut_ptr().cast(),
+                        storage.len(),
                         catalog,
                         thread % 2,
                         schema,

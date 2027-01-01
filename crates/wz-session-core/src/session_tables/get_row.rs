@@ -14,6 +14,8 @@ use super::GetKind;
 use crate::atomic::{AtomicU8, Ordering};
 use crate::bounded::KeyBacking;
 use crate::query_mode::ConsolidationMode;
+#[cfg(feature = "storage-profile")]
+use crate::reply_sink::LostBefore;
 use crate::row_callback::{Latched, LatchedRow, RowCall, RowLatch};
 
 /// Whom a get is asked for: what an end of one owner's gets finds them by, compared whole and
@@ -33,7 +35,11 @@ pub struct GetsOwner(Owner);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Owner {
     Place(usize),
-    Column { place: usize, patience_ms: u32 },
+    Column {
+        place: usize,
+        patience_ms: u32,
+        behind: AnswersBehind,
+    },
     Querier(usize),
     Filter(u32),
 }
@@ -60,6 +66,7 @@ impl GetsOwner {
         Self(Owner::Column {
             place: place.cast::<u8>() as usize,
             patience_ms,
+            behind: AnswersBehind::default(),
         })
     }
 
@@ -78,6 +85,14 @@ impl GetsOwner {
     pub(super) const fn patience_ms(self) -> Option<u32> {
         match self.0 {
             Owner::Column { patience_ms, .. } => Some(patience_ms),
+            _ => None,
+        }
+    }
+
+    /// What may hold up the next answer of a column's get.
+    pub(super) const fn behind(self) -> Option<AnswersBehind> {
+        match self.0 {
+            Owner::Column { behind, .. } => Some(behind),
             _ => None,
         }
     }
@@ -215,6 +230,11 @@ const LOST_SINCE: u8 = 0x02;
 #[cfg(feature = "reply-loss-marks")]
 const HANDS_AFTER: u8 = 0x04;
 
+/// In [`RepliesSaid`] of a query, beside [`HANDS_AFTER`]: what was lost was the node's that answers with that
+/// reply ([`LostBefore::OfResponder`]). A snapshot says another thing by the bit ([`TOKENS_LEFT`]).
+#[cfg(feature = "reply-loss-marks")]
+const HANDS_AFTER_ITS: u8 = 0x80;
+
 /// In [`RepliesSaid`], beside the bytes of what the get is short of ([`ShortOf::CUT`],
 /// [`ShortOf::UNASKED`], [`ShortOf::HOLED`]): the get goes on for the room of links that had none for its
 /// request, whose legs it owes as if they were asked ([`GetRow::waits_for_room`]).
@@ -222,7 +242,8 @@ const HANDS_AFTER: u8 = 0x04;
 const WAITS_ROOM: u8 = 0x40;
 
 /// In [`RepliesSaid`]: the issue of a snapshot left the tokens its session knows that it had yet to hand
-/// it to the thread that ends the call of it that ran ([`GetRow::tokens_left`]).
+/// it to the thread that ends the call of it that ran ([`GetRow::tokens_left`]). A query's says another
+/// thing by the bit.
 #[cfg(feature = "liveliness-get")]
 const TOKENS_LEFT: u8 = 0x80;
 
@@ -409,8 +430,8 @@ const _: () = assert!(
     "a row of the table of entities is one the own tokens' walk cannot name"
 );
 
-/// Whether the member `node` of the group at place `at`, whose records are handed under the tag
-/// `sender`, owes a get its Final, by its column `owed` and the `answerer` it is narrowed to: `None` for
+/// Whether the node `node` of the group at place `at`, tagged `tag`
+/// (`crate::multicast_dispatch::MulticastDispatcher::node_tag`), owes a get its Final, by its column `owed` and the `answerer` it is narrowed to: `None` for
 /// one the column tells apart from no other. What a get's row and one taken out of it
 /// ([`super::TakenGet::owes_member`]) are read by.
 #[cfg(feature = "session-multicast")]
@@ -418,7 +439,7 @@ pub(super) fn member_owes(
     owed: &impl crate::get_legs::LegColumn,
     #[cfg(feature = "addressed-gets")] answerer: Option<&crate::session_zid::SessionZid>,
     at: usize,
-    sender: u64,
+    tag: u64,
     node: &[u8],
 ) -> Option<bool> {
     #[cfg(feature = "addressed-gets")]
@@ -427,7 +448,7 @@ pub(super) fn member_owes(
     }
     #[cfg(not(feature = "addressed-gets"))]
     let _ = node;
-    owed.member_owes(at, sender)
+    owed.member_owes(at, tag)
 }
 
 /// How a get judges the replies it takes.
@@ -466,6 +487,63 @@ impl Judged {
             #[cfg(feature = "liveliness-get")]
             Self::NotAtAll => ConsolidationMode::None,
         }
+    }
+}
+
+/// How a get whose owner counts its time from the last answer ([`GetsOwner::of_column`]) waits for one
+/// that may lie behind something else on its link: a link brings what its peer sent in the order it was
+/// sent, so an answer behind a message longer in coming than the get waits is late through no fault of
+/// whoever answers. Each wait in which a part of such a message came is given once more, and no more than
+/// `Self::WAITS` between two answers, as a peer that sends and never answers may send without end. A
+/// build that reads no part of a message gives none.
+///
+/// Kept beside the owner's patience, in bytes its name leaves free, and no part of the name: any two are
+/// equal.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct AnswersBehind(#[cfg(feature = "reply-loss-marks")] u8);
+
+#[cfg(feature = "reply-loss-marks")]
+impl AnswersBehind {
+    /// The waits given after the first: ten in all, as long as an advanced subscriber holds live samples
+    /// for a history that does come.
+    const WAITS: u8 = 9;
+
+    /// A part of something else came since the last answer, or since the last wait given.
+    const CAME: u8 = 0x80;
+
+    /// A part of something else came.
+    pub(super) fn comes(&mut self) {
+        self.0 |= Self::CAME;
+    }
+
+    /// What stands once the wait that is over is given again: `None` where it is not.
+    pub(super) fn waits_on(self) -> Option<Self> {
+        let given = self.0 & !Self::CAME;
+        (self.0 != given && given < Self::WAITS).then_some(Self(given.saturating_add(1)))
+    }
+
+    /// What stands where an answer for a get asked before puts this one off.
+    pub(super) fn answered_ahead(self) -> Self {
+        Self(self.0 & Self::CAME)
+    }
+}
+
+impl PartialEq for AnswersBehind {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for AnswersBehind {}
+
+#[cfg(not(feature = "reply-loss-marks"))]
+impl AnswersBehind {
+    pub(super) fn waits_on(self) -> Option<Self> {
+        None
+    }
+
+    pub(super) fn answered_ahead(self) -> Self {
+        self
     }
 }
 
@@ -580,6 +658,23 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         Self { answerer, ..self }
     }
 
+    /// What may hold up the next answer of a get whose owner waits on its last; `None` of any other.
+    pub(super) fn behind_mut(&mut self) -> Option<&mut AnswersBehind> {
+        match &mut self.owner {
+            Some(GetsOwner(Owner::Column { behind, .. })) => Some(behind),
+            _ => None,
+        }
+    }
+
+    /// An answer came at the millisecond `at`.
+    #[cfg(feature = "storage-profile")]
+    pub(super) fn hear_answer(&mut self, at: u32) {
+        self.heard = at;
+        if let Some(behind) = self.behind_mut() {
+            *behind = AnswersBehind::default();
+        }
+    }
+
     /// Whom the get was asked for; `None` for a get of no owner.
     pub fn owner(&self) -> Option<GetsOwner> {
         self.owner
@@ -604,28 +699,34 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         }
     }
 
-    /// Whether the face at place `at` owes the get a Final, and where a group's member is named by the
-    /// tag `sender` (0 for a link's peer), whether that member may be one that does
+    /// Whether it is a snapshot that stands.
+    #[cfg(feature = "session-multicast")]
+    pub(super) fn stands_as_snapshot(&self) -> bool {
+        self.is_of(GetKind::Snapshot) && self.fate() == GetFate::Standing
+    }
+
+    /// Whether the face at place `at` owes the get a Final, and where a group's node is named by its
+    /// tag `node` (0 for a link's peer), whether that node may be one that does
     /// (`crate::get_legs::LegColumn::member_owes`).
     #[cfg(feature = "storage-profile")]
-    pub(super) fn owes_from(&self, at: usize, sender: u64) -> bool
+    pub(super) fn owes_from(&self, at: usize, node: u64) -> bool
     where
         L: crate::get_legs::LegColumn,
     {
         #[cfg(feature = "session-multicast")]
-        let over = self.owed.member_owes(at, sender) == Some(false);
+        let over = self.owed.member_owes(at, node) == Some(false);
         #[cfg(not(feature = "session-multicast"))]
         let over = {
-            let _ = sender;
+            let _ = node;
             false
         };
         !over && self.owed.owes(at)
     }
 
-    /// Whether the member `node` of the group at place `at`, tagged `sender`, owes the get its Final
+    /// Whether the node `node` of the group at place `at`, tagged `tag`, owes the get its Final
     /// ([`member_owes`]).
     #[cfg(feature = "session-multicast")]
-    pub(super) fn owes_member(&self, at: usize, sender: u64, node: &[u8]) -> Option<bool>
+    pub(super) fn owes_member(&self, at: usize, tag: u64, node: &[u8]) -> Option<bool>
     where
         L: crate::get_legs::LegColumn,
     {
@@ -634,7 +735,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
             #[cfg(feature = "addressed-gets")]
             self.answerer.as_ref(),
             at,
-            sender,
+            tag,
             node,
         )
     }
@@ -702,6 +803,14 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
     /// alone ([`Self::over`]), and all of them beside it where the build keeps them ([`Self::short`]). That a link was still to be opened gives way to any other, as an answer
     /// takes it back ([`Self::answered`]) and must take back nothing else.
     pub(super) fn cut(&self, why: GetFate) {
+        self.cut_for(why, false);
+    }
+
+    /// [`Self::cut`], what was lost being kept of the one node it was of (`apart`) where it was: the reply
+    /// after it is that one's next.
+    fn cut_for(&self, why: GetFate, apart: bool) {
+        #[cfg(not(feature = "reply-loss-marks"))]
+        let _ = apart;
         let fate = &self.fate.0;
         let byte = fate.load(Ordering::Relaxed);
         if MAY_TELL_CUT && (byte == GetFate::Standing as u8 || byte == UNLINKED) {
@@ -711,7 +820,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         if MAY_TELL_CUT && GetFate::of(byte) == GetFate::Standing {
             let short = ShortOf::of(why);
             // The next reply let through comes after it, whatever cut the get first.
-            let lost = if short.has(ShortOf::HOLED) {
+            let lost = if short.has(ShortOf::HOLED) && !apart {
                 LOST_SINCE
             } else {
                 0
@@ -783,34 +892,99 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         self.replies.has(lacks)
     }
 
-    /// A reply is let through, with the session held: whether a message that may have been one
-    /// was lost since the reply before it ([`Self::cut`]).
+    /// A reply of the standing get was lost, or a message that may have been one, of the face at place `at`
+    /// or of the node of a group there tagged `node`, with the session held. Kept as that node's alone where
+    /// the get keeps such apart.
     #[cfg(feature = "storage-profile")]
-    pub(super) fn passes_loss(&self) -> bool {
-        #[cfg(feature = "reply-loss-marks")]
-        {
-            self.replies.set(LOST_SINCE, false)
-        }
-        #[cfg(not(feature = "reply-loss-marks"))]
-        {
+    pub(super) fn lose_reply(&mut self, at: usize, node: u64)
+    where
+        L: crate::get_legs::LegColumn,
+    {
+        #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+        let apart = MAY_TELL_CUT && self.owed.lose_of(at, node);
+        #[cfg(not(all(feature = "session-multicast", feature = "reply-loss-marks")))]
+        let apart = {
+            let _ = (at, node);
             false
+        };
+        self.cut_for(GetFate::Holed, apart);
+    }
+
+    /// A reply that came from the face at place `at`, or from the node of a group there tagged `node`, is
+    /// let through, with the session held: what was lost before it ([`Self::lose_reply`]), which no later
+    /// one is told. `is_its` says whether its sample is of the member's own node, where it says of whose.
+    ///
+    /// From the first that is of another node on, what one member loses may be of any node's, and is kept
+    /// apart no more: what was lost before is told again with that one.
+    #[cfg(feature = "storage-profile")]
+    pub(super) fn passes_loss(&mut self, at: usize, node: u64, is_its: Option<bool>) -> LostBefore
+    where
+        L: crate::get_legs::LegColumn,
+    {
+        #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+        let (joined, of_its) = {
+            let lost = self.replies.has(ShortOf::HOLED.0);
+            let ended = is_its == Some(false) && self.owed.end_marks(at).is_some();
+            (ended && lost, lost && self.owed.take_loss_of(at, node))
+        };
+        #[cfg(not(all(feature = "session-multicast", feature = "reply-loss-marks")))]
+        let (joined, of_its) = {
+            let _ = (at, node);
+            (false, false)
+        };
+        #[cfg(feature = "reply-loss-marks")]
+        let of_any = self.replies.set(LOST_SINCE, false) | joined;
+        #[cfg(not(feature = "reply-loss-marks"))]
+        let of_any = joined;
+        match (of_any, of_its) {
+            (false, false) => LostBefore::Nothing,
+            (false, true) if is_its == Some(true) => LostBefore::OfResponder,
+            _ => LostBefore::OfAny,
         }
     }
 
-    /// Say whether the reply the call begun now is to hand comes after such a loss ([`Self::passes_loss`]),
-    /// with the session held.
+    /// The get is about to end, or keeps what was lost of a member of the group at place `at` apart no more
+    /// for one: what was lost of a node and no reply of its followed is so of the get, with the session held.
+    #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+    pub(super) fn joins_losses(&mut self, at: Option<usize>)
+    where
+        L: crate::get_legs::LegColumn,
+    {
+        let lost = match at {
+            Some(at) => self.owed.end_marks(at) == Some(true),
+            None => self.owed.lost_some(),
+        };
+        if lost {
+            self.replies.set(LOST_SINCE, true);
+        }
+    }
+
+    /// Say what was lost before the reply the call begun now is to hand ([`Self::passes_loss`]), with the
+    /// session held.
     #[cfg(feature = "storage-profile")]
-    pub(super) fn hands_after_loss(&self, after: bool) {
+    pub(super) fn hands_after_loss(&self, after: LostBefore) {
         #[cfg(feature = "reply-loss-marks")]
-        self.replies.set(HANDS_AFTER, after);
+        {
+            self.replies.set(HANDS_AFTER, after != LostBefore::Nothing);
+            if self.is_query() {
+                let its = after == LostBefore::OfResponder;
+                self.replies.set(HANDS_AFTER_ITS, its);
+            }
+        }
         #[cfg(not(feature = "reply-loss-marks"))]
         let _ = after;
     }
 
-    /// Whether the reply the call that runs hands came after such a loss (`Self::hands_after_loss`).
+    /// What was lost before the reply the call that runs hands (`Self::hands_after_loss`).
     #[cfg(feature = "reply-loss-marks")]
-    pub fn after_loss(&self) -> bool {
-        self.replies.has(HANDS_AFTER)
+    pub fn after_loss(&self) -> LostBefore {
+        if !self.replies.has(HANDS_AFTER) {
+            LostBefore::Nothing
+        } else if self.is_query() && self.replies.has(HANDS_AFTER_ITS) {
+            LostBefore::OfResponder
+        } else {
+            LostBefore::OfAny
+        }
     }
 
     /// The fate a standing get with no leg left ends with, what cut it first on the way read off its byte.
@@ -861,7 +1035,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
     /// (`SessionTables::leave_tokens`).
     #[cfg(feature = "liveliness-get")]
     pub fn tokens_left(&self) -> bool {
-        self.replies.has(TOKENS_LEFT)
+        !self.is_query() && self.replies.has(TOKENS_LEFT)
     }
 
     /// Say whether they are, with the session held.
@@ -1218,8 +1392,9 @@ mod tests {
             return;
         }
         for first in [None, Some(GetFate::Lost)] {
-            let get = row(None);
-            assert!(!get.passes_loss(), "CONTROL: nothing was lost");
+            let mut get = row(None);
+            let passes = |get: &mut Row| get.passes_loss(0, 0, None);
+            assert_eq!(passes(&mut get), LostBefore::Nothing, "CONTROL");
             let _ = first.map(|why| get.cut(why));
             get.cut(GetFate::Holed);
             let over = first.unwrap_or(GetFate::Holed);
@@ -1227,14 +1402,15 @@ mod tests {
             let short = |past: ShortOf| first.map_or(past, |_| past.with(ShortOf::CUT));
             assert_eq!(get.over(), over);
             assert_eq!(get.fate(), GetFate::Standing);
-            assert!(get.passes_loss());
-            get.hands_after_loss(true);
-            assert!(get.after_loss());
-            assert!(!get.passes_loss(), "told once");
-            let told = row(None);
+            assert_eq!(passes(&mut get), LostBefore::OfAny);
+            get.hands_after_loss(LostBefore::OfAny);
+            assert_eq!(get.after_loss(), LostBefore::OfAny);
+            assert_eq!(passes(&mut get), LostBefore::Nothing, "told once");
+            let mut told = row(None);
             let _ = first.map(|why| told.cut(why));
             told.cut(GetFate::Holed);
-            assert!(told.passes_loss() && told.give_fate(told.over()));
+            assert_eq!(passes(&mut told), LostBefore::OfAny);
+            assert!(told.give_fate(told.over()));
             assert_eq!(told.short(), short(ShortOf::HOLED_EARLIER));
             get.cut(GetFate::Holed);
             let end = get.over();
@@ -1242,9 +1418,10 @@ mod tests {
             assert!(get.give_fate(end));
             assert_eq!(get.short(), short(ShortOf::HOLED));
             assert_eq!(get.fate(), end);
-            assert!(get.after_loss(), "the call that runs reads it still");
-            get.hands_after_loss(false);
-            assert!(!get.after_loss());
+            let read = get.after_loss();
+            assert_eq!(read, LostBefore::OfAny, "the call that runs reads it");
+            get.hands_after_loss(LostBefore::Nothing);
+            assert_eq!(get.after_loss(), LostBefore::Nothing);
             assert_eq!(get.fate(), end);
         }
     }

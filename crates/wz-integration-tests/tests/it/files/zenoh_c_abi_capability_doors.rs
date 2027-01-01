@@ -62,7 +62,7 @@ const CAPABILITIES: &[Capability] = &[
     Capability {
         name: "advanced",
         doors: &[
-            "wz_capi_c_declare_advanced_publisher_ext",
+            "wz_capi_c_declare_advanced_publisher",
             "ze_advanced_publisher_cache_options_default",
             "ze_advanced_publisher_declare_background_matching_listener",
             "ze_advanced_publisher_declare_matching_listener",
@@ -114,18 +114,18 @@ const CAPABILITIES: &[Capability] = &[
     Capability {
         name: "app-transport",
         doors: &[
-            "wz_capi_c_config_transport",
+            "wz_capi_c_config_set_transport",
             "wz_capi_c_internal_transport_check",
             "wz_capi_c_internal_transport_null",
             "wz_capi_c_transport_accepted",
+            "wz_capi_c_transport_closed",
             "wz_capi_c_transport_drop",
             "wz_capi_c_transport_event",
-            "wz_capi_c_transport_failed",
             "wz_capi_c_transport_loan",
             "wz_capi_c_transport_move",
-            "wz_capi_c_transport_new",
+            "wz_capi_c_transport_new_in",
             "wz_capi_c_transport_received",
-            "wz_capi_c_transport_received_meta",
+            "wz_capi_c_transport_storage_size",
         ],
     },
     Capability {
@@ -138,12 +138,12 @@ const CAPABILITIES: &[Capability] = &[
     },
     Capability {
         name: "config-drive",
-        doors: &["wz_capi_c_config_drive"],
+        doors: &["wz_capi_c_config_set_drive"],
     },
     Capability {
         name: "config-surface",
         doors: &[
-            "wz_capi_c_config_disposition",
+            "wz_capi_c_config_get_disposition",
             "wz_capi_c_config_honoured",
             "wz_capi_c_config_honoured_count",
         ],
@@ -151,28 +151,24 @@ const CAPABILITIES: &[Capability] = &[
     Capability {
         name: "config-verdict",
         doors: &[
-            "wz_capi_c_config_acl_verdicts",
-            "wz_capi_c_config_device_requires",
+            "wz_capi_c_config_get_acl_verdicts",
+            "wz_capi_c_config_get_device_requires",
             "wz_capi_c_config_link_scheme",
             "wz_capi_c_config_link_scheme_count",
             "wz_capi_c_config_to_json5",
             "wz_capi_c_config_validate",
             "wz_capi_c_config_validate_for_build",
-            "wz_capi_c_config_validate_for_build_rows",
-            "wz_capi_c_config_validate_rows",
             "wz_capi_c_config_validate_topology",
-            "wz_capi_c_config_validate_topology_rows",
-            "wz_capi_c_config_validate_topology_with_external",
             "wz_capi_c_config_verdict_drop",
-            "wz_capi_c_config_verdict_finding_count",
-            "wz_capi_c_config_verdict_len",
+            "wz_capi_c_config_verdict_get_finding_count",
+            "wz_capi_c_config_verdict_get_row_count",
             "wz_capi_c_config_verdict_loan",
-            "wz_capi_c_config_verdict_row_endpoint",
-            "wz_capi_c_config_verdict_row_finding",
-            "wz_capi_c_config_verdict_row_key",
-            "wz_capi_c_config_verdict_row_message",
-            "wz_capi_c_config_verdict_row_node",
-            "wz_capi_c_config_verdict_row_variant",
+            "wz_capi_c_config_verdict_get_row_endpoint",
+            "wz_capi_c_config_verdict_get_row_finding",
+            "wz_capi_c_config_verdict_get_row_key",
+            "wz_capi_c_config_verdict_get_row_message",
+            "wz_capi_c_config_verdict_get_row_node",
+            "wz_capi_c_config_verdict_get_row_variant",
             "wz_capi_c_config_zenoh_link_scheme",
             "wz_capi_c_config_zenoh_link_scheme_count",
             "wz_capi_c_internal_config_verdict_check",
@@ -185,9 +181,9 @@ const CAPABILITIES: &[Capability] = &[
             "wz_capi_c_e2e_sender_drop",
             "wz_capi_c_e2e_sender_loan",
             "wz_capi_c_e2e_sender_new",
-            "wz_capi_c_e2e_sender_next",
-            "wz_capi_c_e2e_sender_set",
-            "wz_capi_c_e2e_sender_wrap",
+            "wz_capi_c_e2e_sender_get_next",
+            "wz_capi_c_e2e_sender_set_next",
+            "wz_capi_c_e2e_sender_protect",
             "wz_capi_c_internal_e2e_sender_check",
             "wz_capi_c_internal_e2e_sender_null",
         ],
@@ -195,10 +191,10 @@ const CAPABILITIES: &[Capability] = &[
     Capability {
         name: "event-ring",
         doors: &[
-            "wz_capi_c_event_dropped",
+            "wz_capi_c_event_get_dropped",
             "wz_capi_c_event_emit",
             "wz_capi_c_event_read",
-            "wz_capi_c_event_release",
+            "wz_capi_c_event_advance",
         ],
     },
     Capability {
@@ -213,17 +209,17 @@ const CAPABILITIES: &[Capability] = &[
             "wz_capi_c_closure_member_drop",
             "wz_capi_c_closure_member_loan",
             "wz_capi_c_group_drop",
-            "wz_capi_c_group_event_kind",
-            "wz_capi_c_group_event_member",
-            "wz_capi_c_group_event_member_id",
-            "wz_capi_c_group_group_id",
+            "wz_capi_c_group_event_get_kind",
+            "wz_capi_c_group_event_get_member",
+            "wz_capi_c_group_event_get_member_id",
+            "wz_capi_c_group_get_id",
             "wz_capi_c_group_join",
-            "wz_capi_c_group_leader",
+            "wz_capi_c_group_get_leader",
             "wz_capi_c_group_loan",
-            "wz_capi_c_group_local_member_id",
-            "wz_capi_c_group_size",
+            "wz_capi_c_group_get_local_member_id",
+            "wz_capi_c_group_get_size",
             "wz_capi_c_group_subscribe",
-            "wz_capi_c_group_view",
+            "wz_capi_c_group_get_view",
             "wz_capi_c_group_wait_for_view_size",
             "wz_capi_c_internal_closure_group_event_check",
             "wz_capi_c_internal_closure_group_event_null",
@@ -235,10 +231,10 @@ const CAPABILITIES: &[Capability] = &[
             "wz_capi_c_internal_member_null",
             "wz_capi_c_member_clone",
             "wz_capi_c_member_drop",
-            "wz_capi_c_member_id",
-            "wz_capi_c_member_info",
-            "wz_capi_c_member_lease_ms",
-            "wz_capi_c_member_liveliness",
+            "wz_capi_c_member_get_id",
+            "wz_capi_c_member_get_info",
+            "wz_capi_c_member_get_lease_ms",
+            "wz_capi_c_member_get_liveliness",
             "wz_capi_c_member_loan",
             "wz_capi_c_member_new",
             "wz_capi_c_member_options_default",
@@ -263,7 +259,7 @@ const CAPABILITIES: &[Capability] = &[
             "wz_capi_c_snapshot_poll",
             "wz_capi_c_snapshot_read",
             "wz_capi_c_snapshot_set_source",
-            "wz_capi_c_snapshot_size",
+            "wz_capi_c_snapshot_get_size",
         ],
     },
     Capability {
@@ -271,7 +267,7 @@ const CAPABILITIES: &[Capability] = &[
         doors: &[
             "wz_capi_c_declare_subscriber_offloaded",
             "wz_capi_c_offload_options_default",
-            "wz_capi_c_subscriber_offload_stats",
+            "wz_capi_c_subscriber_get_offload_counts",
         ],
     },
     Capability {
@@ -283,9 +279,9 @@ const CAPABILITIES: &[Capability] = &[
             "wz_capi_c_segment_sender_drop",
             "wz_capi_c_segment_sender_loan",
             "wz_capi_c_segment_sender_new",
-            "wz_capi_c_segment_sender_next",
+            "wz_capi_c_segment_sender_get_next",
             "wz_capi_c_segment_sender_put",
-            "wz_capi_c_segment_sender_set",
+            "wz_capi_c_segment_sender_set_next",
             "wz_capi_c_segment_sender_split",
         ],
     },
@@ -298,42 +294,43 @@ const CAPABILITIES: &[Capability] = &[
         doors: &[
             "wz_capi_c_supervision_check",
             "wz_capi_c_supervision_feed",
-            "wz_capi_c_supervision_healthy",
-            "wz_capi_c_supervision_set_hook",
+            "wz_capi_c_supervision_get_healthy",
+            "wz_capi_c_supervision_set_callback",
             "wz_capi_c_supervision_start",
-            "wz_capi_c_supervision_state",
+            "wz_capi_c_supervision_get_state",
             "wz_capi_c_supervision_stop",
         ],
     },
     Capability {
         name: "switch-doors",
         doors: &[
-            "wz_capi_c_declare_publisher_ext",
-            "wz_capi_c_declare_querier_ext",
-            "wz_capi_c_declare_queryable_ext",
-            "wz_capi_c_declare_subscriber_ext",
-            "wz_capi_c_delete_ext",
-            "wz_capi_c_entity_ext_default",
-            "wz_capi_c_get_ext",
-            "wz_capi_c_liveliness_declare_subscriber_ext",
-            "wz_capi_c_liveliness_declare_token_ext",
-            "wz_capi_c_liveliness_get_ext",
-            "wz_capi_c_publish_ext_default",
-            "wz_capi_c_put_ext",
-            "wz_capi_c_query_ext_default",
+            "wz_capi_c_declare_publisher",
+            "wz_capi_c_declare_querier",
+            "wz_capi_c_declare_queryable",
+            "wz_capi_c_declare_subscriber",
+            "wz_capi_c_delete",
+            "wz_capi_c_entity_options_default",
+            "wz_capi_c_get",
+            "wz_capi_c_liveliness_declare_subscriber",
+            "wz_capi_c_liveliness_declare_token",
+            "wz_capi_c_liveliness_get",
+            "wz_capi_c_publish_options_default",
+            "wz_capi_c_put",
+            "wz_capi_c_query_options_default",
         ],
     },
     Capability {
         name: "time-base",
         doors: &[
-            "wz_capi_c_config_time_base",
+            "wz_capi_c_config_set_time_base",
             "wz_capi_c_internal_time_base_check",
             "wz_capi_c_internal_time_base_null",
             "wz_capi_c_time_base_advanced",
             "wz_capi_c_time_base_drop",
             "wz_capi_c_time_base_loan",
             "wz_capi_c_time_base_move",
-            "wz_capi_c_time_base_new",
+            "wz_capi_c_time_base_new_in",
+            "wz_capi_c_time_base_storage_size",
         ],
     },
     Capability {
@@ -362,11 +359,10 @@ const CAPABILITIES: &[Capability] = &[
             "wz_capi_c_transfer_endpoint_options_default",
             "wz_capi_c_transfer_endpoint_poll",
             "wz_capi_c_transfer_endpoint_receive",
-            "wz_capi_c_transfer_endpoint_reject",
             "wz_capi_c_transfer_endpoint_send",
-            "wz_capi_c_transfer_endpoint_send_keyed",
             "wz_capi_c_transfer_endpoint_settle",
             "wz_capi_c_transfer_endpoint_storage_size",
+            "wz_capi_c_transfer_send_options_default",
         ],
     },
 ];
@@ -376,7 +372,7 @@ const CAPABILITIES: &[Capability] = &[
 const DOORS_OF_NO_CAPABILITY: &[&str] = &[
     "wz_capi_c_abi_version",
     "wz_capi_c_conformance_digest",
-    "wz_capi_c_session_max_message_bytes",
+    "wz_capi_c_session_get_max_message_bytes",
 ];
 
 /// The prefix of the library's wz-own doors.
@@ -607,20 +603,23 @@ fn exported_functions() -> BTreeMap<String, BTreeSet<String>> {
     functions
 }
 
-/// The `wz_capi_c_*` doors the register of the library's own ABI numbers, and those the
-/// pending records of its family add, which the landing numbers into it
-/// (`scripts/lib/abi_register.py`, the catalog of its check 4).
+/// The `wz_capi_c_*` doors the library's own ABI has: those its register numbers and holds
+/// for not retired, and those the pending records of its family add, less those they retire,
+/// which the landing numbers into it (`scripts/lib/abi_register.py`, the catalog of its
+/// check 4).
 fn registered_doors() -> BTreeSet<String> {
     let path = wz_codegen_build::data("docs/abi/capi-c/register.toml");
     let text =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let mut doors: BTreeSet<String> = text
-        .lines()
-        .filter_map(|line| line.strip_prefix("name = \""))
-        .filter_map(|rest| rest.strip_suffix('"'))
-        .map(str::to_owned)
-        .collect();
-    doors.extend(pending_additions());
+    let mut doors = doors_of_a_register(&text);
+    let (added, retired) = pending_doors();
+    doors.extend(added);
+    let unnumbered: Vec<&String> = retired.difference(&doors).collect();
+    assert!(
+        unnumbered.is_empty(),
+        "a pending record retires a door the register does not number: {unnumbered:?}"
+    );
+    doors.retain(|door| !retired.contains(door));
     assert!(
         doors.len() > 100 && doors.iter().all(|door| door.starts_with(WZ_DOOR)),
         "{}: {} symbol row(s) read, not the register of the `{WZ_DOOR}*` doors",
@@ -630,15 +629,28 @@ fn registered_doors() -> BTreeSet<String> {
     doors
 }
 
-/// The doors the pending records of the family add (`docs/abi/pending`,
-/// [`doors_a_record_adds`]). A tree with no pending record adds none and holds no
-/// `pending` directory, so the declaration names the register's root.
-fn pending_additions() -> BTreeSet<String> {
+/// The doors a register's text numbers: each of its `[[symbol]]` rows that states no revision
+/// it was retired in.
+fn doors_of_a_register(text: &str) -> BTreeSet<String> {
+    text.split("\n[[symbol]]\n")
+        .skip(1)
+        .map(|row| row.split("\n[[").next().unwrap_or(row))
+        .filter(|row| !row.lines().any(|line| line.starts_with("retired = ")))
+        .filter_map(|row| row.lines().find_map(|line| line.strip_prefix("name = \"")))
+        .filter_map(|rest| rest.strip_suffix('"'))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The doors the pending records of the family add, and those they retire
+/// (`docs/abi/pending`, [`doors_a_record_lists`]). A tree with no pending record has none of
+/// either and holds no `pending` directory, so the declaration names the register's root.
+fn pending_doors() -> (BTreeSet<String>, BTreeSet<String>) {
     let dir = wz_codegen_build::data_dir("docs/abi").join("pending");
+    let (mut added, mut retired) = (BTreeSet::new(), BTreeSet::new());
     let Ok(records) = std::fs::read_dir(&dir) else {
-        return BTreeSet::new();
+        return (added, retired);
     };
-    let mut doors = BTreeSet::new();
     for record in records {
         let path = record
             .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
@@ -648,18 +660,19 @@ fn pending_additions() -> BTreeSet<String> {
         }
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-        doors.extend(doors_a_record_adds(&text));
+        added.extend(doors_a_record_lists(&text, "adds"));
+        retired.extend(doors_a_record_lists(&text, "retires"));
     }
-    doors
+    (added, retired)
 }
 
-/// The doors a pending record adds: each entry of its `adds` list, on one line
+/// The doors a pending record lists under `key`: each entry of the list, on one line
 /// or over several, that names a door, in a record of `family = "capi-c"`.
-fn doors_a_record_adds(record: &str) -> BTreeSet<String> {
+fn doors_a_record_lists(record: &str, key: &str) -> BTreeSet<String> {
     let of_the_family = record
         .lines()
         .any(|line| line.trim() == "family = \"capi-c\"");
-    let Some((_, list)) = record.split_once("\nadds = [") else {
+    let Some((_, list)) = record.split_once(&format!("\n{key} = [")) else {
         return BTreeSet::new();
     };
     if !of_the_family {
@@ -678,7 +691,11 @@ fn doors_a_record_adds(record: &str) -> BTreeSet<String> {
 /// of another family, or with no list, adds none.
 #[test]
 fn a_pending_record_s_doors_are_read_from_a_list_of_either_shape() {
-    let doors = |record: &str| doors_a_record_adds(record).into_iter().collect::<Vec<_>>();
+    let doors = |record: &str| {
+        doors_a_record_lists(record, "adds")
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
     let family = "change = \"addition\"\nfamily = \"capi-c\"\n";
     assert_eq!(
         doors(&format!(
@@ -694,6 +711,24 @@ fn a_pending_record_s_doors_are_read_from_a_list_of_either_shape() {
     );
     assert!(doors(family).is_empty());
     assert!(doors("change = \"addition\"\nadds = [\"wz_capi_c_a\"]\n").is_empty());
+
+    let both =
+        format!("{family}retires = [\"wz_capi_c_old\"]\nadds = [\n    \"wz_capi_c_a\",\n]\n");
+    assert_eq!(doors(&both), ["wz_capi_c_a"], "a retired door is not added");
+    assert!(doors_a_record_lists(&both, "retires")
+        .into_iter()
+        .eq(["wz_capi_c_old"]));
+}
+
+/// A register's retired row names no door of the library, and the row after it does.
+#[test]
+fn a_retired_row_of_the_register_is_no_door() {
+    let register = "released_majors = [1]\n\n[[revision]]\nrevision = 2\nsummary = '''\n\
+         name = \"wz_capi_c_told\"\n'''\n\n[[symbol]]\nname = \"wz_capi_c_old\"\nsince = 1\n\
+         retired = 2\n\n[[symbol]]\nname = \"wz_capi_c_new\"\nsince = 2\n";
+    assert!(doors_of_a_register(register)
+        .into_iter()
+        .eq(["wz_capi_c_new"]));
 }
 
 /// The reader's own control: what it makes of the shapes a `cfg` takes in the

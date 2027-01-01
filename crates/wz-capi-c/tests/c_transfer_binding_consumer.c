@@ -128,9 +128,11 @@ static void check_binding(const z_loaned_session_t *session) {
     memset(&options, 0xa5, sizeof options);
     options.struct_size = sizeof options;
     wz_capi_c_transfer_binding_options_default(&options);
-    CHECK(sizeof options == 16, "the options are %zu bytes", sizeof options);
+    CHECK(sizeof options == 40, "the options are %zu bytes", sizeof options);
     CHECK(options.struct_size == sizeof options, "the default size is %zu", options.struct_size);
     CHECK(options.time_base == NULL, "the default names a time base");
+    CHECK(options.wake == NULL && options.wake_drop == NULL && options.wake_context == NULL,
+          "the default names a wake");
 
     /* Unbound it is not driven, and a refused bind leaves it unbound. */
     uint64_t next_ms = 0;
@@ -156,8 +158,9 @@ static void check_binding(const z_loaned_session_t *session) {
     memset(&recipient, 0, sizeof recipient);
     recipient.number = 2;
     memset(&recipient.node, 7, sizeof recipient.node);
+    uint32_t number = UINT32_MAX;
     rc = wz_capi_c_transfer_endpoint_send(loaned, message, sizeof message, 5, &recipient, 1, NULL,
-                                          &refusal);
+                                          &number, &refusal);
     take(&refusal, why, sizeof why);
     CHECK(rc == Z_OK, "the send answered %d: %s", rc, why);
     CHECK(wz_capi_c_transfer_endpoint_drive(loaned, &next_ms) == Z_OK, "the drive");
@@ -170,6 +173,8 @@ static void check_binding(const z_loaned_session_t *session) {
     CHECK(event.kind == WZ_CAPI_C_TRANSFER_EVENT_RECEIVER_ENDED &&
               event.end == WZ_CAPI_C_TRANSFER_END_GONE,
           "the receiver ended with %u, end %u", (unsigned)event.kind, (unsigned)event.end);
+    CHECK(event.message == number, "the end is of message %u, the send named %u",
+          (unsigned)event.message, (unsigned)number);
 
     wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&endpoint));
     CHECK(!wz_capi_c_internal_transfer_endpoint_check(&endpoint), "dropped");

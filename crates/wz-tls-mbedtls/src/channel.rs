@@ -719,6 +719,8 @@ impl Psk {
 
 #[cfg(feature = "psk")]
 impl Drop for Psk {
+    // One body for every holder of a key: its loop is written out byte by byte.
+    #[inline(never)]
     fn drop(&mut self) {
         for byte in &mut self.key.bytes {
             // SAFETY: a live byte of this value's own buffer; the volatile write keeps the wipe
@@ -1288,8 +1290,19 @@ impl<'id, T: Datagrams> Session<'id, T> {
 impl<T: Handed> Drop for Session<'_, T> {
     fn drop(&mut self) {
         // SAFETY: this session's own pointer, freed once.
-        unsafe { ffi::wz_tls_session_free(self.raw.as_ptr()) }
+        unsafe { free_session(self.raw) }
     }
+}
+
+/// Give the C side's session back, under the library's lock. One body whatever the session's
+/// transport: a port's memory ends one for each place of its peers.
+///
+/// # Safety
+/// `raw` is a live session's, which nothing reaches after.
+#[inline(never)]
+unsafe fn free_session(raw: NonNull<ffi::Session>) {
+    // SAFETY: the caller's contract.
+    unsafe { ffi::wz_tls_session_free(raw.as_ptr()) }
 }
 
 #[cfg(test)]

@@ -580,7 +580,8 @@ pub enum IterationEvent<'a, 'f> {
     KeyTable(KeyTableReading),
     /// A message of a kind this build reads nothing of, or one that does not decode where the read
     /// goes on past it (a group's, or one rejoined from fragments: a link ends with a `Frame` that
-    /// holds one, and says so by its end), passed over with the rest of its frame
+    /// holds one, and says so by its end, which names no id, so one whose id names no kind is told
+    /// here too: [`Undecoded::ends_link`](crate::dropped::Undecoded::ends_link)), passed over with the rest of its frame
     /// ([`crate::dropped`]): told by the walk of the frame's records where it found the message,
     /// after the records before it, for a host that says so in its log or counts what it let go of. A
     /// host that reads it sends nothing there, as the frame is still under the walk. Gated with the
@@ -594,10 +595,15 @@ pub enum IterationEvent<'a, 'f> {
     /// so a host tells who asked that a reply is missing. A message whose staged bytes end before
     /// the id it answers is told by the drop alone. `Copy`.
     AnswerOverlong(crate::network_message::Answered),
-    /// A part of an answer sent in fragments came, and is not its last: whoever asked, by what the
-    /// answer's first bytes say, is being answered. A group names the member just before, as of the
-    /// message whole. `Copy`.
+    /// A part of an answer came, and is not its last: one of its fragments, or what a stream brought so
+    /// far of the unit it lies in, told of to a host that hears parts ([`EventSink::hears_parts`]).
+    /// Whoever asked, by what the answer's first bytes say, is being answered. A group names the member
+    /// just before, as of the message whole. `Copy`.
     AnswerComes(crate::network_message::Answered),
+    /// A part of a message came that answers nothing, or does not say so yet, told of as
+    /// [`Self::AnswerComes`] is to a host that hears parts: an answer its peer sent after it is behind it
+    /// on the link, for as long as it takes to come. `Copy`.
+    PartComes,
     /// Numbers of the peer's reliable channel were jumped over where what carries them may lose a
     /// message, a datagram link or a group: what they carried is lost and nothing says what it was,
     /// an answer to whoever asked that peer it may be. Told, in a build whose gets may be told of it
@@ -1113,7 +1119,7 @@ pub struct InPlaceRecord<'a, 'f: 'a> {
 // a word is on a 32-bit target, where the alignment of the SN alone would pad the head by a word more
 // in every record of it.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(target_pointer_width = "32", repr(packed(4)))]
+#[cfg_attr(target_pointer_width = "32", repr(Rust, packed(4)))]
 pub(crate) struct RecordHead<'f> {
     sn: u64,
     // The frame the record lies in where the link lent one as shareable storage
@@ -2486,6 +2492,15 @@ pub trait EventSink {
         false
     }
 
+    /// Whether someone is waited for by when its answers last came, so that the receive tells of a part
+    /// of an answer that came and is not whole yet ([`IterationEvent::AnswerComes`]), which it then
+    /// reads the part for, and of one of anything else ([`IterationEvent::PartComes`]). Asked of a part alone, where the link has nothing else to hand. A sink
+    /// around another asks that one. Defaults to `false`.
+    #[cfg(feature = "reply-loss-marks")]
+    fn hears_parts(&mut self) -> bool {
+        false
+    }
+
     /// Takes of whole units begin (`begun`) or ended (`face_read::FaceRx::runs`): between the two
     /// this sink is handed what the link already holds, one unit after another while it reads on
     /// ([`Self::reads_on`]), and the link is not waited for. A host that keeps something from one unit
@@ -2619,6 +2634,9 @@ pub(crate) enum ReadTo<'f> {
     /// To be stepped over, each shown to this.
     #[cfg(any(wz_keeps_unmet, wz_hears_lists))]
     Look(&'f &'f Look<'f>),
+    /// To be stepped over up to the first that answers, whole or not, which is noted here.
+    #[cfg(wz_hears_parts)]
+    Answer(&'f core::cell::Cell<Option<crate::network_message::Answered>>),
 }
 
 /// Where a lent record lies and whose it is: what a walk hands each record with besides the
@@ -3671,7 +3689,9 @@ fn takes_late<'f, F: EventSink + ?Sized>(
         feature = "storage-profile"
     )
 ))]
-#[inline(always)]
+// One body for every kind's read and every consumer, where a walk of the build is shown to a look.
+#[cfg_attr(any(wz_keeps_unmet, wz_hears_lists), cold, inline(never))]
+#[cfg_attr(not(any(wz_keeps_unmet, wz_hears_lists)), inline(always))]
 fn pass_over<'f>(
     one: crate::network_message::WalkedRecord<'_, 'f>,
     place: &RecordPlace<'f, 'f>,
@@ -3845,8 +3865,13 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     #[cold]
     #[inline(never)]
     fn leave_undecoded(&mut self, undecoded: crate::dropped::Undecoded) {
-        if self.lends && !(undecoded.broken && self.ends_link) {
-            self.on_event.event(IterationEvent::Undecoded(undecoded));
+        let ends_link = undecoded.broken && self.ends_link;
+        if self.lends && !(ends_link && undecoded.names_a_kind()) {
+            self.on_event
+                .event(IterationEvent::Undecoded(crate::dropped::Undecoded {
+                    ends_link,
+                    ..undecoded
+                }));
         }
     }
 
@@ -3879,6 +3904,12 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     // is the most the record's bytes can be.
     #[inline(always)]
     fn leaves_answer(&mut self, ahead: &[u8]) -> bool {
+        #[cfg(wz_hears_parts)]
+        if let (false, ReadTo::Answer(first)) = (self.lends, self.place.to) {
+            core::hint::cold_path();
+            first.set(crate::network_message::answered_by(ahead).map(|(answered, _)| answered));
+            return first.get().is_some();
+        }
         let leaves = self.lends && self.may_stop && self.on_event.leaves_answer(ahead, ahead.len());
         self.dispatched |= leaves;
         leaves
@@ -4713,7 +4744,8 @@ impl<'a> LentWalk<'a> {
     }
 
     /// The same walk of a frame whose link ends with a record that does not decode: that end says
-    /// what was lost, so the walk tells nothing of the record. Any other walk's reader goes on past
+    /// its cause, so the walk tells nothing of the record but where its id names no kind, which the end
+    /// does not say. Any other walk's reader goes on past
     /// one, and tells of it.
     #[cfg(all(wz_tells_undecoded, feature = "session-unicast"))]
     pub(crate) fn ending_link(mut self) -> Self {
@@ -4768,6 +4800,19 @@ impl<'a> LentWalk<'a> {
     pub(crate) fn shown_to(mut self, look: &'a &'a Look<'a>) -> Self {
         self.lends = false;
         self.place.to = ReadTo::Look(look);
+        self.may_stop = false;
+        self
+    }
+
+    /// The same walk stepping over its records and handing none ([`Self::unlent`]), up to the first that
+    /// answers, which it notes in `first` by the head of it alone: the payload may be cut in it.
+    #[cfg(wz_hears_parts)]
+    pub(crate) fn up_to_answer(
+        mut self,
+        first: &'a core::cell::Cell<Option<crate::network_message::Answered>>,
+    ) -> Self {
+        self.lends = false;
+        self.place.to = ReadTo::Answer(first);
         self.may_stop = false;
         self
     }
@@ -5320,6 +5365,7 @@ fn walk_rejoined_records<F: EventSink + ?Sized>(
                 kind: header & 0x1F,
                 bytes: bytes.len().saturating_sub(*read),
                 broken: false,
+                ends_link: false,
             }));
         }
     }
@@ -6158,9 +6204,10 @@ mod repeats_tests {
 
     /// A message that does not decode, or whose id is of neither space, is told once, after the
     /// records before it, with its kind and the bytes from it on, where the read goes on past it; a
-    /// walk whose link ends with it tells nothing, and neither does one that lends nothing, and each
-    /// answers the error. Turned red by a walk that ends at it in silence (`pull::hand_records`), or that tells it of a link's `Frame`
-    /// (`LentWalk::ending_link`).
+    /// walk whose link ends with it tells the one whose id is of neither space, as what ends the link,
+    /// and nothing of the other, and one that lends nothing tells neither, and each answers the error.
+    /// Turned red by a walk that ends at it in silence (`pull::hand_records`), or that tells a link's
+    /// `Frame` of the one cut short, or nothing of the other (`LentRecords::leave_undecoded`).
     #[cfg(any(
         feature = "log",
         feature = "received-loss-count",
@@ -6172,17 +6219,17 @@ mod repeats_tests {
         let cut = known.get(..known.len() - 1).expect("a message of bytes");
         let of_no_kind = [&[0x08, 0x01], known.as_slice()].concat();
         let cases = [
-            ("goes on", true),
-            ("ends its link", false),
-            ("unlent", false),
+            ("goes on", [true, true]),
+            ("ends its link", [false, true]),
+            ("unlent", [false, false]),
         ];
         let tails = [
             (cut, wz_codecs::wire_const::N_MID_PUSH),
             (&of_no_kind[..], 0x08),
         ];
-        for ((what, tells), (tail, kind)) in cases
+        for (what, tells, (tail, kind)) in cases
             .into_iter()
-            .flat_map(|case| tails.map(|tail| (case, tail)))
+            .flat_map(|(what, tells)| [0, 1].map(|at| (what, tells[at], tails[at])))
         {
             let payload = [known.as_slice(), tail].concat();
             #[cfg(feature = "transport-stats")]
@@ -6209,9 +6256,14 @@ mod repeats_tests {
                 kind,
                 bytes: tail.len(),
                 broken: true,
+                ends_link: what == "ends its link",
             };
             let expected = [(1, undecoded)];
-            assert_eq!(told.1, &expected[..usize::from(tells)], "{what}");
+            assert_eq!(
+                told.1,
+                &expected[..usize::from(tells)],
+                "{what}: {kind:#04x}"
+            );
         }
     }
 
@@ -6261,6 +6313,7 @@ mod repeats_tests {
                                 kind,
                                 bytes,
                                 broken,
+                                ends_link: false,
                             },
                         )
                     })
@@ -6311,6 +6364,7 @@ mod repeats_tests {
                 kind: RESPONSE,
                 bytes: 2 + known.len(),
                 broken: false,
+                ends_link: false,
             };
             let expected = [(1, undecoded)];
             assert_eq!(told.1, &expected[..usize::from(lends)], "lends: {lends}");

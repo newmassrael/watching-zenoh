@@ -11,9 +11,10 @@
 //!
 //! Nothing here is written for this library. The doors are the core crate's own files, compiled
 //! again: `crates/wz-capi-pico/src/<door>.rs`. They name the core as `crate::<module>::<item>`,
-//! and `scripts/lib/layer_direction_gate.py` holds every such name to an item of the C ABI or of
-//! the extension interface, so each resolves here to its declaration in [`core_view`], an import
-//! from the core library. The result codes are the core's file too, and the panic guard
+//! and the layer-direction gate holds every such name to an item of the C ABI or of the extension
+//! interface, so each resolves here to its declaration in [`core_view`], an import from the core
+//! library, or of a module this library compiles for itself: the gate reads which those are from the
+//! declarations below and grades each of their files as it grades a door. The result codes are the core's file too, and the panic guard
 //! (`crate::ffi`) is the core's boundary helper, compiled here for this library as the core
 //! compiles it for itself.
 //!
@@ -61,8 +62,15 @@ mod interface_version;
 #[path = "../../wz-capi-port/src/result_kind.rs"]
 mod result_kind;
 
+// The base of each struct a program sizes: the port's table, numbers alone. Which of them a build
+// reads is its doors' choice.
+#[allow(dead_code)]
+#[path = "../../wz-capi-port/src/struct_bases.rs"]
+mod struct_bases;
+
 // The panic guard of an export, with `call-cause` told to the core's record of why a call failed,
-// and the thread-crossing pointer, compiled here as the core compiles them. Which of them a build uses is its doors' choice, so one it does not use is not a defect.
+// and the thread-crossing pointer, compiled here as the core compiles them. Which of them a build
+// uses is its doors' choice, so one it does not use is not a defect.
 #[allow(dead_code, unused_imports)]
 mod ffi;
 
@@ -125,7 +133,10 @@ pub use core_view::pubsub;
 pub use core_view::stream_supervision;
 #[cfg(feature = "time-base")]
 pub use core_view::time_base;
-#[cfg(all(feature = "transfer-endpoint", not(feature = "replay-cache")))]
+#[cfg(all(
+    any(feature = "transfer-endpoint", feature = "transfer-sender"),
+    not(feature = "replay-cache")
+))]
 pub use core_view::zid;
 // The core's doors a transfer endpoint's binding to a session calls, where the build has them.
 #[cfg(all(
@@ -158,14 +169,19 @@ pub use core_view::{abi, bytes, ext_interface, keyexpr, session};
     feature = "connectivity"
 ))]
 pub use core_view::{connectivity, link_peer};
-// The report of a put's links the binding reads: the core's file, types and constants alone, so
-// both libraries lay out one report. The words the binding does not name are the core's program's.
-#[cfg(all(
-    feature = "transfer-endpoint",
-    feature = "publication-fallback",
-    feature = "face-send-places",
-    feature = "link-peer",
-    feature = "connectivity"
+// The report of a write's links, which the write's options name and the binding reads: the core's
+// file, types and constants alone, so both libraries lay out one report. The words the doors do not
+// name are the core's program's.
+#[cfg(any(
+    feature = "replay-cache",
+    feature = "transfer-sender",
+    all(
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer",
+        feature = "connectivity"
+    )
 ))]
 #[allow(dead_code)]
 #[path = "../../wz-capi-pico/src/link_report/shape.rs"]
@@ -214,6 +230,7 @@ pub mod message_catalog;
 // it, since this library links no Rust crate of the core. Which of its parts a build uses is its
 // doors' choice, as the panic guard's.
 #[cfg(any(
+    feature = "instance-key",
     feature = "message-payload",
     feature = "replay-cache",
     feature = "transfer-receiver"
@@ -251,14 +268,8 @@ pub mod replay_publisher;
 #[cfg(feature = "replay-cache")]
 #[path = "../../wz-capi-pico/src/replay_subscriber.rs"]
 pub mod replay_subscriber;
-#[cfg(any(
-    feature = "e2e-receiver",
-    feature = "instance-key",
-    feature = "message-catalog",
-    feature = "replay-cache",
-    feature = "transfer-endpoint",
-    feature = "transfer-sender"
-))]
+// The structs a door writes, in every build: the core view states one of them.
+#[allow(dead_code)]
 #[path = "../../wz-capi-pico/src/sized.rs"]
 mod sized;
 #[cfg(any(

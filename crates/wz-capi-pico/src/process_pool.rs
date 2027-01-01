@@ -133,7 +133,7 @@ use wz_session_core::shared_key_ids::{BlockDoor, DoorAsk, BLOCK_ALIGN, PLACE_BYT
 use crate::object_slot::Kind;
 use crate::result::{ZResult, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 #[cfg(any(feature = "event-ring", feature = "clock-source"))]
-use wz_node_time::instruments::{Instruments, Opened};
+use wz_node_time::instruments::{Instruments, Opened, Released};
 
 /// How many slot sizes the pools are reported by, the smallest 16 bytes and each one twice the one
 /// before, up to 16 KiB. The classes size no slot, so they are kept, as the counts are
@@ -214,11 +214,9 @@ pub(crate) struct Counts {
     /// Advanced subscribers of each session, owned and background.
     pub(crate) advanced_subscribers: usize,
     /// Cancellation tokens the program holds (`z_cancellation_token_new`), for all sessions
-    /// together, zero for none; `None` before [`resolve`] for a program whose counts end before
-    /// them, which holds one for each get its sessions hold pending, as it did before its tokens
-    /// had a pool.
+    /// together, zero for none.
     #[cfg(feature = "object-pool")]
-    pub(crate) cancellation_tokens: Option<usize>,
+    pub(crate) cancellation_tokens: usize,
 }
 
 impl Counts {
@@ -236,7 +234,7 @@ impl Counts {
         advanced_publishers: 0,
         advanced_subscribers: 0,
         #[cfg(feature = "object-pool")]
-        cancellation_tokens: Some(0),
+        cancellation_tokens: 0,
     };
 }
 
@@ -619,10 +617,7 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
             bounds.advanced_subscribers,
         )),
         #[cfg(feature = "object-pool")]
-        cancellation_tokens: Some(match stated.cancellation_tokens {
-            Some(tokens) => tokens,
-            None => gets,
-        }),
+        cancellation_tokens: stated.cancellation_tokens,
     })
 }
 
@@ -896,14 +891,10 @@ impl Plan {
         plan = plan.with::<crate::encoding::HeldEncoding>(Kind::Encoding, objects.encodings);
         #[cfg(all(feature = "object-pool", feature = "query"))]
         {
-            let tokens = match objects.cancellation_tokens {
-                Some(tokens) => tokens,
-                None => 0,
-            };
             plan = plan
                 .with::<wz_capi_port::lodge::Lodging<crate::cancellation::CancellationToken>>(
                     Kind::CancellationToken,
-                    tokens,
+                    objects.cancellation_tokens,
                 );
         }
         #[cfg(all(
@@ -1400,13 +1391,13 @@ impl Pools {
     }
 
     /// Let the process's instruments this region opened go: the doors are refused from here on,
-    /// and none is in when this returns, so the tail may go with the region.
+    /// and none is in when this returns, so the tail may go with the region once what the release
+    /// let go of has.
     #[cfg(any(feature = "event-ring", feature = "clock-source"))]
-    fn let_go_of_instruments(&mut self) {
-        if let Some((instruments, opened)) = self.instruments.take() {
-            // Refused only for a token of another opening, which a region's own is not.
-            let _ = instruments.release(opened);
-        }
+    fn let_go_of_instruments(&mut self) -> Option<Released> {
+        let (instruments, opened) = self.instruments.take()?;
+        // Refused only for a token of another opening, which a region's own is not.
+        instruments.release(opened).ok()
     }
 
     /// Lay the pools at `at` over the memory at `base` by `plan`, the table its classes lay and the
@@ -1875,11 +1866,15 @@ impl Pools {
 
 /// Pools let go of the instruments they opened over their region's tail before the context they
 /// lie in gives the region's memory back ([`Context::let_go`]): none of their doors is in when the
-/// memory goes.
+/// memory goes. A release let go of them before ([`Reserved::decide_release`]), so what comes here
+/// with them open is an image being unloaded, which calls none of the drops the program registered
+/// ([`let_go_at_unload`]).
 #[cfg(any(feature = "event-ring", feature = "clock-source"))]
 impl Drop for Pools {
     fn drop(&mut self) {
-        self.let_go_of_instruments();
+        if let Some(released) = self.let_go_of_instruments() {
+            released.abandon();
+        }
     }
 }
 
@@ -2065,7 +2060,7 @@ impl Reserved {
             return Decided::Kept;
         }
         if self.context.is_none() {
-            return Decided::Released(None, false);
+            return Decided::Released(Taken::default());
         }
         #[cfg(feature = "log-sink")]
         let taken = self.attached().take();
@@ -2076,17 +2071,15 @@ impl Reserved {
             }
             return Decided::Kept;
         }
-        // Under the lock: an object that reserves the next region after it finds the instruments
-        // released, and opens them over its own tail.
-        #[cfg(any(feature = "event-ring", feature = "clock-source"))]
-        if let Some(pools) = self.pools_mut() {
-            pools.let_go_of_instruments();
-        }
-        #[cfg(feature = "log-sink")]
-        let reached = taken.is_some();
-        #[cfg(not(feature = "log-sink"))]
-        let reached = false;
-        Decided::Released(self.context.take(), reached)
+        Decided::Released(Taken {
+            // Under the lock: an object that reserves the next region after it finds the
+            // instruments released, and opens them over its own tail.
+            #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+            instruments: self.pools_mut().and_then(Pools::let_go_of_instruments),
+            context: self.context.take(),
+            #[cfg(feature = "log-sink")]
+            reached: taken.is_some(),
+        })
     }
 
     /// The instruments a region opens over its tail: the process's, or a test's own.
@@ -2475,6 +2468,9 @@ pub(crate) fn attach_log() -> bool {
 /// least as many of each held value ([`Pools::admit`]). Nothing is reserved for the open, so an
 /// open makes no allocation for the pools but the region's own when it reserves the first.
 pub(crate) fn admit_open(held: &Held) -> Result<(), OpenRefusal> {
+    // Read as data: a value of none would be judged by no compare, so a build's least values would
+    // make the body.
+    let held = core::hint::black_box(held);
     RESERVED.with(|reserved| reserved.admit_open(held))
 }
 
@@ -2541,7 +2537,7 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
         advanced_subscribers: 0,
         // The build's, whatever the limits: no limit a session opens under sizes a pool.
         #[cfg(feature = "object-pool")]
-        cancellation_tokens: Some(BUILT_TOKENS),
+        cancellation_tokens: BUILT_TOKENS,
     };
     resolve(&built, &bounds)
 }
@@ -2570,7 +2566,7 @@ const OPEN_FRAME: Plan = Plan::laid(&Counts {
     sessions: caps::HELD_SESSIONS,
     configs: caps::HELD_CONFIGS,
     #[cfg(feature = "object-pool")]
-    cancellation_tokens: Some(BUILT_TOKENS),
+    cancellation_tokens: BUILT_TOKENS,
     ..Counts::NONE
 })
 .with_the_builds_dictionaries();
@@ -2927,9 +2923,11 @@ fn first_plan() -> Option<&'static Plan> {
     #[cfg(feature = "memory-provider")]
     if crate::memory_provider::OBJECT_POOLS.is_provided() {
         const LEAST: &Result<Plan, Unplanned> = &LEAST_PLAN;
-        return LEAST.as_ref().ok();
+        return LEAST.as_ref().ok().map(core::hint::black_box);
     }
-    BUILT.as_ref().ok()
+    // Which plan it is the optimizer is not told, so the region is laid out by its counts as they
+    // are read, in one body whatever they are.
+    BUILT.as_ref().ok().map(core::hint::black_box)
 }
 
 /// The plan this crate's unit-test binary reserves its region from ([`test_counts`]).
@@ -2956,7 +2954,7 @@ const QUERIES_OF_A_TEST: usize = 32 + FULL_CHANNEL;
 fn test_counts() -> Option<Counts> {
     let mut objects = counts_of(&session_limits(), &Held::LEAST).ok()?;
     objects.queries = objects.queries.max(QUERIES_OF_A_TEST);
-    let programs = crate::test_heap::uncounted(test_runner::threads);
+    let programs = wz_heap::test_heap::uncounted(test_runner::threads);
     Some(objects.times(programs))
 }
 
@@ -2994,7 +2992,7 @@ impl Counts {
             advanced_publishers: each(advanced_publishers),
             advanced_subscribers: each(advanced_subscribers),
             #[cfg(feature = "object-pool")]
-            cancellation_tokens: cancellation_tokens.map(each),
+            cancellation_tokens: each(cancellation_tokens),
         }
     }
 }
@@ -3535,8 +3533,21 @@ enum Decided {
     /// The log reached is not the one held still when the lock was taken: asked again.
     #[cfg(feature = "log-sink")]
     Moved,
-    /// The context taken, to be let go of, and whether its log was reached until now.
-    Released(Option<NonNull<Context>>, bool),
+    /// The context taken, to be let go of.
+    Released(Taken),
+}
+
+/// What a release took under the lock of the context, let go of once nothing is held.
+#[cfg(feature = "object-pool")]
+#[derive(Default)]
+struct Taken {
+    /// What the process's instruments let go of, which lies in the context's block.
+    #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+    instruments: Option<Released>,
+    context: Option<NonNull<Context>>,
+    /// Whether the context's log was reached until now.
+    #[cfg(feature = "log-sink")]
+    reached: bool,
 }
 
 /// [`release`] of the context `reserved` holds, the count of sessions let go of by `rows`, which
@@ -3559,19 +3570,23 @@ fn release_in(reserved: &impl Holder, rows: impl FnOnce() -> bool) -> bool {
     };
     #[cfg(not(feature = "log-sink"))]
     let decided = reserved.hold(|reserved| reserved.decide_release(&mut rows));
-    let Decided::Released(context, reached) = decided else {
+    let Decided::Released(taken) = decided else {
         return false;
     };
     // After the lock, holding nothing, as a thread that reached the log may take the lock before
     // it lets go of the log.
     #[cfg(feature = "log-sink")]
-    if reached {
+    if taken.reached {
         attached.wait_for_pins();
     }
-    #[cfg(not(feature = "log-sink"))]
-    let _ = reached;
+    // The drops of the program's clocks, which may call any door: after the lock, before the block
+    // they lie in goes.
+    #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+    if let Some(instruments) = taken.instruments {
+        instruments.let_go();
+    }
     // Freed after the lock, as nothing let go under it may take it again.
-    if let Some(context) = context {
+    if let Some(context) = taken.context {
         // SAFETY: the context was held, so laid, no reservation holds it after the take, and no
         // thread reaches its log any longer.
         unsafe { Context::let_go(context) }
@@ -3630,7 +3645,7 @@ mod tests {
     /// thread), or a scaling that leaves a count as it was.
     #[test]
     fn the_test_binary_reserves_the_builds_counts_for_each_test_at_once() {
-        let programs = crate::test_heap::uncounted(test_runner::threads);
+        let programs = wz_heap::test_heap::uncounted(test_runner::threads);
         assert!(programs >= 1, "a runner runs one test at least");
         let built = LEAST_PLAN.expect("the least counts make pools");
         for kind in [Kind::Config, Kind::Sample, Kind::Encoding] {
@@ -3654,7 +3669,7 @@ mod tests {
             advanced_publishers: 23,
             advanced_subscribers: 24,
             #[cfg(feature = "object-pool")]
-            cancellation_tokens: Some(25),
+            cancellation_tokens: 25,
         };
         assert_eq!(
             one.times(3),
@@ -3671,7 +3686,7 @@ mod tests {
                 advanced_publishers: 69,
                 advanced_subscribers: 72,
                 #[cfg(feature = "object-pool")]
-                cancellation_tokens: Some(75),
+                cancellation_tokens: 75,
             }
         );
         assert_eq!(
@@ -3845,34 +3860,26 @@ mod tests {
     }
 
     /// The cancellation tokens a program states are its own, for all sessions together, zero for
-    /// none; a program whose counts end before them holds one for each get its sessions hold
-    /// pending, and its tokens have a pool of their own, of slots of a token's lodging. Turned red
-    /// by a count left unread for the gets' (`resolve`), or a pool the tokens do not have
-    /// (`Plan::listed`).
+    /// none, in a pool of their own, of slots of a token's lodging. Turned red by a count left
+    /// unread for the gets' (`resolve`), or a pool the tokens do not have (`Plan::listed`).
     #[cfg(all(feature = "object-pool", feature = "query"))]
     #[test]
-    fn a_programs_tokens_are_as_stated_or_one_for_each_pending_get() {
-        let unstated = Counts {
-            sessions: 2,
-            gets: 2,
-            cancellation_tokens: None,
-            ..counts()
-        };
-        let objects = resolve(&unstated, &BOUNDED).expect("every count is bounded");
-        assert_eq!(objects.cancellation_tokens, Some(objects.gets));
+    fn a_programs_tokens_are_as_stated() {
         for stated in [0, 5] {
             let objects = resolve(
                 &Counts {
-                    cancellation_tokens: Some(stated),
-                    ..unstated
+                    sessions: 2,
+                    gets: 2,
+                    cancellation_tokens: stated,
+                    ..counts()
                 },
                 &BOUNDED,
             )
             .expect("every count is bounded");
-            assert_eq!(objects.cancellation_tokens, Some(stated));
+            assert_eq!(objects.cancellation_tokens, stated);
         }
         let plan = Plan::of(&Counts {
-            cancellation_tokens: Some(3),
+            cancellation_tokens: 3,
             ..Counts::NONE
         })
         .expect("three tokens are a plan");
@@ -3907,7 +3914,7 @@ mod tests {
             advanced_publishers: 1,
             advanced_subscribers: 1,
             #[cfg(feature = "object-pool")]
-            cancellation_tokens: Some(16),
+            cancellation_tokens: 16,
         };
         let objects = resolve(&stated, &UNBOUNDED).expect("every count is stated");
         assert_eq!(
@@ -3924,11 +3931,7 @@ mod tests {
         assert_eq!(objects.payload_bytes, 11);
         assert_eq!(objects.encodings, 12);
         #[cfg(feature = "object-pool")]
-        assert_eq!(
-            objects.cancellation_tokens,
-            Some(16),
-            "for all sessions together"
-        );
+        assert_eq!(objects.cancellation_tokens, 16, "for all sessions together");
     }
 
     /// A bounded count left at zero whose limit holds no bound is refused, in a build that has an

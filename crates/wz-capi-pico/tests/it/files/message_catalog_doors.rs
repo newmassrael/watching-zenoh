@@ -93,8 +93,15 @@ fn each_entry_reads_back_as_the_catalog_states_it() {
     let mut owned = catalog(SYNTHETIC).expect("the synthetic catalog is read");
     let this = unsafe { zext_message_catalog_loan(&owned) };
     unsafe {
-        assert_eq!(zext_message_catalog_len(this), 2);
-        assert_eq!(zext_message_catalog_get_supervision_start_delay(this), 750);
+        let mut len = 0usize;
+        assert_eq!(zext_message_catalog_get_len(this, &mut len), Z_OK);
+        assert_eq!(len, 2);
+        let mut delay = 0u32;
+        assert_eq!(
+            zext_message_catalog_get_supervision_start_delay(this, &mut delay),
+            Z_OK
+        );
+        assert_eq!(delay, 750);
 
         let mut index = usize::MAX;
         let key = CString::new("demo/catalog/map").unwrap();
@@ -121,16 +128,16 @@ fn each_entry_reads_back_as_the_catalog_states_it() {
             ZEXT_ERR_NOT_FOUND
         );
 
-        assert_eq!(
-            zext_message_catalog_get_direction(this, POSE, NORTH),
-            ZEXT_MESSAGE_PUBLISHES
-        );
-        assert_eq!(
-            zext_message_catalog_get_direction(this, POSE, SOUTH),
-            ZEXT_MESSAGE_SUBSCRIBES
-        );
-        assert_eq!(zext_message_catalog_get_direction(this, POSE, 7), 0);
-        assert_eq!(zext_message_catalog_get_direction(this, 7, NORTH), 0);
+        for (index, node, answer) in [
+            (POSE, NORTH, (Z_OK, ZEXT_MESSAGE_PUBLISHES)),
+            (POSE, SOUTH, (Z_OK, ZEXT_MESSAGE_SUBSCRIBES)),
+            (POSE, 7, (Z_EINVAL, 0)),
+            (7, NORTH, (Z_EINVAL, 0)),
+        ] {
+            let mut direction = 9;
+            let code = zext_message_catalog_get_direction(this, index, node, &mut direction);
+            assert_eq!((code, direction), answer, "message {index}, node {node}");
+        }
     }
 
     let (rc, pose) = entry(&owned, POSE);
@@ -208,7 +215,18 @@ fn a_refused_catalog_is_a_code_and_a_reason_that_names_the_rule() {
             Z_EINVAL
         );
         assert!(!zext_internal_message_catalog_check(&this));
-        assert_eq!(zext_message_catalog_len(std::ptr::null()), 0);
+        let mut len = 9usize;
+        assert_eq!(
+            zext_message_catalog_get_len(std::ptr::null(), &mut len),
+            Z_ERR_NULL
+        );
+        assert_eq!(len, 0, "a refused read writes zero");
+        let mut delay = 9u32;
+        assert_eq!(
+            zext_message_catalog_get_supervision_start_delay(std::ptr::null(), &mut delay),
+            Z_ERR_NULL
+        );
+        assert_eq!(delay, 0, "a refused read writes zero");
     }
 }
 
@@ -468,11 +486,10 @@ mod e2e {
                 "west's bound slot"
             );
             let mut slot_sender = 0u64;
-            assert!(zext_e2e_receiver_get_slot_sender(
-                zext_e2e_receiver_loan(&rx),
-                0,
-                &mut slot_sender
-            ));
+            assert_eq!(
+                zext_e2e_receiver_get_slot_sender(zext_e2e_receiver_loan(&rx), 0, &mut slot_sender),
+                Z_OK
+            );
             assert_eq!(
                 slot_sender, 0x309,
                 "east's slot is bound before its first frame"
@@ -517,8 +534,9 @@ mod supervision {
     use wz_capi_pico::stream_supervision::*;
     use wz_capi_pico::time_base::{
         zext_loaned_time_base_t, zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan,
-        zext_time_base_move, zext_time_base_new, zext_time_base_t,
+        zext_time_base_move, zext_time_base_new_in, zext_time_base_storage_size, zext_time_base_t,
     };
+    use wz_host_test_support::program_storage::ProgramStorage;
 
     /// The program's model time in milliseconds, which its time base hands over as nanoseconds.
     struct ModelClock(AtomicU32);
@@ -536,15 +554,10 @@ mod supervision {
             drop: None,
         };
         unsafe {
+            let storage = ProgramStorage::leaked(zext_time_base_storage_size);
             let mut made: zext_owned_time_base_t = std::mem::zeroed();
             assert_eq!(
-                zext_time_base_new(
-                    &mut made,
-                    Box::leak(Box::new(
-                        wz_capi_pico::time_base::zext_time_base_storage_t::new()
-                    )),
-                    &calls
-                ),
+                zext_time_base_new_in(&mut made, storage.at(), storage.bytes(), &calls),
                 Z_OK
             );
             made
@@ -566,8 +579,7 @@ mod supervision {
 
     struct Supervisor {
         owned: zext_owned_stream_supervisor_t,
-        _slots: Box<[zext_stream_slot_t; 4]>,
-        _values: Box<[u8; 64]>,
+        _storage: ProgramStorage,
     }
 
     fn supervisor(
@@ -575,16 +587,17 @@ mod supervision {
         time_base: *const zext_loaned_time_base_t,
         losses: &Losses,
     ) -> Supervisor {
-        let mut slots: Box<[zext_stream_slot_t; 4]> = Box::new(unsafe { std::mem::zeroed() });
-        let mut values = Box::new([0u8; 64]);
         unsafe {
+            let mut len = 0;
+            assert_eq!(zext_stream_supervisor_storage_size(4, 16, &mut len), Z_OK);
+            let storage = ProgramStorage::holding(len, 1);
             let mut owned: zext_owned_stream_supervisor_t = std::mem::zeroed();
             assert_eq!(
-                zext_stream_supervisor_new(
+                zext_stream_supervisor_new_in(
                     &mut owned,
-                    slots.as_mut_ptr(),
-                    slots.len(),
-                    values.as_mut_ptr(),
+                    storage.at(),
+                    storage.bytes(),
+                    4,
                     16,
                     start_delay_ms,
                     time_base,
@@ -614,8 +627,7 @@ mod supervision {
             );
             Supervisor {
                 owned,
-                _slots: slots,
-                _values: values,
+                _storage: storage,
             }
         }
     }
@@ -625,7 +637,11 @@ mod supervision {
         let _program = crate::programs::admit();
         let mut owned = catalog(SYNTHETIC).expect("read");
         let this = unsafe { zext_message_catalog_loan(&owned) };
-        let delay = unsafe { zext_message_catalog_get_supervision_start_delay(this) };
+        let mut delay = 0;
+        assert_eq!(
+            unsafe { zext_message_catalog_get_supervision_start_delay(this, &mut delay) },
+            Z_OK
+        );
         let clock = ModelClock(AtomicU32::new(1_000));
         let (by_catalog, by_hand) = (Losses::default(), Losses::default());
         let mut program_time = time_base(&clock);

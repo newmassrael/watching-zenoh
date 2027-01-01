@@ -170,7 +170,14 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     #[cfg(feature = "sample-verdict")]
     engine.push(("sample_judge", offset_of!(Engine, sample_judge)));
     engine.push(("sending_on", offset_of!(Engine, sending_on)));
-    #[cfg(all(feature = "threads", feature = "push", feature = "tx-held-wait"))]
+    #[cfg(all(wz_session_turns, feature = "session-counts"))]
+    engine.push(("kept_out", offset_of!(Engine, kept_out)));
+    #[cfg(all(
+        feature = "threads",
+        feature = "push",
+        feature = "tx-held-wait",
+        not(wz_session_turns)
+    ))]
     engine.push(("declares_run", offset_of!(Engine, declares_run)));
     #[cfg(wz_send_lock)]
     engine.push(("send_lock", offset_of!(Engine, send_lock)));
@@ -187,6 +194,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
         all(wz_leaders, any(feature = "listen", feature = "group"))
     ))]
     engine.push(("waits_moved", offset_of!(Engine, waits_moved)));
+    #[cfg(all(feature = "listen", wz_links_lent))]
+    engine.push(("buffer_awaited", offset_of!(Engine, buffer_awaited)));
     #[cfg(any(feature = "listen", feature = "group"))]
     engine.push(("quiet", offset_of!(Engine, quiet)));
     #[cfg(wz_leaders)]

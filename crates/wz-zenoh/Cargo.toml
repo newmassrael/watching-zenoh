@@ -309,13 +309,13 @@ program-driver = ["engine-coop"]
 # A wz-only door, not upstream's: `Config::set_transport`, which opens every link of the session
 # over a transport the program supplies (`ProgramTransport`, in `config`) in place of the
 # system's sockets, as the pico ABI's `zext_config_set_transport` and the zenoh-c ABI's
-# `wz_capi_c_config_transport` do, over the one port every ABI makes (`wz-capi-coop`'s
+# `wz_capi_c_config_set_transport` do, over the one port every ABI makes (`wz-capi-coop`'s
 # `program_port`). It is off by default for the reason `link-restriction` is. The door is the
 # cooperative engine's, so the feature names that engine.
 app-transport = ["engine-coop", "wz-capi-coop/app-transport", "wz-session-core/app-link"]
 # A wz-only door, not upstream's: `Config::set_time_base`, which runs every timer of the session
 # on a time the program supplies (`TimeBase`, in `config`) in place of the system's clock, as the
-# pico ABI's `zext_config_set_time_base` and the zenoh-c ABI's `wz_capi_c_config_time_base` do,
+# pico ABI's `zext_config_set_time_base` and the zenoh-c ABI's `wz_capi_c_config_set_time_base` do,
 # over the one time base every ABI holds (`wz-node-time`'s `time_base`). Off by default for the
 # reason `app-transport` is, and the cooperative engine's in the same way.
 time-base = [

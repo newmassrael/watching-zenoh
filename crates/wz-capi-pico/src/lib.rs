@@ -543,7 +543,7 @@ pub mod c_enum;
 // in a build with `capability-query`, which the MCU presets leave out.
 #[cfg(feature = "capability-query")]
 pub mod capability;
-// The conformance digest of this build (decision C15), handed out by `zext_conformance_digest`:
+// The conformance digest of this build (decision C15), handed out by `zext_library_get_conformance_digest`:
 // a wz door (`zext.h`) in a build with `conformance-digest`, which the zenoh-pico preset leaves out,
 // and read by an open table, which names the build that made it.
 #[cfg(any(feature = "conformance-digest", feature = "open-table"))]
@@ -551,7 +551,7 @@ pub mod conformance;
 // What the cooperative engine is given by the system the build runs on.
 mod coop_host;
 pub mod revision;
-// Which library a program runs on (`zext_version_info`), in every build, and with
+// Which library a program runs on (`zext_library_get_version_info`), in every build, and with
 // `capability-query` whether it was built with a capability (`zext_capability_present`).
 pub mod version_info;
 // pico implements the token only with both the unstable API and the query plane: its
@@ -711,9 +711,14 @@ pub mod get;
 // plane.
 #[cfg(feature = "query")]
 pub mod get_end;
-// What became of each send of a get, link by link, in an array the program owns (the report of
-// `zext_get`'s options).
-#[cfg(feature = "query")]
+// What became of each send of a get or a write, link by link, in an array the program owns (the
+// report of `zext_get`'s options and of a write's).
+#[cfg(any(
+    feature = "query",
+    feature = "publication-options",
+    feature = "publish-retry",
+    feature = "switch-doors"
+))]
 pub mod link_report;
 // The node a get is addressed to by its zenoh id (`zext_get`'s destination), refused while the
 // session's `targeted-query` policy is off.
@@ -758,14 +763,19 @@ mod last_timestamp;
 // door that borrows the program's memory is built.
 #[cfg(any(
     feature = "advanced-lent-storage",
+    feature = "app-transport",
+    feature = "e2e-supervision",
+    feature = "entropy-source",
     feature = "memory-provider",
     feature = "object-pool-region",
     feature = "placed-channels",
     feature = "scout",
     feature = "scout-mcu",
+    feature = "time-base",
     all(
         not(wz_additional_apart),
         any(
+            feature = "instance-key",
             feature = "message-payload",
             feature = "replay-cache",
             feature = "transfer-receiver"
@@ -857,7 +867,10 @@ pub mod liveliness;
 pub mod locality;
 pub mod matching;
 mod object;
-// What an open is for: the session it opens, or the plan of one.
+// What an open of a config takes, asked of the open's own path for the doors that answer it.
+#[cfg(wz_open_measured)]
+mod open_measure;
+// What an open is for: the session it opens, or the measure of one.
 mod open_purpose;
 #[cfg(feature = "peer-slots")]
 pub mod peer_slots;
@@ -1076,19 +1089,13 @@ mod sim_world;
     feature = "time-base",
     feature = "config-policy",
     any(
+        feature = "replay-cache",
         all(
             feature = "multi-thread",
             feature = "transfer-endpoint",
             feature = "publication-fallback",
             feature = "face-send-places",
             feature = "link-peer"
-        ),
-        all(
-            feature = "segment-sender",
-            feature = "transfer-sender",
-            feature = "replay-cache",
-            feature = "link-facts",
-            feature = "config-limits"
         )
     )
 ))]
@@ -1102,7 +1109,7 @@ mod scout_world;
 #[cfg(all(test, feature = "time-base"))]
 #[cfg_attr(not(any(feature = "scout", feature = "scout-mcu")), allow(dead_code))]
 mod world_time;
-// The answers of the library's caches to a peer that stops reading, over the simulated world.
+// What an advanced publisher's cache answers over the simulated world, and what its subscriber hears.
 #[cfg(all(
     test,
     not(wz_additional_apart),
@@ -1177,6 +1184,10 @@ mod link_lease_world;
     feature = "query"
 ))]
 mod send_failure_world;
+// The storage of a door as short by a byte, for the tests of the doors that lay an object in one.
+#[cfg(test)]
+#[path = "../tests/support/short_storage.rs"]
+mod short_storage;
 // Why a call of a session of the simulated world failed: a limit, a state, a key, a link lost.
 #[cfg(all(
     test,
@@ -1254,8 +1265,11 @@ pub mod e2e_verdict;
 ))]
 mod door_reads;
 // The structs the doors write into memory the program sized: each starts with its size. Every
-// build has one such door, `zext_version_info`.
+// build has one such door, `zext_library_get_version_info`.
 mod sized;
+// The base of each of them and of those read (`sized_in`): the port's table, which the library of the
+// additional features compiles from its file, so a door names it by one path in both.
+use wz_capi_port::struct_bases;
 // The structs the doors read from memory the program sized: each starts with its size. Which
 // features have such a door is the build script's to say (`READS_SIZED`).
 #[cfg(any(

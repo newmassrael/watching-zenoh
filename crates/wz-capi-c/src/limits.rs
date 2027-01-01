@@ -39,7 +39,7 @@ use crate::session::session_handle;
 /// `session` must be null or a valid loaned session; `out` must be null or valid
 /// for one `usize` write.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_session_max_message_bytes(
+pub unsafe extern "C" fn wz_capi_c_session_get_max_message_bytes(
     session: *const z_loaned_session_t,
     out: *mut usize,
 ) -> ZResult {
@@ -66,12 +66,12 @@ mod tests {
     fn the_door_refuses_nulls_without_writing() {
         let mut got = 7usize;
         // SAFETY: null session, valid out.
-        let rc = unsafe { wz_capi_c_session_max_message_bytes(std::ptr::null(), &mut got) };
+        let rc = unsafe { wz_capi_c_session_get_max_message_bytes(std::ptr::null(), &mut got) };
         assert_eq!(rc, Z_ENULL);
         assert_eq!(got, 7, "a refused call must not write");
         // SAFETY: null out.
         let rc = unsafe {
-            wz_capi_c_session_max_message_bytes(
+            wz_capi_c_session_get_max_message_bytes(
                 std::ptr::NonNull::<z_loaned_session_t>::dangling().as_ptr(),
                 std::ptr::null_mut(),
             )

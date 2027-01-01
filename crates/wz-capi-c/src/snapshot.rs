@@ -27,7 +27,7 @@
 
 use std::ffi::c_void;
 
-use wz_node_time::observation::snapshot;
+use wz_node_time::observation::snapshot::{self, DropFn};
 use wz_node_time::observation::Refusal;
 
 use crate::abi::z_loaned_session_t;
@@ -35,24 +35,26 @@ use crate::ffi::guarded;
 use crate::result::{ZResult, WZ_CAPI_C_E_FULL, Z_EGENERIC, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 
-/// What a source writes: the readings it has, and which of them it has.
-///
-/// `available` is the bits `WZ_CAPI_C_SNAPSHOT_HAS_CPU`, `_HAS_HEAP` and `_HAS_TASKS`; a field
-/// whose bit is clear is not read, whatever the source left in it.
+/// The parts of a reading a source answers, the `WZ_CAPI_C_SNAPSHOT_HAS_*` bits below.
 #[allow(non_camel_case_types)]
-pub type wz_capi_c_resource_reading_t = snapshot::ResourceReadingC;
+pub type wz_capi_c_snapshot_parts_t = u16;
 
-/// The program's resource source: fills `out` and returns 0, or returns anything else when it
+/// The source answers the CPU use.
+pub const WZ_CAPI_C_SNAPSHOT_HAS_CPU: wz_capi_c_snapshot_parts_t = snapshot::AVAILABLE_CPU;
+/// The source answers the heap.
+pub const WZ_CAPI_C_SNAPSHOT_HAS_HEAP: wz_capi_c_snapshot_parts_t = snapshot::AVAILABLE_HEAP;
+/// The source answers the task count.
+pub const WZ_CAPI_C_SNAPSHOT_HAS_TASKS: wz_capi_c_snapshot_parts_t = snapshot::AVAILABLE_TASKS;
+
+/// What a source writes: the readings it has, and which of them it has. A field whose bit of
+/// `available` is clear is not read, whatever the source left in it.
+#[allow(non_camel_case_types)]
+pub type wz_capi_c_resource_reading_t = snapshot::SourceReading;
+
+/// The program's resource source: fills `out` and returns `Z_OK`, or returns any other code when it
 /// cannot answer at all, which takes the snapshot with no part available.
 #[allow(non_camel_case_types)]
 pub type wz_capi_c_snapshot_source_fn = snapshot::SourceFn;
-
-/// The source answers the CPU use.
-pub const WZ_CAPI_C_SNAPSHOT_HAS_CPU: u8 = snapshot::AVAILABLE_CPU;
-/// The source answers the heap.
-pub const WZ_CAPI_C_SNAPSHOT_HAS_HEAP: u8 = snapshot::AVAILABLE_HEAP;
-/// The source answers the task count.
-pub const WZ_CAPI_C_SNAPSHOT_HAS_TASKS: u8 = snapshot::AVAILABLE_TASKS;
 
 /// This ABI's code for a refusal of the snapshot doors.
 fn code(refusal: Refusal) -> ZResult {
@@ -66,30 +68,44 @@ fn code(refusal: Refusal) -> ZResult {
 /// null `read`. With none set, a snapshot is still taken, with the message counts and no part of
 /// the platform's available.
 ///
+/// The library takes `read`, `drop` and `context` as one closure: `drop`, which may be null, runs
+/// once with `context`, after the last read has returned, when another source takes its place or it
+/// is cleared, or before this returns for a null `read`. It runs with no lock of the library held.
+/// A source may set another, or clear itself, from inside its read.
+///
 /// # Safety
-/// `read` must be safe to call from the thread that calls `wz_capi_c_snapshot_poll` for as long
-/// as it is set, and `context` must stay valid as long.
+/// `read` and `drop` must be safe to call with `context` from any thread, and `context` valid,
+/// until `drop` has run; without one, until no read runs after the source was let go of.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_snapshot_set_source(
     read: Option<wz_capi_c_snapshot_source_fn>,
+    drop: Option<DropFn>,
     context: *mut c_void,
 ) -> ZResult {
     guarded(|| {
         // SAFETY: the caller's contract.
-        unsafe { snapshot::set_source(read, context) };
+        unsafe { snapshot::set_source(read, drop, context) };
         Z_OK
     })
 }
 
 /// Take a snapshot if the build's period has passed since the last, of the session `session`'s
-/// received messages and whatever the source answers. 1 when one was taken, 0 when none was due,
-/// `Z_ENULL` for a null or closed session. The first call takes one.
+/// received messages and whatever the source answers, and write to `out_taken`, which may be null,
+/// whether one was. `Z_ENULL` for a null or closed session; false on every error. The first call
+/// takes one.
 ///
 /// # Safety
-/// `session` is a loaned session of this library, or null.
+/// `session` is a loaned session of this library, or null; `out_taken` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_snapshot_poll(session: *const z_loaned_session_t) -> ZResult {
+pub unsafe extern "C" fn wz_capi_c_snapshot_poll(
+    session: *const z_loaned_session_t,
+    out_taken: *mut bool,
+) -> ZResult {
     guarded(|| {
+        if !out_taken.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe { *out_taken = false };
+        }
         // SAFETY: the caller's contract.
         let Some(handle) = (unsafe { session_handle(session) }) else {
             return Z_ENULL;
@@ -100,14 +116,19 @@ pub unsafe extern "C" fn wz_capi_c_snapshot_poll(session: *const z_loaned_sessio
             return crate::result::Z_EGENERIC;
         }
         // What the receive paths of the session's faces have counted, as its engine reads them.
-        ZResult::from(snapshot::poll(|| handle.message_reading()))
+        let taken = snapshot::poll(|| handle.message_reading());
+        if !out_taken.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe { *out_taken = taken };
+        }
+        Z_OK
     })
 }
 
 /// The most bytes `wz_capi_c_snapshot_read` writes: the size of a snapshot of the build's
 /// `SNAPSHOT_HISTOGRAM_BUCKETS`, which a record of fewer buckets stays under.
 #[no_mangle]
-pub extern "C" fn wz_capi_c_snapshot_size() -> usize {
+pub extern "C" fn wz_capi_c_snapshot_get_size() -> usize {
     snapshot::size()
 }
 
@@ -116,7 +137,7 @@ pub extern "C" fn wz_capi_c_snapshot_size() -> usize {
 /// layout version, size and bucket count, so a reader of an older build can tell a newer one, and
 /// reads the count from there.
 /// `Z_EGENERIC` before the first snapshot, `WZ_CAPI_C_E_FULL` when `capacity` is less than
-/// `wz_capi_c_snapshot_size`, `Z_ENULL` for a null `out` or `length`.
+/// `wz_capi_c_snapshot_get_size`, `Z_ENULL` for a null `out` or `length`.
 ///
 /// # Safety
 /// `out` is writable for `capacity` bytes and `length` for one `size_t`.
@@ -147,11 +168,50 @@ pub unsafe extern "C" fn wz_capi_c_snapshot_read(
 mod tests {
     use super::*;
 
+    /// A source is taken with its drop, which runs once as the next takes its place, and at once
+    /// for one with no read. Turned red by a door that hands on no drop.
+    #[test]
+    fn a_source_is_dropped_as_it_leaves() {
+        unsafe extern "C" fn answers_nothing(
+            _out: *mut wz_capi_c_resource_reading_t,
+            _context: *mut c_void,
+        ) -> ZResult {
+            Z_EGENERIC
+        }
+        unsafe extern "C" fn count_a_drop(context: *mut c_void) {
+            // SAFETY: one of the test's locals.
+            unsafe { *context.cast::<u32>() += 1 };
+        }
+        let (mut held, mut unread) = (0u32, 0u32);
+        // SAFETY: a read and a drop safe from any thread, whose contexts are locals dropped before
+        // the test returns.
+        unsafe {
+            let read: wz_capi_c_snapshot_source_fn = answers_nothing;
+            let (held, unread) = (&raw mut held, &raw mut unread);
+            let set = |read, context: *mut u32| {
+                wz_capi_c_snapshot_set_source(read, Some(count_a_drop), context.cast())
+            };
+            assert_eq!(set(Some(read), held), Z_OK);
+            assert_eq!(*held, 0, "CONTROL: held");
+            assert_eq!(set(None, unread), Z_OK);
+            assert_eq!((*held, *unread), (1, 1));
+        }
+    }
+
     #[test]
     fn a_null_session_and_null_outputs_are_refused_without_a_write() {
         // SAFETY: the nulls are what the doors refuse.
         unsafe {
-            assert_eq!(wz_capi_c_snapshot_poll(std::ptr::null()), Z_ENULL);
+            let mut taken = true;
+            assert_eq!(
+                wz_capi_c_snapshot_poll(std::ptr::null(), &mut taken),
+                Z_ENULL
+            );
+            assert!(!taken, "a refused poll took none");
+            assert_eq!(
+                wz_capi_c_snapshot_poll(std::ptr::null(), std::ptr::null_mut()),
+                Z_ENULL
+            );
             let mut length = 5usize;
             assert_eq!(
                 wz_capi_c_snapshot_read(std::ptr::null_mut(), 0, &mut length),
@@ -176,6 +236,6 @@ mod tests {
         // either way nothing was written.
         assert!(rc == Z_EGENERIC || rc == WZ_CAPI_C_E_FULL, "{rc}");
         assert_eq!(length, 0);
-        assert!(wz_capi_c_snapshot_size() > 4);
+        assert!(wz_capi_c_snapshot_get_size() > 4);
     }
 }

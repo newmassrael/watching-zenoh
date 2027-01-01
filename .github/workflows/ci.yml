@@ -3527,6 +3527,12 @@ jobs:
           # Saved on failure, as every saver here is (see the `ci` job's).
           cache-on-failure: true
 
+      - name: Fetch the workspace's crates
+        # A test builds the demo it drives in the features it drives it with, and it runs in a network
+        # with no way out (`scripts/lib/guarded-test.sh`): a crate only those features name has to be
+        # here before, which a registry no cache restored does not hold.
+        run: cargo fetch --locked
+
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 

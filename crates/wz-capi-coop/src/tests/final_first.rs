@@ -1155,7 +1155,7 @@ fn a_put_that_waits_for_the_end_keeps_the_other_links_alive() {
         assert_eq!(world.put(&long, CongestionControl::Block), Ok(0));
         let took_ms = (world.sim.clock().now_us() - started) / 1_000;
         assert!(took_ms > LEASE_MS, "CONTROL: {took_ms} ms");
-        world.sim.keeps_alive(0, started, LEASE_MS);
+        world.sim.keeps_alive(0, started, LEASE_MS, 0);
         world.sim.rest(&world.engine);
         world.judged();
         assert!(world.carries(&long, true, true), "seed {seed:#x}");
@@ -1197,7 +1197,7 @@ fn a_put_that_waits_for_the_end_keeps_a_link_of_a_shorter_lease() {
         assert_eq!(world.put(&long, CongestionControl::Block), Ok(0));
         let took_ms = (world.sim.clock().now_us() - started) / 1_000;
         assert!(took_ms > 3 * LEASE_MS, "CONTROL: {took_ms} ms");
-        world.sim.keeps_alive(0, started, LEASE_MS);
+        world.sim.keeps_alive(0, started, LEASE_MS, 0);
         world.sim.rest(&world.engine);
         world.judged();
         assert!(world.carries(&long, true, true), "seed {seed:#x}");

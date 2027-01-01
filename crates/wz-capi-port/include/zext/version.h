@@ -57,8 +57,8 @@ extern "C" {
  * compile time, info.revision >= N at run time.
  *
  * Both are what the program was compiled against. What it runs on is
- * answered by zext_version_info, below, whose description gives the check a
- * program makes at start-up.
+ * answered by zext_library_get_version_info, below, whose description gives
+ * the check a program makes at start-up.
  *
  * zext/revision.h, which this header includes, defines both. */
 
@@ -135,8 +135,8 @@ typedef uint32_t zext_capability_t;
 
 /* ================================================ types */
 
-/* Which library this is, as zext_version_info writes it. 24 bytes on a
- * 64-bit target, 20 on a 32-bit one. Since revision
+/* Which library this is, as zext_library_get_version_info writes it. 24 bytes
+ * on a 64-bit target, 16 on a 32-bit one. Since revision
  * @abi-revision(zext-final-form).
  *
  *   abi_major  the library's ABI major (ZEXT_ABI_MAJOR of its header)
@@ -148,7 +148,9 @@ typedef struct zext_version_info_t {
     uint32_t abi_major;
     uint32_t revision;
     zext_layout_t layout;
-    uint32_t reserved;
+#if SIZE_MAX > 0xFFFFFFFFu
+    uint8_t reserved[4]; /* zero */
+#endif
 } zext_version_info_t;
 
 /* ================================================ functions */
@@ -156,13 +158,13 @@ typedef struct zext_version_info_t {
 /* Which library the program runs on, written into out, whose struct_size the
  * program has set (zext.h, SIZED STRUCTS). Exported by every build of the
  * library, whatever its capabilities, so a program can always ask. Since
- * revision @abi-revision(zext-final-form).
+ * revision @abi-revision(names-of-the-getters).
  *
  * The check a program makes at start-up, before any other call of this
  * library:
  *
  *     zext_version_info_t info = {.struct_size = sizeof info};
- *     if (zext_version_info(&info) != Z_OK
+ *     if (zext_library_get_version_info(&info) != Z_OK
  *         || info.abi_major != ZEXT_ABI_MAJOR
  *         || info.revision < ZEXT_ABI_REVISION
  *         || info.layout != ZEXT_LAYOUT) {
@@ -178,8 +180,9 @@ typedef struct zext_version_info_t {
  * declares it.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL out; Z_EINVAL for a struct_size short of
- * the struct, nothing written. */
-ZEXT_API z_result_t ZEXT_CALL zext_version_info(zext_version_info_t *out);
+ * the base, nothing written. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_library_get_version_info(zext_version_info_t *out);
 
 /* Whether the library was built with the capability cap (a ZEXT_CAP_*). An
  * id this library does not know, 0 among them, answers false. A program that
@@ -201,17 +204,19 @@ ZEXT_API bool ZEXT_CALL zext_capability_present(zext_capability_t cap);
  * value), so a
  * tester holding a statement can tell whether this library is that build.
  * In a build with the conformance-digest capability (on in a build that
- * names nothing, off in the zenoh-pico preset). */
+ * names nothing, off in the zenoh-pico preset). Since revision
+ * @abi-revision(names-of-the-getters). */
 #if defined(ZEXT_FEATURE_CONFORMANCE_DIGEST) && ZEXT_FEATURE_CONFORMANCE_DIGEST == 1
-ZEXT_API const char *ZEXT_CALL zext_conformance_digest(void);
+ZEXT_API const char *ZEXT_CALL zext_library_get_conformance_digest(void);
 #endif
 
 /* The type of each function above, for a program that looks the function up in
  * a library it loads itself (GetProcAddress, dlsym): declared in every build,
  * as a type is. Since revision @abi-revision(zext-final-form). */
-typedef z_result_t (ZEXT_CALL *zext_pfn_version_info_t)(zext_version_info_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_library_get_version_info_t)(
+    zext_version_info_t *out);
 typedef bool (ZEXT_CALL *zext_pfn_capability_present_t)(zext_capability_t cap);
-typedef const char *(ZEXT_CALL *zext_pfn_conformance_digest_t)(void);
+typedef const char *(ZEXT_CALL *zext_pfn_library_get_conformance_digest_t)(void);
 
 #ifdef __cplusplus
 }

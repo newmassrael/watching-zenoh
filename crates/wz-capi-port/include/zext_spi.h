@@ -20,18 +20,17 @@
  * zext_interface_after_answer,
  * zext_interface_tell_subscriber_first and
  * zext_interface_cancellation_token_new the replay cache, the
- * zext_interface_time_base_* functions the time base, and
- * zext_interface_call the record of why a call failed.
+ * zext_interface_time_base_* functions the time base,
+ * zext_interface_warn the log handed to a program's sink and a transfer
+ * endpoint, and zext_interface_call the record of why a call failed.
  *
  * Each struct but zext_after_answer_t and zext_after_answer_link_t, whose
  * sizes are fixed for good, is
  * sized (zext.h, SIZED STRUCTS): the caller sets struct_size to the size of
- * the struct it was compiled with; the library refuses a
- * struct smaller than its own version's with Z_EINVAL and writes nothing, and
- * otherwise writes the fields of its version and sets struct_size to the
- * bytes it wrote; a field its struct's paragraph names as written by
- * struct_size is written only into a struct whose struct_size covers it, and
- * read only where the struct_size written covers it. Nothing one side
+ * the struct it was compiled with; the library refuses a struct_size short of
+ * the struct's base with Z_EINVAL and writes nothing, and otherwise writes the
+ * fields struct_size covers and sets it to the bytes it wrote, so a field added
+ * later is read only where the struct_size written covers it. Nothing one side
  * allocates is freed by the other.
  *
  * ONE LIBRARY OR TWO. The functions of the additional features are in this
@@ -46,7 +45,7 @@
  * hands a function stays the program's); no object of a language runtime (a
  * FILE, a heap block of one C runtime to be freed by another)
  * crosses; and the version of the interface is asked, by the loader through
- * zext_interface_major_2 and at run time through zext_additional_interface.
+ * zext_interface_major_3 and at run time through zext_additional_interface.
  */
 
 #ifndef ZEXT_SPI_H
@@ -69,21 +68,22 @@ extern "C" {
 /* ================================================ constants */
 
 /* The version of the extension interface (zext_interface_version,
- * zext_interface_major_2, zext_additional_interface). The major moves when a
+ * zext_interface_major_3, zext_additional_interface). The major moves when a
  * function or a field changes meaning or goes, the minor when one is added,
  * a field always at the end of its struct: a caller written against major M
  * and minor N runs over a library of major M and minor N or later. */
-#define ZEXT_INTERFACE_MAJOR 2
-#define ZEXT_INTERFACE_MINOR 1
+#define ZEXT_INTERFACE_MAJOR 3
+#define ZEXT_INTERFACE_MINOR 0
 
-/* role of zext_interface_call, since revision
+/* The role of a call zext_interface_call runs, since revision
  * @abi-revision(apart-doors-tell-their-cause). */
+typedef uint8_t zext_interface_call_role_t;
 /* the body is a call the program made */
-#define ZEXT_INTERFACE_CALL_PROGRAM 0u
+#define ZEXT_INTERFACE_CALL_PROGRAM ((zext_interface_call_role_t)0)
 /* the body is a step of the program's call */
-#define ZEXT_INTERFACE_CALL_STEP 1u
+#define ZEXT_INTERFACE_CALL_STEP ((zext_interface_call_role_t)1)
 /* the body is a call whose answer is not the program's */
-#define ZEXT_INTERFACE_CALL_ASIDE 2u
+#define ZEXT_INTERFACE_CALL_ASIDE ((zext_interface_call_role_t)2)
 
 /* awaits of zext_after_answer_t, what zext_interface_after_answer waits for
  * of a query. The values are plain literals, which an #if reads; their type
@@ -114,16 +114,22 @@ typedef uint32_t zext_after_answer_awaits_t;
 /* alone in the awaits of such a struct, which then waits for nothing: the call
  * asks for one more run of the struct in its context */
 #define ZEXT_AFTER_ANSWER_AGAIN 128u
+/* alone in awaits: the after waits for nothing, and the call exchanges the query
+ * its context names with the one query names. Since revision
+ * @abi-revision(kept-queries-in-a-line). */
+#define ZEXT_AFTER_ANSWER_LINE 512u
 
 /* ================================================ types */
 
-/* The version of the interface. 16 bytes on a 64-bit target, 12 on a 32-bit
+/* The version of the interface. 16 bytes on a 64-bit target, 8 on a 32-bit
  * one. */
 typedef struct zext_interface_version_t {
     size_t struct_size;
     uint16_t major;
     uint16_t minor;
-    uint32_t reserved; /* zero */
+#if SIZE_MAX > 0xFFFFFFFFu
+    uint8_t reserved[4]; /* zero */
+#endif
 } zext_interface_version_t;
 
 /* What the library says of a session, a closed one included (closed is then
@@ -149,7 +155,7 @@ typedef struct zext_interface_version_t {
  * A call that states what its flag says off is refused. targeted_publication
  * and link_peer_carried are written in a build with a transfer endpoint, the
  * function that reads them, and off in one without. 40 bytes on a 64-bit
- * target, 28 on a 32-bit one. Since revision
+ * target, 24 on a 32-bit one. Since revision
  * @abi-revision(facts-say-what-is-kept): this layout, with
  * entity_link_restriction and publisher_admission_retry. */
 typedef struct zext_session_facts_t {
@@ -165,7 +171,7 @@ typedef struct zext_session_facts_t {
     bool entity_link_restriction;
     bool publisher_admission_retry;
     bool link_peer_carried;
-    uint8_t reserved_tail[7]; /* zero */
+    uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } zext_session_facts_t;
 
 /* What the library says of the process's runtime: the rows its limits lend
@@ -195,8 +201,9 @@ typedef struct zext_runtime_facts_t {
 typedef struct zext_after_answer_t {
     void (ZEXT_CALL *run)(void *context);
     void *context;
-    void *reserved_next;     /* zero, then the library's */
-    uint32_t reserved_waits; /* zero, then the library's */
+    void *next;     /* zero, then the library's: the next that waits */
+    uint32_t waits; /* zero, then the library's: the queries waited for,
+                       a bit each */
     zext_after_answer_awaits_t awaits; /* ZEXT_AFTER_ANSWER_* */
 } zext_after_answer_t;
 
@@ -211,10 +218,14 @@ typedef struct zext_after_answer_link_t {
     uint64_t link;              /* written as it is taken: the link, by a number
                                    no other link of the session ever has. Of a
                                    put, its number, the caller's */
-    uint32_t reserved_words[4]; /* zero, then the library's */
-    void *reserved[2];          /* zero, then the library's. Of a put, the first
-                                   is NULL or its zext_send_report_t, set as
-                                   for zext_publisher_put */
+    void *report_or_thread; /* of a put, NULL or its zext_send_report_t, set as
+                               for zext_publisher_put; otherwise zero, then the
+                               library's: the thread its run is on */
+    void *run_of;           /* zero, then the library's: its run under way */
+    uint32_t filter;        /* zero, then the library's: the publisher's */
+    uint32_t place;         /* zero, then the library's: the link's */
+    uint32_t state;         /* zero, then the library's */
+    uint32_t request;       /* zero, then the library's: the query's id */
     uint32_t passes_from;       /* the number of the first put that passes the
                                    link over, zero for none: the caller's */
     uint32_t gives_up;          /* how many of the values kept for the link go
@@ -293,15 +304,38 @@ zext_interface_run_in_callback(void (ZEXT_CALL *body)(void *context),
  * @abi-revision(apart-doors-tell-their-cause). */
 #if defined(ZEXT_FEATURE_CALL_CAUSE) && ZEXT_FEATURE_CALL_CAUSE == 1
 ZEXT_API z_result_t ZEXT_CALL
-zext_interface_call(uint8_t role, z_result_t (ZEXT_CALL *body)(void *context),
-                    void *context);
+zext_interface_call(zext_interface_call_role_t role,
+                    z_result_t (ZEXT_CALL *body)(void *context), void *context);
+
+/* Z_EINVAL, for a function over len bytes of the program's of which it takes
+ * need to answer: zext_call_get_cause then tells of the call that answers it
+ * ZEXT_CAUSE_SHORT_STORAGE and how many bytes the storage lacks. Asked in the
+ * body zext_interface_call runs as ZEXT_INTERFACE_CALL_PROGRAM, and no failure
+ * of its own. In a build with ZEXT_FEATURE_CALL_CAUSE. Since revision
+ * @abi-revision(apart-doors-tell-their-cause). */
+ZEXT_API z_result_t ZEXT_CALL zext_interface_short_storage(size_t need,
+                                                           size_t len);
+#endif
+
+/* Write the len bytes at text, UTF-8, to the log of this library as a warning,
+ * as the library writes one of its own: the sink of zext_log_set_callback is
+ * handed it where the level of the log reaches warnings. A library built apart
+ * from this one has no log a program gives a sink.
+ *
+ * Z_OK, whether or not the level reaches it; ZEXT_ERR_NULL for a NULL text and
+ * Z_EINVAL for bytes that are not UTF-8, which write nothing. In a build with
+ * ZEXT_FEATURE_LOG_SINK and ZEXT_FEATURE_TRANSFER_ENDPOINT. Since revision
+ * @abi-revision(apart-endpoint-warns-in-the-log). */
+#if defined(ZEXT_FEATURE_LOG_SINK) && ZEXT_FEATURE_LOG_SINK == 1 && \
+    defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && ZEXT_FEATURE_TRANSFER_ENDPOINT == 1
+ZEXT_API z_result_t ZEXT_CALL zext_interface_warn(const char *text, size_t len);
 #endif
 
 /* The major version, as the name of a function that answers it: a library of
  * the additional features built apart from this one calls it, so the system's
  * loader does not load that library over a library of another major version,
  * whose function has another name. */
-ZEXT_API uint16_t ZEXT_CALL zext_interface_major_2(void);
+ZEXT_API uint16_t ZEXT_CALL zext_interface_major_3(void);
 
 /* The version of the extension interface the functions of the additional
  * features were built against, written into out (struct_size set as above),
@@ -311,7 +345,7 @@ ZEXT_API uint16_t ZEXT_CALL zext_interface_major_2(void);
  * Z_OK when the core answers the same major version and the same or a later
  * minor one; ZEXT_ERR_UNSUPPORTED when it does not, out written all the same
  * with the version the functions need; ZEXT_ERR_NULL for a NULL out; Z_EINVAL
- * for a struct_size smaller than the struct, nothing written. */
+ * for a struct_size short of the base, nothing written. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_additional_interface(zext_interface_version_t *out);
 
@@ -376,7 +410,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * that of a put made outside run, and ends the put. A put past the 16th of a run
  * answers ZEXT_ERR_BUSY too, though every link has room, so that a run with ever
  * more to put holds up nothing the session reads: run comes once more when the
- * session looked at one of its links, and that put then goes as any other. One
+ * session looked at one of its links, and that put then goes as any other. The
+ * report of a put so answered (zext_send_report_t) tells the two apart, since
+ * revision @abi-revision(report-of-a-put-that-comes-again): ZEXT_SEND_DROPPED
+ * where a link had no room for it, whatever others took it, and
+ * ZEXT_SEND_REFUSED where no link was asked to take it. One
  * such after of a session has its turn at a time, until it is through; as the
  * session closes each runs once, its puts refused. Where every put waits for room in its call, one made
  * in run waits there instead, and none is answered so.
@@ -448,6 +486,17 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * the link by itself, whenever it chose its links. The library keeps nothing of
  * the struct past the call. With a query, or a number past 32 bits, it is
  * Z_EINVAL, and nothing is put.
+ *
+ * With ZEXT_AFTER_ANSWER_LINE alone in awaits, the call exchanges the value of
+ * the owned query context points at (z_owned_query_t *) with the one query, the
+ * loan of a query kept (z_query_clone), names for who keeps it: none at first,
+ * the gravestone. run is not read. What a query names is a name and no hold:
+ * nothing is cloned or dropped by the call. The queries a caller keeps waiting
+ * are so a line of any length with no storage of its own. The caller alone has
+ * query kept, and reads nothing of it from naming another by it until it has
+ * taken that name back. ZEXT_ERR_NULL for a NULL query or context, and Z_EINVAL
+ * for a query lent to a callback and not kept. Since revision
+ * @abi-revision(kept-queries-in-a-line).
  *
  * Z_OK when it is to run for query. Otherwise it never does, and what after
  * waits for besides stays: ZEXT_ERR_NULL for a NULL query, after or run;
@@ -556,7 +605,12 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_interface_bytes_view_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_run_in_callback_t)(
     void (ZEXT_CALL *body)(void *context), void *context);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_call_t)(
-    uint8_t role, z_result_t (ZEXT_CALL *body)(void *context), void *context);
+    zext_interface_call_role_t role,
+    z_result_t (ZEXT_CALL *body)(void *context), void *context);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_short_storage_t)(size_t need,
+                                                                   size_t len);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_warn_t)(const char *text,
+                                                          size_t len);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_declare_history_queryable_t)(
     const z_loaned_session_t *session, z_owned_queryable_t *queryable,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,
@@ -573,7 +627,7 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_interface_time_base_now_ms32_t)(
     const zext_loaned_time_base_t *time_base, uint32_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_time_base_now_ms64_t)(
     const zext_loaned_time_base_t *time_base, uint64_t *out);
-typedef uint16_t (ZEXT_CALL *zext_pfn_interface_major_2_t)(void);
+typedef uint16_t (ZEXT_CALL *zext_pfn_interface_major_3_t)(void);
 typedef z_result_t (ZEXT_CALL *zext_pfn_additional_interface_t)(
     zext_interface_version_t *out);
 

@@ -27,7 +27,7 @@ use crate::datagram_tests::{
 use crate::e2e_row_tests::frame;
 use crate::e2e_selector_tests::declarations as e2e_rules;
 use crate::exchange::tests::{declare_kexpr, request_query, response_final};
-use crate::field_values::{field_values_since, ValuesAsk, ValuesMemory};
+use crate::field_values::{field_values_since, of_every_message, ValuesAsk, ValuesMemory};
 use crate::fields_json::{fields_json_since_judged, FieldsMemory, Since};
 use crate::filter::Filter;
 use crate::interest::tests::{declare_sub_solicited, interest_subs, undeclare_sub};
@@ -265,7 +265,7 @@ impl Readings {
                 declarations: text,
                 selector: "",
                 filter: &any,
-                asked: "1".into(),
+                asked: &of_every_message("1"),
                 limit: crate::value_limit::ValueLimit::NONE,
                 after_seq: after,
                 through_seq: ids.issued,

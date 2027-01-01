@@ -35,24 +35,16 @@
 //! is to re-check — so a coupled number costs exactly the audits it cannot
 //! justify.
 //!
-//! # The dance a revision makes ordinary
+//! # A key goes at the revision that drops it
 //!
-//! With a per-document revision, a rename stops being a break and becomes a
-//! two-step edit anyone can execute:
+//! A rename emits the new key and no longer the old one, in one revision: a
+//! document says one thing under one name, and a consumer pins the revision it
+//! reads. What it must never be is unsaid, so the key set of every revision is
+//! written out here and held against what the library emits.
 //!
-//! 1. append a revision that emits BOTH the old key and the new one, with the
-//!    old one listed in [`crate::doc_revision::DocumentShape::retiring`];
-//! 2. append the next revision, which drops it.
-//!
-//! Fully-qualified rather than bare, and that is not a style choice: this
-//! module's doc is MERGED with the `pub mod` doc in `lib.rs`, so a bare
-//! `[`audit`]` is resolved in the crate root where no such item exists — two
-//! rustdoc errors on the first run of this file, and `wz-capture` carries a
-//! doc-link budget of zero.
-//!
-//! [`crate::doc_revision::audit`] is what makes that the ONLY expressible path: a key that vanishes
-//! between consecutive revisions without having been announced in the older
-//! one is an error, so a silent removal cannot be written down at all.
+//! Links in this doc are fully qualified because it is MERGED with the `pub mod`
+//! doc in `lib.rs`, and a bare one is resolved in the crate root.
+//! [`crate::doc_revision::audit`] holds the history to its rules.
 //!
 //! # What this module is NOT
 //!
@@ -65,9 +57,8 @@
 //! are the walkers' own field names, generated per protocol element, so there
 //! is no fixed key set to pin and "the shape moved" is not a statement about
 //! it. The walkers' naming contract is a different one and belongs with them.
-//! `wz_dissect_transport_message_in` returns the same tree and is out of scope
-//! for the same reason: what the session context decides is WHICH walker reads
-//! a message, never the shape a walker emits.
+//! The session context it may be given changes nothing here: what a context
+//! decides is WHICH walker reads a message, never the shape a walker emits.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -94,12 +85,6 @@ pub struct DocumentShape {
     /// refused removals would let the shape grow unremarked, and the growth is
     /// what a consumer pinned to a revision has to be told about.
     pub keys: &'static [&'static str],
-    /// Keys ANNOUNCED here as going away in the next revision.
-    ///
-    /// The first half of the rename dance. Every entry must be in
-    /// [`Self::keys`] — announcing the retirement of a key the document does
-    /// not emit says nothing to anyone.
-    pub retiring: &'static [&'static str],
     /// Every key whose VALUE this revision draws from a closed set, with that
     /// set written out.
     ///
@@ -358,16 +343,15 @@ pub fn decides_a_key(rows: &[WordCarries]) -> bool {
 ///
 /// For KEYS the dangerous direction is REMOVAL: a name-reader breaks when a key
 /// it reads stops arriving, while an added key it does not know is exactly what
-/// "tolerate unknown keys" covers. So `keys` needs [`DocumentShape::retiring`],
-/// a one-revision notice before a departure.
+/// "tolerate unknown keys" covers.
 ///
 /// For VALUES it is the other way round. A value that DISAPPEARS leaves a
 /// consumer's arm unvisited, which is a quiet result and not a wrong one. A
 /// value that APPEARS falls through a `switch` that was exhaustive when it was
 /// written — and a default arm reached by a value that has a meaning is how a
-/// consumer reports "nothing to say" about a record the library described. So
-/// there is no `retiring` here: the notice a new value needs is the REVISION
-/// ITSELF, and the pin is what forces one.
+/// consumer reports "nothing to say" about a record the library described. The
+/// notice a new value needs is the REVISION ITSELF, and the pin is what forces
+/// one.
 ///
 /// # The residue, stated rather than hidden
 ///
@@ -399,11 +383,8 @@ pub struct ValueFamily {
 
 /// Every document this library hands a consumer, at every revision it has had.
 ///
-/// APPEND-ONLY IN SPIRIT AND CHECKED IN EFFECT. Nothing here forbids editing a
-/// row in place, and nothing needs to: [`audit`] refuses a key that leaves
-/// without having been announced in the PREVIOUS row, and an in-place edit
-/// cannot retroactively put an announcement there. So the one edit that
-/// matters — a rename — is the one that has to be spelled as two new rows.
+/// A key that leaves or is renamed is a new row: what an older row says a
+/// document carried stays true of the revision it names.
 ///
 /// Every document starts at revision 1 in the round that introduced the
 /// number. That is not a claim that the shapes are new; it is the claim that
@@ -413,7 +394,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 1,
         keys: CENSUS_R1_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -424,15 +404,11 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
     // `first_anchor` is the name, and it joins the `AnchorSpace` vocabulary
     // rather than starting a second one.
     //
-    // Both keys are emitted at this revision and the old one is ANNOUNCED
-    // here. The next revision drops it, and `audit` is what makes that the
-    // only writable path: a key that vanishes without an announcement in the
-    // previous row is an error, so the break cannot be taken silently.
+    // Both keys are emitted at this revision; the next drops the old one.
     DocumentShape {
         document: CENSUS,
         revision: 2,
         keys: CENSUS_R2_KEYS,
-        retiring: &["first_packet"],
         families: &[],
         planes: &[],
         carries: &[],
@@ -440,11 +416,7 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
     // R2123 (open-debt item 453) — revision 3 does two things and they are
     // separable on purpose.
     //
-    // It DROPS `first_packet`, which revision 2 announced. That is the second
-    // step of R2119's dance, taken on the schedule `retiring`'s own doc states
-    // rather than deferred; nothing would have refused a revision that kept it
-    // (open-debt item 534), which is exactly why it is done here rather than
-    // left to whichever round noticed.
+    // It DROPS `first_packet`, which `first_anchor` replaced.
     //
     // And it ADDS `anchor_intervals` with its `first` / `last` / `records`,
     // so `anchors_exact: false` stops being the whole answer: the row now says
@@ -454,7 +426,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 3,
         keys: CENSUS_R3_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -472,7 +443,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 4,
         keys: CENSUS_R4_KEYS,
-        retiring: &[],
         families: CENSUS_R4_FAMILIES,
         planes: &[],
         carries: &[],
@@ -496,7 +466,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 5,
         keys: CENSUS_R5_KEYS,
-        retiring: &[],
         families: CENSUS_R5_FAMILIES,
         planes: CENSUS_R5_PLANES,
         carries: &[],
@@ -517,7 +486,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 6,
         keys: CENSUS_R6_KEYS,
-        retiring: &[],
         families: CENSUS_R6_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R6_CARRIES,
@@ -537,7 +505,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 7,
         keys: CENSUS_R7_KEYS,
-        retiring: &[],
         families: CENSUS_R6_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R6_CARRIES,
@@ -563,7 +530,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 8,
         keys: CENSUS_R8_KEYS,
-        retiring: &[],
         families: CENSUS_R8_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R8_CARRIES,
@@ -588,7 +554,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 9,
         keys: CENSUS_R9_KEYS,
-        retiring: &[],
         families: CENSUS_R8_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R8_CARRIES,
@@ -614,7 +579,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 10,
         keys: CENSUS_R10_KEYS,
-        retiring: &[],
         families: CENSUS_R8_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R8_CARRIES,
@@ -651,7 +615,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 11,
         keys: CENSUS_R11_KEYS,
-        retiring: &[],
         families: CENSUS_R11_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R11_CARRIES,
@@ -667,7 +630,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 12,
         keys: CENSUS_R12_KEYS,
-        retiring: &[],
         families: CENSUS_R11_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R11_CARRIES,
@@ -694,7 +656,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 13,
         keys: CENSUS_R13_KEYS,
-        retiring: &[],
         families: CENSUS_R11_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R11_CARRIES,
@@ -718,7 +679,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 14,
         keys: CENSUS_R14_KEYS,
-        retiring: &[],
         families: CENSUS_R11_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R11_CARRIES,
@@ -748,7 +708,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 15,
         keys: CENSUS_R15_KEYS,
-        retiring: &[],
         families: CENSUS_R15_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R15_CARRIES,
@@ -772,7 +731,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 16,
         keys: CENSUS_R16_KEYS,
-        retiring: &[],
         families: CENSUS_R15_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R15_CARRIES,
@@ -827,7 +785,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 17,
         keys: CENSUS_R17_KEYS,
-        retiring: &[],
         families: CENSUS_R15_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R15_CARRIES,
@@ -861,7 +818,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 18,
         keys: CENSUS_R18_KEYS,
-        retiring: &[],
         families: CENSUS_R15_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R15_CARRIES,
@@ -870,7 +826,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 1,
         keys: FIELDS_R1_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -893,7 +848,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 2,
         keys: FIELDS_R2_KEYS,
-        retiring: &[],
         families: FIELDS_R2_FAMILIES,
         planes: &[],
         carries: &[],
@@ -915,7 +869,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 3,
         keys: FIELDS_R3_KEYS,
-        retiring: &[],
         families: FIELDS_R3_FAMILIES,
         planes: &[],
         carries: &[],
@@ -937,7 +890,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 4,
         keys: FIELDS_R4_KEYS,
-        retiring: &[],
         families: FIELDS_R4_FAMILIES,
         planes: &[],
         carries: FIELDS_R4_CARRIES,
@@ -959,7 +911,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 5,
         keys: FIELDS_R5_KEYS,
-        retiring: &[],
         families: FIELDS_R5_FAMILIES,
         planes: &[],
         carries: FIELDS_R5_CARRIES,
@@ -987,7 +938,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 6,
         keys: FIELDS_R6_KEYS,
-        retiring: &[],
         families: FIELDS_R6_FAMILIES,
         planes: &[],
         carries: FIELDS_R6_CARRIES,
@@ -1005,7 +955,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 7,
         keys: FIELDS_R7_KEYS,
-        retiring: &[],
         families: FIELDS_R7_FAMILIES,
         planes: &[],
         carries: FIELDS_R7_CARRIES,
@@ -1021,7 +970,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 8,
         keys: FIELDS_R8_KEYS,
-        retiring: &[],
         families: FIELDS_R7_FAMILIES,
         planes: &[],
         carries: FIELDS_R7_CARRIES,
@@ -1049,7 +997,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 9,
         keys: FIELDS_R9_KEYS,
-        retiring: &[],
         families: FIELDS_R9_FAMILIES,
         planes: &[],
         carries: FIELDS_R9_CARRIES,
@@ -1073,7 +1020,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 10,
         keys: FIELDS_R10_KEYS,
-        retiring: &[],
         families: FIELDS_R10_FAMILIES,
         planes: &[],
         carries: FIELDS_R10_CARRIES,
@@ -1085,7 +1031,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 11,
         keys: FIELDS_R11_KEYS,
-        retiring: &[],
         families: FIELDS_R10_FAMILIES,
         planes: &[],
         carries: FIELDS_R10_CARRIES,
@@ -1123,7 +1068,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 12,
         keys: FIELDS_R12_KEYS,
-        retiring: &[],
         families: FIELDS_R12_FAMILIES,
         planes: &[],
         carries: FIELDS_R12_CARRIES,
@@ -1141,7 +1085,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 13,
         keys: FIELDS_R13_KEYS,
-        retiring: &[],
         families: FIELDS_R13_FAMILIES,
         planes: &[],
         carries: FIELDS_R13_CARRIES,
@@ -1173,7 +1116,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 14,
         keys: FIELDS_R14_KEYS,
-        retiring: &[],
         families: FIELDS_R14_FAMILIES,
         planes: &[],
         carries: FIELDS_R14_CARRIES,
@@ -1192,7 +1134,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 15,
         keys: FIELDS_R15_KEYS,
-        retiring: &[],
         families: FIELDS_R14_FAMILIES,
         planes: &[],
         carries: FIELDS_R15_CARRIES,
@@ -1207,7 +1148,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 16,
         keys: FIELDS_R15_KEYS,
-        retiring: &[],
         families: FIELDS_R14_FAMILIES,
         planes: &[],
         carries: FIELDS_R16_CARRIES,
@@ -1237,7 +1177,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 17,
         keys: FIELDS_R15_KEYS,
-        retiring: &[],
         families: FIELDS_R17_FAMILIES,
         planes: &[],
         carries: FIELDS_R17_CARRIES,
@@ -1260,7 +1199,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 18,
         keys: FIELDS_R15_KEYS,
-        retiring: &[],
         families: FIELDS_R17_FAMILIES,
         planes: &[],
         carries: FIELDS_R17_CARRIES,
@@ -1293,7 +1231,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 19,
         keys: FIELDS_R19_KEYS,
-        retiring: &[],
         families: FIELDS_R17_FAMILIES,
         planes: &[],
         carries: FIELDS_R19_CARRIES,
@@ -1313,7 +1250,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 20,
         keys: FIELDS_R20_KEYS,
-        retiring: &[],
         families: FIELDS_R20_FAMILIES,
         planes: &[],
         carries: FIELDS_R20_CARRIES,
@@ -1357,7 +1293,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 21,
         keys: FIELDS_R21_KEYS,
-        retiring: &[],
         families: FIELDS_R20_FAMILIES,
         planes: &[],
         carries: FIELDS_R20_CARRIES,
@@ -1406,7 +1341,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 22,
         keys: FIELDS_R22_KEYS,
-        retiring: &[],
         families: FIELDS_R20_FAMILIES,
         planes: &[],
         carries: FIELDS_R20_CARRIES,
@@ -1452,7 +1386,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 23,
         keys: FIELDS_R23_KEYS,
-        retiring: &[],
         families: FIELDS_R20_FAMILIES,
         planes: &[],
         carries: FIELDS_R20_CARRIES,
@@ -1496,7 +1429,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 24,
         keys: FIELDS_R24_KEYS,
-        retiring: &[],
         families: FIELDS_R20_FAMILIES,
         planes: &[],
         carries: FIELDS_R20_CARRIES,
@@ -1532,7 +1464,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 25,
         keys: FIELDS_R25_KEYS,
-        retiring: &[],
         families: FIELDS_R20_FAMILIES,
         planes: &[],
         carries: FIELDS_R20_CARRIES,
@@ -1574,7 +1505,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 26,
         keys: FIELDS_R25_KEYS,
-        retiring: &[],
         families: FIELDS_R20_FAMILIES,
         planes: &[],
         carries: FIELDS_R20_CARRIES,
@@ -1601,7 +1531,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 27,
         keys: FIELDS_R27_KEYS,
-        retiring: &[],
         families: FIELDS_R20_FAMILIES,
         planes: &[],
         carries: FIELDS_R20_CARRIES,
@@ -1653,7 +1582,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 28,
         keys: FIELDS_R28_KEYS,
-        retiring: &[],
         families: FIELDS_R20_FAMILIES,
         planes: &[],
         carries: FIELDS_R28_CARRIES,
@@ -1691,7 +1619,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 29,
         keys: FIELDS_R29_KEYS,
-        retiring: &[],
         families: FIELDS_R20_FAMILIES,
         planes: &[],
         carries: FIELDS_R28_CARRIES,
@@ -1734,7 +1661,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 30,
         keys: FIELDS_R30_KEYS,
-        retiring: &[],
         families: FIELDS_R20_FAMILIES,
         planes: &[],
         carries: FIELDS_R28_CARRIES,
@@ -1788,7 +1714,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 31,
         keys: FIELDS_R31_KEYS,
-        retiring: &[],
         families: FIELDS_R20_FAMILIES,
         planes: &[],
         carries: FIELDS_R28_CARRIES,
@@ -1838,7 +1763,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 32,
         keys: FIELDS_R32_KEYS,
-        retiring: &[],
         families: FIELDS_R32_FAMILIES,
         planes: &[],
         carries: FIELDS_R28_CARRIES,
@@ -1888,7 +1812,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 33,
         keys: FIELDS_R33_KEYS,
-        retiring: &[],
         families: FIELDS_R33_FAMILIES,
         planes: &[],
         carries: FIELDS_R33_CARRIES,
@@ -1948,7 +1871,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 34,
         keys: FIELDS_R34_KEYS,
-        retiring: &[],
         families: FIELDS_R34_FAMILIES,
         planes: &[],
         carries: FIELDS_R34_CARRIES,
@@ -1996,7 +1918,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 35,
         keys: FIELDS_R35_KEYS,
-        retiring: &[],
         families: FIELDS_R35_FAMILIES,
         planes: &[],
         carries: FIELDS_R35_CARRIES,
@@ -2030,7 +1951,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 36,
         keys: FIELDS_R36_KEYS,
-        retiring: &[],
         families: FIELDS_R36_FAMILIES,
         planes: &[],
         carries: FIELDS_R36_CARRIES,
@@ -2071,7 +1991,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 37,
         keys: FIELDS_R37_KEYS,
-        retiring: &[],
         families: FIELDS_R37_FAMILIES,
         planes: &[],
         carries: FIELDS_R37_CARRIES,
@@ -2101,7 +2020,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 38,
         keys: FIELDS_R37_KEYS,
-        retiring: &[],
         families: FIELDS_R37_FAMILIES,
         planes: &[],
         carries: FIELDS_R37_CARRIES,
@@ -2117,7 +2035,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 39,
         keys: FIELDS_R39_KEYS,
-        retiring: &[],
         families: FIELDS_R37_FAMILIES,
         planes: &[],
         carries: FIELDS_R37_CARRIES,
@@ -2141,7 +2058,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 40,
         keys: FIELDS_R39_KEYS,
-        retiring: &[],
         families: FIELDS_R37_FAMILIES,
         planes: &[],
         carries: FIELDS_R37_CARRIES,
@@ -2161,7 +2077,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 41,
         keys: FIELDS_R41_KEYS,
-        retiring: &[],
         families: FIELDS_R41_FAMILIES,
         planes: &[],
         carries: FIELDS_R41_CARRIES,
@@ -2189,7 +2104,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 42,
         keys: FIELDS_R42_KEYS,
-        retiring: &[],
         families: FIELDS_R41_FAMILIES,
         planes: &[],
         carries: FIELDS_R41_CARRIES,
@@ -2216,7 +2130,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 43,
         keys: FIELDS_R43_KEYS,
-        retiring: &[],
         families: FIELDS_R43_FAMILIES,
         planes: &[],
         carries: FIELDS_R43_CARRIES,
@@ -2233,7 +2146,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 44,
         keys: FIELDS_R44_KEYS,
-        retiring: &[],
         families: FIELDS_R44_FAMILIES,
         planes: &[],
         carries: FIELDS_R44_CARRIES,
@@ -2253,7 +2165,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 45,
         keys: FIELDS_R45_KEYS,
-        retiring: &[],
         families: FIELDS_R45_FAMILIES,
         planes: &[],
         carries: FIELDS_R45_CARRIES,
@@ -2270,7 +2181,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 46,
         keys: FIELDS_R46_KEYS,
-        retiring: &[],
         families: FIELDS_R46_FAMILIES,
         planes: &[],
         carries: FIELDS_R45_CARRIES,
@@ -2289,7 +2199,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 47,
         keys: FIELDS_R47_KEYS,
-        retiring: &[],
         families: FIELDS_R46_FAMILIES,
         planes: &[],
         carries: FIELDS_R45_CARRIES,
@@ -2312,7 +2221,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 48,
         keys: FIELDS_R47_KEYS,
-        retiring: &[],
         families: FIELDS_R46_FAMILIES,
         planes: &[],
         carries: FIELDS_R45_CARRIES,
@@ -2333,7 +2241,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 49,
         keys: FIELDS_R49_KEYS,
-        retiring: &[],
         families: FIELDS_R49_FAMILIES,
         planes: &[],
         carries: FIELDS_R45_CARRIES,
@@ -2352,7 +2259,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 50,
         keys: FIELDS_R49_KEYS,
-        retiring: &[],
         families: FIELDS_R50_FAMILIES,
         planes: &[],
         carries: FIELDS_R45_CARRIES,
@@ -2383,7 +2289,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 51,
         keys: FIELDS_R51_KEYS,
-        retiring: &[],
         families: FIELDS_R50_FAMILIES,
         planes: &[],
         carries: FIELDS_R45_CARRIES,
@@ -2402,7 +2307,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 52,
         keys: FIELDS_R51_KEYS,
-        retiring: &[],
         families: FIELDS_R50_FAMILIES,
         planes: &[],
         carries: FIELDS_R45_CARRIES,
@@ -2425,7 +2329,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 53,
         keys: FIELDS_R51_KEYS,
-        retiring: &[],
         families: FIELDS_R50_FAMILIES,
         planes: &[],
         carries: FIELDS_R45_CARRIES,
@@ -2441,7 +2344,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 54,
         keys: FIELDS_R51_KEYS,
-        retiring: &[],
         families: FIELDS_R50_FAMILIES,
         planes: &[],
         carries: FIELDS_R45_CARRIES,
@@ -2469,7 +2371,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 55,
         keys: FIELDS_R55_KEYS,
-        retiring: &[],
         families: FIELDS_R55_FAMILIES,
         planes: &[],
         carries: FIELDS_R55_CARRIES,
@@ -2499,7 +2400,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 56,
         keys: FIELDS_R56_KEYS,
-        retiring: &[],
         families: FIELDS_R55_FAMILIES,
         planes: &[],
         carries: FIELDS_R56_CARRIES,
@@ -2526,7 +2426,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 57,
         keys: FIELDS_R57_KEYS,
-        retiring: &[],
         families: FIELDS_R55_FAMILIES,
         planes: &[],
         carries: FIELDS_R57_CARRIES,
@@ -2542,7 +2441,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 58,
         keys: FIELDS_R58_KEYS,
-        retiring: &[],
         families: FIELDS_R55_FAMILIES,
         planes: &[],
         carries: FIELDS_R57_CARRIES,
@@ -2571,7 +2469,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 59,
         keys: FIELDS_R59_KEYS,
-        retiring: &[],
         families: FIELDS_R59_FAMILIES,
         planes: &[],
         carries: FIELDS_R59_CARRIES,
@@ -2586,7 +2483,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 60,
         keys: FIELDS_R60_KEYS,
-        retiring: &[],
         families: FIELDS_R59_FAMILIES,
         planes: &[],
         carries: FIELDS_R59_CARRIES,
@@ -2611,7 +2507,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 61,
         keys: FIELDS_R61_KEYS,
-        retiring: &[],
         families: FIELDS_R61_FAMILIES,
         planes: &[],
         carries: FIELDS_R61_CARRIES,
@@ -2633,7 +2528,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 62,
         keys: FIELDS_R62_KEYS,
-        retiring: &[],
         families: FIELDS_R61_FAMILIES,
         planes: &[],
         carries: FIELDS_R61_CARRIES,
@@ -2657,7 +2551,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 63,
         keys: FIELDS_R63_KEYS,
-        retiring: &[],
         families: FIELDS_R63_FAMILIES,
         planes: &[],
         carries: FIELDS_R63_CARRIES,
@@ -2682,7 +2575,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 64,
         keys: FIELDS_R64_KEYS,
-        retiring: &[],
         families: FIELDS_R64_FAMILIES,
         planes: &[],
         carries: FIELDS_R64_CARRIES,
@@ -2702,7 +2594,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 65,
         keys: FIELDS_R65_KEYS,
-        retiring: &[],
         families: FIELDS_R65_FAMILIES,
         planes: &[],
         carries: FIELDS_R65_CARRIES,
@@ -2745,7 +2636,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 66,
         keys: FIELDS_R66_KEYS,
-        retiring: &[],
         families: FIELDS_R66_FAMILIES,
         planes: &[],
         carries: FIELDS_R66_CARRIES,
@@ -2761,7 +2651,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 67,
         keys: FIELDS_R67_KEYS,
-        retiring: &[],
         families: FIELDS_R66_FAMILIES,
         planes: &[],
         carries: FIELDS_R66_CARRIES,
@@ -2779,7 +2668,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 68,
         keys: FIELDS_R67_KEYS,
-        retiring: &[],
         families: FIELDS_R66_FAMILIES,
         planes: &[],
         carries: FIELDS_R66_CARRIES,
@@ -2803,7 +2691,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 69,
         keys: FIELDS_R69_KEYS,
-        retiring: &[],
         families: FIELDS_R69_FAMILIES,
         planes: &[],
         carries: FIELDS_R69_CARRIES,
@@ -2823,7 +2710,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 70,
         keys: FIELDS_R70_KEYS,
-        retiring: &[],
         families: FIELDS_R70_FAMILIES,
         planes: &[],
         carries: FIELDS_R70_CARRIES,
@@ -2844,7 +2730,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 71,
         keys: FIELDS_R70_KEYS,
-        retiring: &[],
         families: FIELDS_R70_FAMILIES,
         planes: &[],
         carries: FIELDS_R70_CARRIES,
@@ -2862,7 +2747,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 72,
         keys: FIELDS_R70_KEYS,
-        retiring: &[],
         families: FIELDS_R70_FAMILIES,
         planes: &[],
         carries: FIELDS_R70_CARRIES,
@@ -2880,7 +2764,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 73,
         keys: FIELDS_R73_KEYS,
-        retiring: &[],
         families: FIELDS_R73_FAMILIES,
         planes: &[],
         carries: FIELDS_R73_CARRIES,
@@ -2898,7 +2781,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 74,
         keys: FIELDS_R74_KEYS,
-        retiring: &[],
         families: FIELDS_R74_FAMILIES,
         planes: &[],
         carries: FIELDS_R74_CARRIES,
@@ -2914,7 +2796,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 75,
         keys: FIELDS_R74_KEYS,
-        retiring: &[],
         families: FIELDS_R74_FAMILIES,
         planes: &[],
         carries: FIELDS_R74_CARRIES,
@@ -2938,7 +2819,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 76,
         keys: FIELDS_R76_KEYS,
-        retiring: &[],
         families: FIELDS_R76_FAMILIES,
         planes: &[],
         carries: FIELDS_R76_CARRIES,
@@ -2962,7 +2842,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 77,
         keys: FIELDS_R77_KEYS,
-        retiring: &[],
         families: FIELDS_R76_FAMILIES,
         planes: &[],
         carries: FIELDS_R76_CARRIES,
@@ -2985,7 +2864,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 78,
         keys: FIELDS_R78_KEYS,
-        retiring: &[],
         families: FIELDS_R78_FAMILIES,
         planes: &[],
         carries: FIELDS_R78_CARRIES,
@@ -3008,7 +2886,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 79,
         keys: FIELDS_R79_KEYS,
-        retiring: &[],
         families: FIELDS_R79_FAMILIES,
         planes: &[],
         carries: FIELDS_R79_CARRIES,
@@ -3031,7 +2908,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 80,
         keys: FIELDS_R80_KEYS,
-        retiring: &[],
         families: FIELDS_R80_FAMILIES,
         planes: &[],
         carries: FIELDS_R80_CARRIES,
@@ -3045,7 +2921,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 81,
         keys: FIELDS_R81_KEYS,
-        retiring: &[],
         families: FIELDS_R80_FAMILIES,
         planes: &[],
         carries: FIELDS_R81_CARRIES,
@@ -3061,7 +2936,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 82,
         keys: FIELDS_R82_KEYS,
-        retiring: &[],
         families: FIELDS_R82_FAMILIES,
         planes: &[],
         carries: FIELDS_R82_CARRIES,
@@ -3074,7 +2948,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 83,
         keys: FIELDS_R83_KEYS,
-        retiring: &[],
         families: FIELDS_R82_FAMILIES,
         planes: &[],
         carries: FIELDS_R82_CARRIES,
@@ -3088,7 +2961,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 84,
         keys: FIELDS_R84_KEYS,
-        retiring: &[],
         families: FIELDS_R82_FAMILIES,
         planes: &[],
         carries: FIELDS_R84_CARRIES,
@@ -3103,7 +2975,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 85,
         keys: FIELDS_R85_KEYS,
-        retiring: &[],
         families: FIELDS_R82_FAMILIES,
         planes: &[],
         carries: FIELDS_R84_CARRIES,
@@ -3116,7 +2987,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 86,
         keys: FIELDS_R86_KEYS,
-        retiring: &[],
         families: FIELDS_R82_FAMILIES,
         planes: &[],
         carries: FIELDS_R84_CARRIES,
@@ -3135,7 +3005,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 87,
         keys: FIELDS_R87_KEYS,
-        retiring: &[],
         families: FIELDS_R82_FAMILIES,
         planes: &[],
         carries: FIELDS_R84_CARRIES,
@@ -3153,7 +3022,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 88,
         keys: FIELDS_R88_KEYS,
-        retiring: &[],
         families: FIELDS_R82_FAMILIES,
         planes: &[],
         carries: FIELDS_R84_CARRIES,
@@ -3176,7 +3044,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 89,
         keys: FIELDS_R89_KEYS,
-        retiring: &[],
         families: FIELDS_R89_FAMILIES,
         planes: &[],
         carries: FIELDS_R89_CARRIES,
@@ -3199,7 +3066,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 90,
         keys: FIELDS_R90_KEYS,
-        retiring: &[],
         families: FIELDS_R90_FAMILIES,
         planes: &[],
         carries: FIELDS_R89_CARRIES,
@@ -3217,7 +3083,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 91,
         keys: FIELDS_R91_KEYS,
-        retiring: &[],
         families: FIELDS_R90_FAMILIES,
         planes: &[],
         carries: FIELDS_R89_CARRIES,
@@ -3236,7 +3101,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 92,
         keys: FIELDS_R92_KEYS,
-        retiring: &[],
         families: FIELDS_R90_FAMILIES,
         planes: &[],
         carries: FIELDS_R89_CARRIES,
@@ -3252,7 +3116,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 93,
         keys: FIELDS_R93_KEYS,
-        retiring: &[],
         families: FIELDS_R90_FAMILIES,
         planes: &[],
         carries: FIELDS_R89_CARRIES,
@@ -3268,7 +3131,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 94,
         keys: FIELDS_R94_KEYS,
-        retiring: &[],
         families: FIELDS_R90_FAMILIES,
         planes: &[],
         carries: FIELDS_R89_CARRIES,
@@ -3283,20 +3145,16 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 95,
         keys: FIELDS_R95_KEYS,
-        retiring: &["ids_more"],
         families: FIELDS_R90_FAMILIES,
         planes: &[],
         carries: FIELDS_R89_CARRIES,
     },
-    // Revision 96 DROPS `ids_more`, which revision 95 announced, the second
-    // step taken at once: no reader of it remains to be given a window. A
-    // consumer reads `vlan_ids_more || interface_ids_more` where it wants the
+    // Revision 96 DROPS `ids_more`. A consumer reads `vlan_ids_more || interface_ids_more` where it wants the
     // union. One key goes; nothing arrives.
     DocumentShape {
         document: FIELDS,
         revision: 96,
         keys: FIELDS_R96_KEYS,
-        retiring: &[],
         families: FIELDS_R90_FAMILIES,
         planes: &[],
         carries: FIELDS_R89_CARRIES,
@@ -3314,7 +3172,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 97,
         keys: FIELDS_R97_KEYS,
-        retiring: &[],
         families: FIELDS_R90_FAMILIES,
         planes: &[],
         carries: FIELDS_R89_CARRIES,
@@ -3334,7 +3191,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 98,
         keys: FIELDS_R98_KEYS,
-        retiring: &[],
         families: FIELDS_R98_FAMILIES,
         planes: &[],
         carries: FIELDS_R89_CARRIES,
@@ -3350,7 +3206,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 99,
         keys: FIELDS_R99_KEYS,
-        retiring: &[],
         families: FIELDS_R98_FAMILIES,
         planes: &[],
         carries: FIELDS_R89_CARRIES,
@@ -3367,7 +3222,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 100,
         keys: FIELDS_R100_KEYS,
-        retiring: &[],
         families: FIELDS_R100_FAMILIES,
         planes: &[],
         carries: FIELDS_R100_CARRIES,
@@ -3379,7 +3233,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 101,
         keys: FIELDS_R100_KEYS,
-        retiring: &[],
         families: FIELDS_R101_FAMILIES,
         planes: &[],
         carries: FIELDS_R100_CARRIES,
@@ -3394,7 +3247,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 102,
         keys: FIELDS_R102_KEYS,
-        retiring: &[],
         families: FIELDS_R102_FAMILIES,
         planes: &[],
         carries: FIELDS_R102_CARRIES,
@@ -3410,7 +3262,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 103,
         keys: FIELDS_R103_KEYS,
-        retiring: &[],
         families: FIELDS_R102_FAMILIES,
         planes: &[],
         carries: FIELDS_R102_CARRIES,
@@ -3424,7 +3275,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 104,
         keys: FIELDS_R104_KEYS,
-        retiring: &[],
         families: FIELDS_R104_FAMILIES,
         planes: &[],
         carries: FIELDS_R104_CARRIES,
@@ -3438,7 +3288,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 105,
         keys: FIELDS_R105_KEYS,
-        retiring: &[],
         families: FIELDS_R104_FAMILIES,
         planes: &[],
         carries: FIELDS_R104_CARRIES,
@@ -3449,7 +3298,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELDS,
         revision: 106,
         keys: FIELDS_R105_KEYS,
-        retiring: &[],
         families: &FIELDS_R106_FAMILIES,
         planes: &[],
         carries: FIELDS_R104_CARRIES,
@@ -3458,7 +3306,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SUMMARY,
         revision: 1,
         keys: SUMMARY_R1_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3469,17 +3316,11 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
     // `"ipv4_fragment": 0` on a capture of nothing but fragments concluded
     // there were none.
     //
-    // An ADDITION on purpose. Item 460 recorded that removing the two keys
-    // needed a contract break, which was wrong — `audit` above makes a removal
-    // an ordinary announce-then-drop — but the dance costs TWO revisions by
-    // design, so a consumer pinned to the first has a window. Spending both in
-    // one round would honour the machinery and defeat it. A key that only ever
-    // ADDS needs no window at all.
+    // An ADDITION: the two keys stay, and this one says what they are worth.
     DocumentShape {
         document: SUMMARY,
         revision: 2,
         keys: SUMMARY_R2_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3496,7 +3337,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SUMMARY,
         revision: 3,
         keys: SUMMARY_R3_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3513,7 +3353,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SUMMARY,
         revision: 4,
         keys: SUMMARY_R4_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3534,7 +3373,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SUMMARY,
         revision: 5,
         keys: SUMMARY_R5_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3565,7 +3403,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SUMMARY,
         revision: 6,
         keys: SUMMARY_R6_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3580,7 +3417,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SUMMARY,
         revision: 7,
         keys: SUMMARY_R7_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3594,7 +3430,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SUMMARY,
         revision: 8,
         keys: SUMMARY_R8_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3608,7 +3443,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SUMMARY,
         revision: 9,
         keys: SUMMARY_R9_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3621,7 +3455,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SUMMARY,
         revision: 10,
         keys: SUMMARY_R10_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3634,7 +3467,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SUMMARY,
         revision: 11,
         keys: SUMMARY_R11_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3654,7 +3486,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SUMMARY,
         revision: 12,
         keys: SUMMARY_R12_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3667,7 +3498,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SUMMARY,
         revision: 13,
         keys: SUMMARY_R13_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3676,7 +3506,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: READABLE_SURFACES,
         revision: 1,
         keys: READABLE_SURFACES_R1_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3690,7 +3519,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: READABLE_SURFACES,
         revision: 2,
         keys: READABLE_SURFACES_R2_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3704,7 +3532,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: READABLE_SURFACES,
         revision: 3,
         keys: READABLE_SURFACES_R3_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3724,7 +3551,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: READABLE_SURFACES,
         revision: 4,
         keys: READABLE_SURFACES_R4_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3745,20 +3571,26 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: READABLE_SURFACES,
         revision: 5,
         keys: READABLE_SURFACES_R5_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
     },
     // Revision 6 RENAMES the list of the library's pcap functions to `functions`,
-    // the word the header uses for what it declares. The old key carries the same
-    // list once more and is announced here, so a consumer that reads it by name has
-    // this revision's notice; the next revision drops it.
+    // the word the header uses for what it declares, beside the old key.
     DocumentShape {
         document: READABLE_SURFACES,
         revision: 6,
         keys: READABLE_SURFACES_R6_KEYS,
-        retiring: &["doors"],
+        families: &[],
+        planes: &[],
+        carries: &[],
+    },
+    // Revision 7 DROPS `doors`, the old name of `functions`, and `subsumed_by`:
+    // the library has one function per question, so none stands in for another.
+    DocumentShape {
+        document: READABLE_SURFACES,
+        revision: 7,
+        keys: READABLE_SURFACES_R7_KEYS,
         families: &[],
         planes: &[],
         carries: &[],
@@ -3767,7 +3599,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_DIAGNOSE,
         revision: 1,
         keys: SELECTOR_DIAGNOSE_R1_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3784,7 +3615,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_DIAGNOSE,
         revision: 2,
         keys: SELECTOR_DIAGNOSE_R2_KEYS,
-        retiring: &[],
         families: SELECTOR_DIAGNOSE_R2_FAMILIES,
         planes: &[],
         carries: SELECTOR_DIAGNOSE_R2_CARRIES,
@@ -3793,7 +3623,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: DECLARATIONS_DIAGNOSE,
         revision: 1,
         keys: DECLARATIONS_DIAGNOSE_R1_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3831,7 +3660,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: DECLARATIONS_DIAGNOSE,
         revision: 2,
         keys: DECLARATIONS_DIAGNOSE_R2_KEYS,
-        retiring: &[],
         families: DECLARATIONS_DIAGNOSE_R2_FAMILIES,
         planes: &[],
         carries: DECLARATIONS_DIAGNOSE_R2_CARRIES,
@@ -3853,7 +3681,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: DECLARATIONS_DIAGNOSE,
         revision: 3,
         keys: DECLARATIONS_DIAGNOSE_R2_KEYS,
-        retiring: &[],
         families: DECLARATIONS_DIAGNOSE_R3_FAMILIES,
         planes: &[],
         carries: DECLARATIONS_DIAGNOSE_R3_CARRIES,
@@ -3874,7 +3701,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: DECLARATIONS_DIAGNOSE,
         revision: 4,
         keys: DECLARATIONS_DIAGNOSE_R2_KEYS,
-        retiring: &[],
         families: DECLARATIONS_DIAGNOSE_R4_FAMILIES,
         planes: &[],
         carries: DECLARATIONS_DIAGNOSE_R4_CARRIES,
@@ -3891,7 +3717,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: DECLARATIONS_DIAGNOSE,
         revision: 5,
         keys: DECLARATIONS_DIAGNOSE_R2_KEYS,
-        retiring: &[],
         families: DECLARATIONS_DIAGNOSE_R5_FAMILIES,
         planes: &[],
         carries: DECLARATIONS_DIAGNOSE_R5_CARRIES,
@@ -3907,7 +3732,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: DECLARATIONS_DIAGNOSE,
         revision: 6,
         keys: DECLARATIONS_DIAGNOSE_R6_KEYS,
-        retiring: &[],
         families: DECLARATIONS_DIAGNOSE_R5_FAMILIES,
         planes: &[],
         carries: DECLARATIONS_DIAGNOSE_R6_CARRIES,
@@ -3924,7 +3748,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: DECLARATIONS_DIAGNOSE,
         revision: 7,
         keys: DECLARATIONS_DIAGNOSE_R6_KEYS,
-        retiring: &[],
         families: DECLARATIONS_DIAGNOSE_R7_FAMILIES,
         planes: &[],
         carries: DECLARATIONS_DIAGNOSE_R7_CARRIES,
@@ -3943,7 +3766,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: KEYEXPR_DIAGNOSE,
         revision: 1,
         keys: KEYEXPR_DIAGNOSE_R1_KEYS,
-        retiring: &[],
         families: KEYEXPR_DIAGNOSE_R1_FAMILIES,
         planes: &[],
         carries: KEYEXPR_DIAGNOSE_R1_CARRIES,
@@ -3963,7 +3785,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: DECLARATIONS_FROM_PROTO,
         revision: 1,
         keys: DECLARATIONS_FROM_PROTO_R1_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -3985,26 +3806,22 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: DECLARATIONS_FROM_PROTO,
         revision: 2,
         keys: DECLARATIONS_FROM_PROTO_R1_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
     },
-    // ONE DECLARATION TEXT FOR MANY KEYS OF ONE SCHEMA, or the place the schema
+    // ONE DECLARATION TEXT FOR THE KEYS OF ONE SCHEMA, or the place the schema
     // was refused.
     //
-    // The output of `wz_dissect_declarations_from_proto_many`. A document of its
-    // own and not a revision of `declarations_from_proto`, because `ok` says
-    // something else here: the files were read, and not that the key asked about
-    // was declared. The pairs that were not are rows of `refused`, each with
-    // `pair`, its index in the list given, and the keys a refusal has in the
-    // other document. A row and the refusal branch both OMIT the position keys
-    // that do not apply. No value family: every string is free text.
+    // Revision 3 ADDS `refused` and its rows' `pair`, and `ok` says something
+    // else: the files were read, and not that the one key asked about was
+    // declared. The pairs that were not are rows of `refused`, each with `pair`,
+    // its index in the list given, and the keys of a refusal. A row and the
+    // refusal branch both OMIT the position keys that do not apply.
     DocumentShape {
-        document: DECLARATIONS_FROM_PROTO_MANY,
-        revision: 1,
-        keys: DECLARATIONS_FROM_PROTO_MANY_R1_KEYS,
-        retiring: &[],
+        document: DECLARATIONS_FROM_PROTO,
+        revision: 3,
+        keys: DECLARATIONS_FROM_PROTO_R3_KEYS,
         families: &[],
         planes: &[],
         carries: &[],
@@ -4022,7 +3839,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: KEYEXPR_RELATE,
         revision: 1,
         keys: KEYEXPR_RELATE_R1_KEYS,
-        retiring: &[],
         families: KEYEXPR_RELATE_R1_FAMILIES,
         planes: &[],
         carries: KEYEXPR_RELATE_R1_CARRIES,
@@ -4045,7 +3861,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: DECLARATIONS_MATCH,
         revision: 1,
         keys: DECLARATIONS_MATCH_R1_KEYS,
-        retiring: &[],
         families: DECLARATIONS_MATCH_R1_FAMILIES,
         planes: &[],
         carries: DECLARATIONS_MATCH_R1_CARRIES,
@@ -4070,7 +3885,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: PROTO_MESSAGE,
         revision: 1,
         keys: PROTO_MESSAGE_R1_KEYS,
-        retiring: &[],
         families: PROTO_MESSAGE_R1_FAMILIES,
         planes: &[],
         carries: PROTO_MESSAGE_R1_CARRIES,
@@ -4092,7 +3906,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: PROTO_MESSAGE,
         revision: 2,
         keys: PROTO_MESSAGE_R2_KEYS,
-        retiring: &[],
         families: PROTO_MESSAGE_R2_FAMILIES,
         planes: &[],
         carries: PROTO_MESSAGE_R2_CARRIES,
@@ -4113,7 +3926,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: PROTO_MESSAGE,
         revision: 3,
         keys: PROTO_MESSAGE_R3_KEYS,
-        retiring: &[],
         families: PROTO_MESSAGE_R3_FAMILIES,
         planes: &[],
         carries: PROTO_MESSAGE_R3_CARRIES,
@@ -4136,7 +3948,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: PROTO_MESSAGE,
         revision: 4,
         keys: PROTO_MESSAGE_R4_KEYS,
-        retiring: &[],
         families: PROTO_MESSAGE_R4_FAMILIES,
         planes: &[],
         carries: PROTO_MESSAGE_R4_CARRIES,
@@ -4160,7 +3971,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: PROTO_MESSAGE,
         revision: 5,
         keys: PROTO_MESSAGE_R5_KEYS,
-        retiring: &[],
         families: PROTO_MESSAGE_R5_FAMILIES,
         planes: &[],
         carries: PROTO_MESSAGE_R5_CARRIES,
@@ -4180,7 +3990,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: PROTO_MESSAGE_LIST,
         revision: 1,
         keys: PROTO_MESSAGE_LIST_R1_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -4203,7 +4012,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: E2E_WRAP,
         revision: 1,
         keys: E2E_WRAP_R1_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -4223,7 +4031,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: E2E_WRAP,
         revision: 2,
         keys: E2E_WRAP_R2_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -4239,14 +4046,12 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: E2E_OPEN,
         revision: 1,
         keys: E2E_OPEN_R1_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
     },
-    // THE BODY MAY BE READ BY ITS SCHEMA: a second door
-    // (`wz_dissect_e2e_open_body`) takes a description of the schema the body is
-    // an instance of, and the document gains `body_message` and a `body` block
+    // THE BODY MAY BE READ BY ITS SCHEMA: the open function takes a
+    // description of the schema the body is an instance of (`body_json`), and the document gains `body_message` and a `body` block
     // with the typed listing of the body's fields, or why the body is not a
     // message of that schema. See [`E2E_OPEN_R2_KEYS`].
     //
@@ -4261,7 +4066,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: E2E_OPEN,
         revision: 2,
         keys: E2E_OPEN_R2_KEYS,
-        retiring: &[],
         families: &[ValueFamily {
             key: "wire_type",
             values: &["i32", "i64", "len", "varint"],
@@ -4275,8 +4079,8 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
             shape: CarriesShape::Passenger,
         }],
     },
-    // THE HEADER MAY BE COMPARED WITH WHAT A CALLER EXPECTS: a third door
-    // (`wz_dissect_e2e_open_expecting`) takes the header values a caller expects
+    // THE HEADER MAY BE COMPARED WITH WHAT A CALLER EXPECTS: the open
+    // function takes the header values a caller expects (`expected_json`)
     // (a Data ID it declared, a version it speaks) and the document gains
     // `expectation`, last. See [`E2E_OPEN_R3_KEYS`].
     //
@@ -4291,7 +4095,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: E2E_OPEN,
         revision: 3,
         keys: E2E_OPEN_R3_KEYS,
-        retiring: &[],
         // Cumulative, as every revision's are: the family and the carry the body
         // read added at revision 2 are this revision's too.
         families: &[ValueFamily {
@@ -4319,7 +4122,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: PROTO_ENCODE,
         revision: 1,
         keys: PROTO_ENCODE_R1_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -4344,7 +4146,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: TRANSPORT_BUILD,
         revision: 1,
         keys: TRANSPORT_BUILD_R1_KEYS,
-        retiring: &[],
         families: TRANSPORT_BUILD_R1_FAMILIES,
         planes: &[],
         carries: TRANSPORT_BUILD_R1_CARRIES,
@@ -4369,7 +4170,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: TRANSPORT_LAYOUT,
         revision: 1,
         keys: TRANSPORT_LAYOUT_R1_KEYS,
-        retiring: &[],
         families: TRANSPORT_LAYOUT_R1_FAMILIES,
         planes: &[],
         carries: TRANSPORT_LAYOUT_R1_CARRIES,
@@ -4387,7 +4187,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: TRANSPORT_BUILD,
         revision: 2,
         keys: TRANSPORT_BUILD_R2_KEYS,
-        retiring: &[],
         families: TRANSPORT_BUILD_R1_FAMILIES,
         planes: &[],
         carries: TRANSPORT_BUILD_R1_CARRIES,
@@ -4396,7 +4195,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: TRANSPORT_LAYOUT,
         revision: 2,
         keys: TRANSPORT_LAYOUT_R2_KEYS,
-        retiring: &[],
         families: TRANSPORT_LAYOUT_R2_FAMILIES,
         planes: &[],
         carries: TRANSPORT_LAYOUT_R1_CARRIES,
@@ -4432,7 +4230,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 1,
         keys: SESSION_TABLE_R1_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R1_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R1_CARRIES,
@@ -4448,7 +4245,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 2,
         keys: SESSION_TABLE_R2_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R1_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R1_CARRIES,
@@ -4462,7 +4258,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 3,
         keys: SESSION_TABLE_R3_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R3_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R3_CARRIES,
@@ -4476,7 +4271,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 4,
         keys: SESSION_TABLE_R4_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R3_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R3_CARRIES,
@@ -4489,7 +4283,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 5,
         keys: SESSION_TABLE_R5_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R5_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R5_CARRIES,
@@ -4502,7 +4295,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 6,
         keys: SESSION_TABLE_R6_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R6_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R5_CARRIES,
@@ -4517,7 +4309,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 7,
         keys: SESSION_TABLE_R7_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R7_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R5_CARRIES,
@@ -4529,7 +4320,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 8,
         keys: SESSION_TABLE_R7_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R8_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R5_CARRIES,
@@ -4542,7 +4332,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 9,
         keys: SESSION_TABLE_R7_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R8_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R5_CARRIES,
@@ -4554,7 +4343,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 10,
         keys: SESSION_TABLE_R7_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R8_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R5_CARRIES,
@@ -4575,7 +4363,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 11,
         keys: SESSION_TABLE_R11_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R11_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R5_CARRIES,
@@ -4593,7 +4380,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 12,
         keys: SESSION_TABLE_R11_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R12_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R5_CARRIES,
@@ -4615,7 +4401,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 13,
         keys: SESSION_TABLE_R13_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R13_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R13_CARRIES,
@@ -4626,7 +4411,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 14,
         keys: SESSION_TABLE_R13_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R13_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R13_CARRIES,
@@ -4644,7 +4428,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 15,
         keys: SESSION_TABLE_R15_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R15_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R15_CARRIES,
@@ -4657,7 +4440,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 16,
         keys: SESSION_TABLE_R16_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R15_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R15_CARRIES,
@@ -4670,7 +4452,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 17,
         keys: SESSION_TABLE_R17_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R15_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R15_CARRIES,
@@ -4687,7 +4468,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 18,
         keys: SESSION_TABLE_R18_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R15_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R15_CARRIES,
@@ -4700,7 +4480,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SESSION_TABLE,
         revision: 19,
         keys: SESSION_TABLE_R19_KEYS,
-        retiring: &[],
         families: SESSION_TABLE_R15_FAMILIES,
         planes: &[],
         carries: SESSION_TABLE_R15_CARRIES,
@@ -4715,7 +4494,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: TRANSFERS,
         revision: 1,
         keys: TRANSFERS_R1_KEYS,
-        retiring: &[],
         families: TRANSFERS_R1_FAMILIES,
         planes: &[],
         carries: TRANSFERS_R1_CARRIES,
@@ -4726,7 +4504,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: TRANSFERS,
         revision: 2,
         keys: TRANSFERS_R1_KEYS,
-        retiring: &[],
         families: TRANSFERS_R2_FAMILIES,
         planes: &[],
         carries: TRANSFERS_R1_CARRIES,
@@ -4740,7 +4517,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: TRANSFERS,
         revision: 3,
         keys: TRANSFERS_R3_KEYS,
-        retiring: &[],
         families: TRANSFERS_R3_FAMILIES,
         planes: &[],
         carries: TRANSFERS_R3_CARRIES,
@@ -4752,7 +4528,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: TRANSFERS,
         revision: 4,
         keys: TRANSFERS_R3_KEYS,
-        retiring: &[],
         families: TRANSFERS_R4_FAMILIES,
         planes: &[],
         carries: TRANSFERS_R3_CARRIES,
@@ -4766,7 +4541,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: TRANSFERS,
         revision: 5,
         keys: TRANSFERS_R5_KEYS,
-        retiring: &[],
         families: TRANSFERS_R4_FAMILIES,
         planes: &[],
         carries: TRANSFERS_R3_CARRIES,
@@ -4779,7 +4553,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: TRANSFERS,
         revision: 6,
         keys: TRANSFERS_R6_KEYS,
-        retiring: &[],
         families: TRANSFERS_R4_FAMILIES,
         planes: &[],
         carries: TRANSFERS_R3_CARRIES,
@@ -4799,7 +4572,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTION,
         revision: 1,
         keys: SELECTION_R1_KEYS,
-        retiring: &[],
         families: SELECTION_R1_FAMILIES,
         planes: &[],
         carries: SELECTION_R1_CARRIES,
@@ -4817,7 +4589,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTION,
         revision: 2,
         keys: SELECTION_R2_KEYS,
-        retiring: &[],
         families: SELECTION_R1_FAMILIES,
         planes: &[],
         carries: SELECTION_R1_CARRIES,
@@ -4838,7 +4609,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTION,
         revision: 3,
         keys: SELECTION_R3_KEYS,
-        retiring: &[],
         families: SELECTION_R1_FAMILIES,
         planes: &[],
         carries: SELECTION_R1_CARRIES,
@@ -4854,7 +4624,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: RETENTION,
         revision: 1,
         keys: RETENTION_R1_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -4871,7 +4640,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: RETENTION,
         revision: 2,
         keys: RETENTION_R2_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -4893,7 +4661,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: RETENTION,
         revision: 3,
         keys: RETENTION_R3_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -4910,7 +4677,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: RETENTION,
         revision: 4,
         keys: RETENTION_R4_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -4923,7 +4689,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: RETENTION,
         revision: 5,
         keys: RETENTION_R5_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -4936,7 +4701,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: RETENTION,
         revision: 6,
         keys: RETENTION_R6_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -4953,7 +4717,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: RETENTION,
         revision: 7,
         keys: RETENTION_R7_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -4972,7 +4735,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: RETENTION,
         revision: 8,
         keys: RETENTION_R8_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -4985,7 +4747,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: RETENTION,
         revision: 9,
         keys: RETENTION_R9_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -4999,7 +4760,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: RETENTION,
         revision: 10,
         keys: RETENTION_R10_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -5012,7 +4772,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: RETENTION,
         revision: 11,
         keys: RETENTION_R10_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -5031,7 +4790,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: HEALTH,
         revision: 1,
         keys: HEALTH_R1_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -5052,7 +4810,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: HEALTH,
         revision: 2,
         keys: HEALTH_R2_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -5068,7 +4825,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: HEALTH,
         revision: 3,
         keys: HEALTH_R3_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -5083,7 +4839,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: HEALTH,
         revision: 4,
         keys: HEALTH_R4_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -5095,7 +4850,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: HEALTH,
         revision: 5,
         keys: HEALTH_R5_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -5108,7 +4862,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: HEALTH,
         revision: 6,
         keys: HEALTH_R6_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -5121,7 +4874,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: HEALTH,
         revision: 7,
         keys: HEALTH_R7_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -5136,7 +4888,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: HEALTH,
         revision: 8,
         keys: HEALTH_R8_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -5149,7 +4900,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: HEALTH,
         revision: 9,
         keys: HEALTH_R9_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -5174,7 +4924,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_DIAGNOSE,
         revision: 3,
         keys: SELECTOR_DIAGNOSE_R3_KEYS,
-        retiring: &[],
         families: SELECTOR_DIAGNOSE_R2_FAMILIES,
         planes: &[],
         carries: SELECTOR_DIAGNOSE_R2_CARRIES,
@@ -5197,7 +4946,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_DIAGNOSE,
         revision: 4,
         keys: SELECTOR_DIAGNOSE_R4_KEYS,
-        retiring: &[],
         families: SELECTOR_DIAGNOSE_R2_FAMILIES,
         planes: &[],
         carries: SELECTOR_DIAGNOSE_R2_CARRIES,
@@ -5216,7 +4964,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_BIND,
         revision: 1,
         keys: SELECTOR_BIND_R1_KEYS,
-        retiring: &[],
         families: SELECTOR_BIND_R1_FAMILIES,
         planes: &[],
         carries: SELECTOR_BIND_R1_CARRIES,
@@ -5234,7 +4981,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_TERM,
         revision: 1,
         keys: SELECTOR_TERM_R1_KEYS,
-        retiring: &[],
         families: SELECTOR_TERM_R1_FAMILIES,
         planes: &[],
         carries: SELECTOR_TERM_R1_CARRIES,
@@ -5259,7 +5005,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_DIAGNOSE,
         revision: 5,
         keys: SELECTOR_DIAGNOSE_R5_KEYS,
-        retiring: &[],
         families: SELECTOR_DIAGNOSE_R5_FAMILIES,
         planes: &[],
         carries: SELECTOR_DIAGNOSE_R2_CARRIES,
@@ -5276,7 +5021,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_FIELDS,
         revision: 1,
         keys: SELECTOR_FIELDS_R1_KEYS,
-        retiring: &[],
         families: SELECTOR_FIELDS_R1_FAMILIES,
         planes: &[],
         carries: SELECTOR_FIELDS_R1_CARRIES,
@@ -5292,7 +5036,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_DIAGNOSE,
         revision: 6,
         keys: SELECTOR_DIAGNOSE_R5_KEYS,
-        retiring: &[],
         families: SELECTOR_DIAGNOSE_R5_FAMILIES,
         planes: &[],
         carries: SELECTOR_DIAGNOSE_R2_CARRIES,
@@ -5301,7 +5044,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_FIELDS,
         revision: 2,
         keys: SELECTOR_FIELDS_R1_KEYS,
-        retiring: &[],
         families: SELECTOR_FIELDS_R1_FAMILIES,
         planes: &[],
         carries: SELECTOR_FIELDS_R1_CARRIES,
@@ -5317,7 +5059,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_FIELDS,
         revision: 3,
         keys: SELECTOR_FIELDS_R1_KEYS,
-        retiring: &[],
         families: SELECTOR_FIELDS_R1_FAMILIES,
         planes: &[],
         carries: SELECTOR_FIELDS_R1_CARRIES,
@@ -5331,7 +5072,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_FIELDS,
         revision: 4,
         keys: SELECTOR_FIELDS_R1_KEYS,
-        retiring: &[],
         families: SELECTOR_FIELDS_R1_FAMILIES,
         planes: &[],
         carries: SELECTOR_FIELDS_R1_CARRIES,
@@ -5349,7 +5089,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_FIELDS,
         revision: 5,
         keys: SELECTOR_FIELDS_R5_KEYS,
-        retiring: &[],
         families: SELECTOR_FIELDS_R1_FAMILIES,
         planes: &[],
         carries: SELECTOR_FIELDS_R1_CARRIES,
@@ -5366,7 +5105,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_DIAGNOSE,
         revision: 7,
         keys: SELECTOR_DIAGNOSE_R7_KEYS,
-        retiring: &[],
         families: SELECTOR_DIAGNOSE_R7_FAMILIES,
         planes: &[],
         carries: SELECTOR_DIAGNOSE_R7_CARRIES,
@@ -5378,7 +5116,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_DIAGNOSE,
         revision: 8,
         keys: SELECTOR_DIAGNOSE_R7_KEYS,
-        retiring: &[],
         families: SELECTOR_DIAGNOSE_R7_FAMILIES,
         planes: &[],
         carries: SELECTOR_DIAGNOSE_R7_CARRIES,
@@ -5391,7 +5128,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_DIAGNOSE,
         revision: 9,
         keys: SELECTOR_DIAGNOSE_R7_KEYS,
-        retiring: &[],
         families: SELECTOR_DIAGNOSE_R7_FAMILIES,
         planes: &[],
         carries: SELECTOR_DIAGNOSE_R7_CARRIES,
@@ -5411,7 +5147,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_DIAGNOSE,
         revision: 10,
         keys: SELECTOR_DIAGNOSE_R7_KEYS,
-        retiring: &[],
         families: SELECTOR_DIAGNOSE_R7_FAMILIES,
         planes: &[],
         carries: SELECTOR_DIAGNOSE_R7_CARRIES,
@@ -5420,7 +5155,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_FIELDS,
         revision: 6,
         keys: SELECTOR_FIELDS_R5_KEYS,
-        retiring: &[],
         families: SELECTOR_FIELDS_R1_FAMILIES,
         planes: &[],
         carries: SELECTOR_FIELDS_R1_CARRIES,
@@ -5446,7 +5180,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTION,
         revision: 4,
         keys: SELECTION_R4_KEYS,
-        retiring: &[],
         families: SELECTION_R1_FAMILIES,
         planes: &[],
         carries: SELECTION_R1_CARRIES,
@@ -5462,7 +5195,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTION,
         revision: 5,
         keys: SELECTION_R5_KEYS,
-        retiring: &[],
         families: SELECTION_R1_FAMILIES,
         planes: &[],
         carries: SELECTION_R1_CARRIES,
@@ -5473,7 +5205,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTION,
         revision: 6,
         keys: SELECTION_R5_KEYS,
-        retiring: &[],
         families: SELECTION_R1_FAMILIES,
         planes: &[],
         carries: SELECTION_R1_CARRIES,
@@ -5487,7 +5218,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTION,
         revision: 7,
         keys: SELECTION_R5_KEYS,
-        retiring: &[],
         families: SELECTION_R1_FAMILIES,
         planes: &[],
         carries: SELECTION_R1_CARRIES,
@@ -5500,7 +5230,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTION,
         revision: 8,
         keys: SELECTION_R8_KEYS,
-        retiring: &[],
         families: SELECTION_R1_FAMILIES,
         planes: &[],
         carries: SELECTION_R1_CARRIES,
@@ -5513,7 +5242,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTION,
         revision: 9,
         keys: SELECTION_R9_KEYS,
-        retiring: &[],
         families: SELECTION_R1_FAMILIES,
         planes: &[],
         carries: SELECTION_R1_CARRIES,
@@ -5528,7 +5256,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTION,
         revision: 10,
         keys: SELECTION_R10_KEYS,
-        retiring: &[],
         families: SELECTION_R10_FAMILIES,
         planes: &[],
         carries: SELECTION_R10_CARRIES,
@@ -5548,7 +5275,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTION_SINCE,
         revision: 1,
         keys: SELECTION_SINCE_R1_KEYS,
-        retiring: &[],
         families: SELECTION_SINCE_R1_FAMILIES,
         planes: &[],
         carries: SELECTION_SINCE_R1_CARRIES,
@@ -5575,7 +5301,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTION_SINCE,
         revision: 2,
         keys: SELECTION_SINCE_R2_KEYS,
-        retiring: &[],
         families: SELECTION_SINCE_R1_FAMILIES,
         planes: &[],
         carries: SELECTION_SINCE_R1_CARRIES,
@@ -5591,7 +5316,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTION_SINCE,
         revision: 3,
         keys: SELECTION_SINCE_R3_KEYS,
-        retiring: &[],
         families: SELECTION_SINCE_R1_FAMILIES,
         planes: &[],
         carries: SELECTION_SINCE_R1_CARRIES,
@@ -5604,7 +5328,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTION_SINCE,
         revision: 4,
         keys: SELECTION_SINCE_R3_KEYS,
-        retiring: &[],
         families: SELECTION_SINCE_R1_FAMILIES,
         planes: &[],
         carries: SELECTION_SINCE_R1_CARRIES,
@@ -5617,7 +5340,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTION_SINCE,
         revision: 5,
         keys: SELECTION_SINCE_R3_KEYS,
-        retiring: &[],
         families: SELECTION_SINCE_R1_FAMILIES,
         planes: &[],
         carries: SELECTION_SINCE_R1_CARRIES,
@@ -5630,7 +5352,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTION_SINCE,
         revision: 6,
         keys: SELECTION_SINCE_R6_KEYS,
-        retiring: &[],
         families: SELECTION_SINCE_R1_FAMILIES,
         planes: &[],
         carries: SELECTION_SINCE_R1_CARRIES,
@@ -5643,7 +5364,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTION_SINCE,
         revision: 7,
         keys: SELECTION_SINCE_R7_KEYS,
-        retiring: &[],
         families: SELECTION_SINCE_R1_FAMILIES,
         planes: &[],
         carries: SELECTION_SINCE_R1_CARRIES,
@@ -5655,7 +5375,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTION_SINCE,
         revision: 8,
         keys: SELECTION_SINCE_R8_KEYS,
-        retiring: &[],
         families: SELECTION_SINCE_R8_FAMILIES,
         planes: &[],
         carries: SELECTION_SINCE_R8_CARRIES,
@@ -5673,7 +5392,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELD_VALUES,
         revision: 1,
         keys: FIELD_VALUES_R1_KEYS,
-        retiring: &[],
         families: FIELD_VALUES_R1_FAMILIES,
         planes: &[],
         carries: FIELD_VALUES_R1_CARRIES,
@@ -5709,7 +5427,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELD_VALUES,
         revision: 2,
         keys: FIELD_VALUES_R2_KEYS,
-        retiring: &[],
         families: FIELD_VALUES_R2_FAMILIES,
         planes: &[],
         carries: FIELD_VALUES_R2_CARRIES,
@@ -5732,7 +5449,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELD_VALUES,
         revision: 3,
         keys: FIELD_VALUES_R2_KEYS,
-        retiring: &[],
         families: FIELD_VALUES_R2_FAMILIES,
         planes: &[],
         carries: FIELD_VALUES_R2_CARRIES,
@@ -5752,7 +5468,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 1,
         keys: ROW_FACTS_R1_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R1_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R1_CARRIES,
@@ -5764,7 +5479,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 2,
         keys: ROW_FACTS_R2_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R2_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R2_CARRIES,
@@ -5776,7 +5490,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 3,
         keys: ROW_FACTS_R3_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R2_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R2_CARRIES,
@@ -5787,7 +5500,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 4,
         keys: ROW_FACTS_R4_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R4_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R4_CARRIES,
@@ -5800,7 +5512,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 5,
         keys: ROW_FACTS_R5_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R5_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R5_CARRIES,
@@ -5811,7 +5522,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 6,
         keys: ROW_FACTS_R6_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R6_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R6_CARRIES,
@@ -5823,7 +5533,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 7,
         keys: ROW_FACTS_R7_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R7_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R7_CARRIES,
@@ -5835,7 +5544,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 8,
         keys: ROW_FACTS_R8_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R7_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R7_CARRIES,
@@ -5847,7 +5555,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 9,
         keys: ROW_FACTS_R9_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R9_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R9_CARRIES,
@@ -5858,7 +5565,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 10,
         keys: ROW_FACTS_R10_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R10_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R10_CARRIES,
@@ -5870,7 +5576,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 11,
         keys: ROW_FACTS_R10_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R10_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R10_CARRIES,
@@ -5882,7 +5587,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 12,
         keys: ROW_FACTS_R10_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R10_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R10_CARRIES,
@@ -5894,7 +5598,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 13,
         keys: ROW_FACTS_R13_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R13_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R13_CARRIES,
@@ -5906,7 +5609,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 14,
         keys: ROW_FACTS_R14_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R14_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R14_CARRIES,
@@ -5918,7 +5620,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 15,
         keys: ROW_FACTS_R14_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R14_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R14_CARRIES,
@@ -5930,7 +5631,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 16,
         keys: ROW_FACTS_R16_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R16_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R16_CARRIES,
@@ -5942,7 +5642,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 17,
         keys: ROW_FACTS_R17_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R16_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R16_CARRIES,
@@ -5954,7 +5653,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 18,
         keys: ROW_FACTS_R18_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R18_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R18_CARRIES,
@@ -5966,7 +5664,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 19,
         keys: ROW_FACTS_R19_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R19_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R19_CARRIES,
@@ -5978,7 +5675,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 20,
         keys: ROW_FACTS_R20_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R20_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R20_CARRIES,
@@ -5990,7 +5686,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 21,
         keys: ROW_FACTS_R21_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R20_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R21_CARRIES,
@@ -6002,7 +5697,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 22,
         keys: ROW_FACTS_R22_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R22_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R22_CARRIES,
@@ -6015,7 +5709,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 23,
         keys: ROW_FACTS_R23_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R22_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R22_CARRIES,
@@ -6026,7 +5719,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 24,
         keys: ROW_FACTS_R24_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R22_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R24_CARRIES,
@@ -6037,7 +5729,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 25,
         keys: ROW_FACTS_R25_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R22_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R24_CARRIES,
@@ -6050,7 +5741,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 26,
         keys: ROW_FACTS_R26_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R22_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R24_CARRIES,
@@ -6061,7 +5751,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 27,
         keys: ROW_FACTS_R27_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R22_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R24_CARRIES,
@@ -6072,7 +5761,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 28,
         keys: ROW_FACTS_R28_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R22_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R24_CARRIES,
@@ -6084,7 +5772,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 29,
         keys: ROW_FACTS_R29_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R29_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R29_CARRIES,
@@ -6096,7 +5783,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 30,
         keys: ROW_FACTS_R30_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R30_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R29_CARRIES,
@@ -6108,7 +5794,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 31,
         keys: ROW_FACTS_R31_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R30_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R29_CARRIES,
@@ -6121,7 +5806,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 32,
         keys: ROW_FACTS_R32_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R30_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R29_CARRIES,
@@ -6132,7 +5816,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 33,
         keys: ROW_FACTS_R33_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R30_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R29_CARRIES,
@@ -6145,18 +5828,16 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 34,
         keys: ROW_FACTS_R34_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R30_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R29_CARRIES,
     },
     // Revisions 35 and 36 are the field document's 95 and 96 here: `ids_more`
-    // is announced, then dropped.
+    // is split into two keys, then dropped.
     DocumentShape {
         document: ROW_FACTS,
         revision: 35,
         keys: ROW_FACTS_R35_KEYS,
-        retiring: &["ids_more"],
         families: ROW_FACTS_R30_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R29_CARRIES,
@@ -6165,7 +5846,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 36,
         keys: ROW_FACTS_R36_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R30_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R29_CARRIES,
@@ -6177,7 +5857,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 37,
         keys: ROW_FACTS_R37_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R30_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R29_CARRIES,
@@ -6189,7 +5868,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 38,
         keys: ROW_FACTS_R38_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R30_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R29_CARRIES,
@@ -6201,7 +5879,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 39,
         keys: ROW_FACTS_R39_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R39_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R29_CARRIES,
@@ -6213,7 +5890,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 40,
         keys: ROW_FACTS_R40_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R39_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R29_CARRIES,
@@ -6225,7 +5901,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 41,
         keys: ROW_FACTS_R41_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R41_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R41_CARRIES,
@@ -6236,7 +5911,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 42,
         keys: ROW_FACTS_R41_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R42_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R41_CARRIES,
@@ -6247,7 +5921,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 43,
         keys: ROW_FACTS_R43_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R43_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R43_CARRIES,
@@ -6258,7 +5931,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 44,
         keys: ROW_FACTS_R44_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R43_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R43_CARRIES,
@@ -6269,7 +5941,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 45,
         keys: ROW_FACTS_R45_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R45_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R45_CARRIES,
@@ -6280,7 +5951,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 46,
         keys: ROW_FACTS_R46_KEYS,
-        retiring: &[],
         families: ROW_FACTS_R45_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R45_CARRIES,
@@ -6291,7 +5961,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: ROW_FACTS,
         revision: 47,
         keys: ROW_FACTS_R46_KEYS,
-        retiring: &[],
         families: &ROW_FACTS_R47_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R45_CARRIES,
@@ -6310,7 +5979,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 19,
         keys: CENSUS_R19_KEYS,
-        retiring: &[],
         families: CENSUS_R15_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R15_CARRIES,
@@ -6354,7 +6022,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 20,
         keys: CENSUS_R20_KEYS,
-        retiring: &[],
         families: CENSUS_R20_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R20_CARRIES,
@@ -6370,7 +6037,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 21,
         keys: CENSUS_R21_KEYS,
-        retiring: &[],
         families: CENSUS_R20_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R20_CARRIES,
@@ -6386,7 +6052,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 22,
         keys: CENSUS_R21_KEYS,
-        retiring: &[],
         families: CENSUS_R20_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R20_CARRIES,
@@ -6401,7 +6066,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 23,
         keys: CENSUS_R21_KEYS,
-        retiring: &[],
         families: CENSUS_R20_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R20_CARRIES,
@@ -6417,7 +6081,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 24,
         keys: CENSUS_R21_KEYS,
-        retiring: &[],
         families: CENSUS_R20_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R20_CARRIES,
@@ -6448,7 +6111,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 25,
         keys: CENSUS_R25_KEYS,
-        retiring: &[],
         families: CENSUS_R20_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R20_CARRIES,
@@ -6462,7 +6124,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 26,
         keys: CENSUS_R25_KEYS,
-        retiring: &[],
         families: CENSUS_R20_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R20_CARRIES,
@@ -6488,7 +6149,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 27,
         keys: CENSUS_R27_KEYS,
-        retiring: &[],
         families: CENSUS_R20_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R20_CARRIES,
@@ -6501,7 +6161,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 28,
         keys: CENSUS_R28_KEYS,
-        retiring: &[],
         families: CENSUS_R20_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R20_CARRIES,
@@ -6516,7 +6175,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: MEMORY,
         revision: 1,
         keys: MEMORY_R1_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -6531,7 +6189,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: MEMORY,
         revision: 2,
         keys: MEMORY_R2_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -6551,7 +6208,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: MEMORY,
         revision: 3,
         keys: MEMORY_R3_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -6569,7 +6225,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_DIAGNOSE,
         revision: 11,
         keys: SELECTOR_DIAGNOSE_R7_KEYS,
-        retiring: &[],
         families: SELECTOR_DIAGNOSE_R7_FAMILIES,
         planes: &[],
         carries: SELECTOR_DIAGNOSE_R7_CARRIES,
@@ -6578,7 +6233,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_FIELDS,
         revision: 7,
         keys: SELECTOR_FIELDS_R5_KEYS,
-        retiring: &[],
         families: SELECTOR_FIELDS_R1_FAMILIES,
         planes: &[],
         carries: SELECTOR_FIELDS_R1_CARRIES,
@@ -6602,7 +6256,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_DIAGNOSE,
         revision: 12,
         keys: SELECTOR_DIAGNOSE_R7_KEYS,
-        retiring: &[],
         families: SELECTOR_DIAGNOSE_R7_FAMILIES,
         planes: &[],
         carries: SELECTOR_DIAGNOSE_R7_CARRIES,
@@ -6611,7 +6264,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_FIELDS,
         revision: 8,
         keys: SELECTOR_FIELDS_R5_KEYS,
-        retiring: &[],
         families: SELECTOR_FIELDS_R1_FAMILIES,
         planes: &[],
         carries: SELECTOR_FIELDS_R1_CARRIES,
@@ -6633,7 +6285,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 29,
         keys: CENSUS_R28_KEYS,
-        retiring: &[],
         families: CENSUS_R20_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R20_CARRIES,
@@ -6646,7 +6297,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 30,
         keys: CENSUS_R30_KEYS,
-        retiring: &[],
         families: CENSUS_R20_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R20_CARRIES,
@@ -6660,7 +6310,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 31,
         keys: CENSUS_R31_KEYS,
-        retiring: &[],
         families: CENSUS_R20_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R20_CARRIES,
@@ -6673,7 +6322,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: CENSUS,
         revision: 32,
         keys: CENSUS_R31_KEYS,
-        retiring: &[],
         families: &CENSUS_R32_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R20_CARRIES,
@@ -6682,7 +6330,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELD_VALUES,
         revision: 4,
         keys: FIELD_VALUES_R2_KEYS,
-        retiring: &[],
         families: FIELD_VALUES_R2_FAMILIES,
         planes: &[],
         carries: FIELD_VALUES_R2_CARRIES,
@@ -6696,7 +6343,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELD_VALUES,
         revision: 5,
         keys: FIELD_VALUES_R4_KEYS,
-        retiring: &[],
         families: FIELD_VALUES_R4_FAMILIES,
         planes: &[],
         carries: FIELD_VALUES_R4_CARRIES,
@@ -6713,7 +6359,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELD_VALUES,
         revision: 6,
         keys: FIELD_VALUES_R6_KEYS,
-        retiring: &[],
         families: FIELD_VALUES_R6_FAMILIES,
         planes: &[],
         carries: FIELD_VALUES_R6_CARRIES,
@@ -6724,7 +6369,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELD_VALUES,
         revision: 7,
         keys: FIELD_VALUES_R6_KEYS,
-        retiring: &[],
         families: FIELD_VALUES_R7_FAMILIES,
         planes: &[],
         carries: FIELD_VALUES_R7_CARRIES,
@@ -6737,7 +6381,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELD_VALUES,
         revision: 8,
         keys: FIELD_VALUES_R8_KEYS,
-        retiring: &[],
         families: FIELD_VALUES_R7_FAMILIES,
         planes: &[],
         carries: FIELD_VALUES_R7_CARRIES,
@@ -6751,7 +6394,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELD_VALUES,
         revision: 9,
         keys: FIELD_VALUES_R9_KEYS,
-        retiring: &[],
         families: FIELD_VALUES_R7_FAMILIES,
         planes: &[],
         carries: FIELD_VALUES_R7_CARRIES,
@@ -6764,7 +6406,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: FIELD_VALUES,
         revision: 10,
         keys: FIELD_VALUES_R10_KEYS,
-        retiring: &[],
         families: FIELD_VALUES_R7_FAMILIES,
         planes: &[],
         carries: FIELD_VALUES_R7_CARRIES,
@@ -6778,7 +6419,7 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
     //   skips or shows twice, or a rule that does not read, is refused at the
     //   value with a `message` saying which.
     // * The binder's verdict (2) gains three `refusal` words, written only by
-    //   the rule binder (`wz_dissect_selector_bind_in_tz`): `zone`, the rule
+    //   a rule given beside the selector: `zone`, the rule
     //   does not read, with no position; `skipped_time` and `repeated_time`,
     //   a date the rule's clock skips or shows twice, with its span. No key is
     //   new; each word carries keys an older word already did.
@@ -6786,7 +6427,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_DIAGNOSE,
         revision: 13,
         keys: SELECTOR_DIAGNOSE_R7_KEYS,
-        retiring: &[],
         families: SELECTOR_DIAGNOSE_R7_FAMILIES,
         planes: &[],
         carries: SELECTOR_DIAGNOSE_R7_CARRIES,
@@ -6795,7 +6435,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_BIND,
         revision: 2,
         keys: SELECTOR_BIND_R1_KEYS,
-        retiring: &[],
         families: SELECTOR_BIND_R2_FAMILIES,
         planes: &[],
         carries: SELECTOR_BIND_R2_CARRIES,
@@ -6810,7 +6449,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_FIELDS,
         revision: 9,
         keys: SELECTOR_FIELDS_R5_KEYS,
-        retiring: &[],
         families: SELECTOR_FIELDS_R1_FAMILIES,
         planes: &[],
         carries: SELECTOR_FIELDS_R1_CARRIES,
@@ -6830,7 +6468,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_DIAGNOSE,
         revision: 14,
         keys: SELECTOR_DIAGNOSE_R7_KEYS,
-        retiring: &[],
         families: SELECTOR_DIAGNOSE_R7_FAMILIES,
         planes: &[],
         carries: SELECTOR_DIAGNOSE_R7_CARRIES,
@@ -6839,7 +6476,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_FIELDS,
         revision: 10,
         keys: SELECTOR_FIELDS_R5_KEYS,
-        retiring: &[],
         families: SELECTOR_FIELDS_R1_FAMILIES,
         planes: &[],
         carries: SELECTOR_FIELDS_R1_CARRIES,
@@ -6863,7 +6499,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_DIAGNOSE,
         revision: 15,
         keys: SELECTOR_DIAGNOSE_R7_KEYS,
-        retiring: &[],
         families: SELECTOR_DIAGNOSE_R7_FAMILIES,
         planes: &[],
         carries: SELECTOR_DIAGNOSE_R7_CARRIES,
@@ -6872,7 +6507,16 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: SELECTOR_FIELDS,
         revision: 11,
         keys: SELECTOR_FIELDS_R5_KEYS,
-        retiring: &[],
+        families: SELECTOR_FIELDS_R1_FAMILIES,
+        planes: &[],
+        carries: SELECTOR_FIELDS_R1_CARRIES,
+    },
+    // Revision 12 DROPS `renamed`, which was empty in every build: a path has the
+    // one name `paths` gives it.
+    DocumentShape {
+        document: SELECTOR_FIELDS,
+        revision: 12,
+        keys: SELECTOR_FIELDS_R1_KEYS,
         families: SELECTOR_FIELDS_R1_FAMILIES,
         planes: &[],
         carries: SELECTOR_FIELDS_R1_CARRIES,
@@ -6886,7 +6530,6 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         document: MEMORY,
         revision: 4,
         keys: MEMORY_R4_KEYS,
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],
@@ -6925,13 +6568,10 @@ pub const SELECTOR_FIELDS: &str = "selector_fields";
 pub const DECLARATIONS_DIAGNOSE: &str = "declarations_diagnose";
 /// One key expression's verdict (`wz_dissect_keyexpr_diagnose`).
 pub const KEYEXPR_DIAGNOSE: &str = "keyexpr_diagnose";
-/// The declarations a `.proto` schema comes to, or why it was refused
+/// One declaration text for the keys of a `.proto` schema, with the pairs that
+/// were refused, or why the schema was
 /// (`wz_dissect_declarations_from_proto`).
 pub const DECLARATIONS_FROM_PROTO: &str = "declarations_from_proto";
-/// One declaration text for many keys of a `.proto` schema, with the pairs that
-/// were refused, or why the schema was
-/// (`wz_dissect_declarations_from_proto_many`).
-pub const DECLARATIONS_FROM_PROTO_MANY: &str = "declarations_from_proto_many";
 /// The relation of two key expressions, or which of them was refused
 /// (`wz_dissect_keyexpr_relate`).
 pub const KEYEXPR_RELATE: &str = "keyexpr_relate";
@@ -15435,9 +15075,7 @@ pub const CENSUS_R1_KEYS: &[&str] = &[
     "exchanges",
     "first_anchor",
     // ITEM 455 LIVES HERE: over a stream link this number is a BYTE OFFSET and
-    // the name says packet. Renaming it is now an ordinary two-revision edit
-    // (emit both, announce the old one in `retiring`, drop it next revision)
-    // rather than the unexpressible break item 509 measured.
+    // the name says packet. Revision 3 drops it for `first_anchor`.
     "first_packet",
     "first_reply",
     "flow",
@@ -15550,9 +15188,7 @@ pub const CENSUS_R1_KEYS: &[&str] = &[
 /// A revision that adds no key is the surprise here, and it is the honest
 /// answer: `first_anchor` was already a key of this document — the throughput
 /// plane has emitted it since R311y919 — so putting it on the node row spends
-/// no new name. What revision 2 carries is the ANNOUNCEMENT: `first_packet` is
-/// listed in that row's `retiring`, which is what lets the next revision drop
-/// it at all.
+/// no new name.
 ///
 /// Aliased rather than copied, and that is the whole point. A second
 /// hand-written list of 146 names would be wrong on the day it was written —
@@ -15567,7 +15203,7 @@ pub const CENSUS_R2_KEYS: &[&str] = CENSUS_R1_KEYS;
 /// capture. `completed` was already in the set under another plane, so the
 /// object adds ten names rather than eleven.
 ///
-/// No removal and no rename, so revision 6's `retiring` stays empty. The
+/// No removal and no rename. The
 /// revision moves anyway because `the_census_documents_key_set_is_pinned`
 /// compares against the NEWEST row: a set that grew is still a set that moved,
 /// and a consumer reading the revision is what tells it there is more to read.
@@ -16781,7 +16417,7 @@ pub const CENSUS_R11_FAMILIES: &[ValueFamily] = &[
 
 /// The census document's key set at revision 3 (R2123, open-debt item 453).
 ///
-/// Revision 2 MINUS `first_packet`, which it announced, PLUS
+/// Revision 2 MINUS `first_packet`, PLUS
 /// `anchor_intervals` and the `first` / `last` / `records` its entries carry.
 ///
 /// Written out and NOT aliased, unlike revision 2: an alias cannot express a
@@ -21740,7 +21376,7 @@ pub const READABLE_SURFACES_R5_KEYS: &[&str] = &[
 ];
 
 /// The readable-surfaces catalogue's key set at revision 6: revision 5's plus
-/// `functions`, the new name of the function list the retiring key still carries.
+/// `functions`, the new name of the function list `doors` still carried.
 ///
 /// Spelled out rather than built from [`READABLE_SURFACES_R5_KEYS`], on the same
 /// rule.
@@ -21758,6 +21394,27 @@ pub const READABLE_SURFACES_R6_KEYS: &[&str] = &[
     "revision",
     "shapes",
     "subsumed_by",
+    "value_families",
+    "values",
+    "word",
+    "z64",
+    "zbuf",
+];
+
+/// The readable-surfaces catalogue's key set at revision 7: revision 6's without
+/// `doors` and `subsumed_by`.
+pub const READABLE_SURFACES_R7_KEYS: &[&str] = &[
+    "carries",
+    "document",
+    "ext_bodies",
+    "functions",
+    "key",
+    "link_types",
+    "name",
+    "payload_field_types",
+    "payload_formats",
+    "revision",
+    "shapes",
     "value_families",
     "values",
     "word",
@@ -22585,11 +22242,11 @@ pub const DECLARATIONS_FROM_PROTO_R1_KEYS: &[&str] = &[
     "revision",
 ];
 
-/// The many-key declaration document's key set at revision 1, over BOTH branches:
+/// The `.proto` declaration document's key set at revision 3, over BOTH branches:
 /// `{ok:true,declarations,installed,refused}`, a row of `refused` being
 /// `{pair,file,line,column,reason,message}`, and
 /// `{ok:false,file,line,column,reason,message}`.
-pub const DECLARATIONS_FROM_PROTO_MANY_R1_KEYS: &[&str] = &[
+pub const DECLARATIONS_FROM_PROTO_R3_KEYS: &[&str] = &[
     "column",
     "declarations",
     "document",
@@ -77760,24 +77417,11 @@ pub fn audit(rows: &[DocumentShape]) -> Result<(), String> {
                     ));
                 }
             }
-            for going in row.retiring {
-                if !row.keys.contains(going) {
-                    return Err(alloc::format!(
-                        "{name} r{}: {going:?} is announced for retirement but this \
-                         revision does not emit it",
-                        row.revision
-                    ));
-                }
-            }
             // R2180 (open-debt item 554) — THE PLANES.
             //
             // Three rules, and every one is a rule the key set and the families
-            // already carry, applied to the third list. Note what is NOT here:
-            // no `retiring` for planes either. A plane that goes away takes its
-            // KEY with it, so the announcement it needs is the one the key set
-            // already demands; a key that stops being a plane while staying a
-            // key would be a different change, and this table has never seen
-            // one.
+            // already carry, applied to the third list. A plane that goes away
+            // takes its KEY with it.
             let mut planes: Vec<&str> = row.planes.to_vec();
             let unsorted = planes.clone();
             planes.sort_unstable();
@@ -77822,9 +77466,8 @@ pub fn audit(rows: &[DocumentShape]) -> Result<(), String> {
             // R2175 (open-debt item 552) — THE VALUE FAMILIES.
             //
             // Three rules, and each is the value-side twin of one the key set
-            // already has. Note what is NOT here: no `retiring` for values. See
-            // `ValueFamily`'s doc for the asymmetry — a value that ARRIVES is
-            // the break, and the revision this row carries IS its notice.
+            // already has. A value that ARRIVES is the break, and the revision
+            // this row carries IS its notice (`ValueFamily`'s doc).
             let mut family_keys: Vec<&str> = row.families.iter().map(|f| f.key).collect();
             let unsorted = family_keys.clone();
             family_keys.sort_unstable();
@@ -78020,66 +77663,6 @@ pub fn audit(rows: &[DocumentShape]) -> Result<(), String> {
                 ));
             }
         }
-        // THE RULE ITEM 509 EXISTS FOR: a key may only leave after the
-        // revision before it said so. That is what turns a rename into
-        // "emit both, then drop one" and a removal into an announcement.
-        for pair in ordered.windows(2) {
-            let (before, after) = (pair[0], pair[1]);
-            for key in before.keys {
-                if !after.keys.contains(key) && !before.retiring.contains(key) {
-                    return Err(alloc::format!(
-                        "{name} r{} drops {key:?}, which r{} did not announce in \
-                         `retiring`; a consumer reading by name breaks on that, so \
-                         emit both keys for one revision and drop it in the next",
-                        after.revision,
-                        before.revision
-                    ));
-                }
-            }
-            // R2146 (unregistered open-debt item 534) — AND THE PROMISE BINDS.
-            //
-            // The rule above is one-directional: it refuses a key that LEAVES
-            // unannounced, and says nothing about a key ANNOUNCED and then kept.
-            // So `retiring` could promise a departure that never came, and
-            // nothing would notice -- a promise nobody measures is decoration,
-            // not a contract. Item 534 is that half. R2123 dropped
-            // `first_packet` on the schedule `retiring`'s own doc states and
-            // wrote in its comment that nothing would have refused a revision
-            // keeping it; this is what would have.
-            //
-            // CANCELLATION IS STILL POSSIBLE, and deliberately so. Keeping a key
-            // is the SAFE direction for a consumer -- someone who read the
-            // announcement and prepared for the departure is not broken by its
-            // absence -- so a rule that forced every announcement to completion
-            // would compel a pointless removal. The way to cancel is to edit the
-            // announcing row's `retiring` in the same commit that adds the
-            // successor: the promise and its withdrawal then land together,
-            // which is a visible act rather than a silent lapse. What is refused
-            // is the third thing: a successor that neither honours the promise
-            // nor withdraws it.
-            //
-            // An announcement in the NEWEST revision has no successor yet and is
-            // in flight, which is legal and unbounded here on purpose: no rule
-            // over this table can force the next revision to be written. That
-            // residue is named rather than gated, and
-            // `every_announcement_in_the_shipped_history_is_accounted_for`
-            // prints the in-flight ones by name so they cannot go quiet.
-            for going in before.retiring {
-                if after.keys.contains(going) {
-                    return Err(alloc::format!(
-                        "{name} r{} announced {going:?} as retiring and r{} still \
-                         emits it; an announcement the next revision does not keep \
-                         is decoration. Drop the key in r{}, or withdraw the \
-                         announcement from r{} in the commit that adds r{}",
-                        before.revision,
-                        after.revision,
-                        after.revision,
-                        before.revision,
-                        after.revision
-                    ));
-                }
-            }
-        }
     }
     Ok(())
 }
@@ -78123,12 +77706,8 @@ mod tests {
     const A_RENAMED: &[&str] = &["alpha", "beta", "document", "gamma", "name", "revision"];
     const A_DROPPED: &[&str] = &["alpha", "document", "gamma", "name", "revision"];
 
-    fn row(
-        revision: u32,
-        keys: &'static [&'static str],
-        retiring: &'static [&'static str],
-    ) -> DocumentShape {
-        with_families(revision, keys, retiring, &[])
+    fn row(revision: u32, keys: &'static [&'static str]) -> DocumentShape {
+        with_families(revision, keys, &[])
     }
 
     /// R2175 (open-debt item 552) — a row carrying value families, so the
@@ -78139,10 +77718,9 @@ mod tests {
     fn with_families(
         revision: u32,
         keys: &'static [&'static str],
-        retiring: &'static [&'static str],
         families: &'static [ValueFamily],
     ) -> DocumentShape {
-        with_planes(revision, keys, retiring, families, &[])
+        with_planes(revision, keys, families, &[])
     }
 
     /// R2184 (open-debt item 556) — a row carrying the CARRIES axis, for the
@@ -78157,7 +77735,6 @@ mod tests {
             document: "d",
             revision,
             keys,
-            retiring: &[],
             families,
             planes: &[],
             carries,
@@ -78171,7 +77748,6 @@ mod tests {
     fn with_planes(
         revision: u32,
         keys: &'static [&'static str],
-        retiring: &'static [&'static str],
         families: &'static [ValueFamily],
         planes: &'static [&'static str],
     ) -> DocumentShape {
@@ -78179,86 +77755,10 @@ mod tests {
             document: "d",
             revision,
             keys,
-            retiring,
             families,
             planes,
             carries: &[],
         }
-    }
-
-    /// R2119 (open-debt item 455) — a retirement IN FLIGHT is announced where
-    /// the announcement does something.
-    ///
-    /// # Why this test exists at all
-    ///
-    /// [`audit`] enforces the rule at the moment a key LEAVES: a name absent
-    /// from a row and from the previous row's `retiring` is an error. It says
-    /// nothing while the key is still being emitted, which is the entire span
-    /// during which the announcement is the only thing a consumer has.
-    ///
-    /// MEASURED: emptying the census row's `retiring` while this test did not
-    /// exist changed no verdict anywhere — the announcement was decorative for
-    /// exactly as long as it mattered. A line nothing reads is a line the next
-    /// round deletes, and then the notice a consumer was promised was never
-    /// given.
-    ///
-    /// R2123 (open-debt item 453) — AND THE DANCE COMPLETED, which is the half
-    /// R2119 could not assert because it had not happened yet.
-    ///
-    /// This test was written to pin the IN-FLIGHT state and to be deleted with
-    /// the key. Deleting it outright would have thrown away the only record
-    /// that the notice was ever given, so what it asserts moved rather than
-    /// went: revision 2 announced `first_packet` and emitted it beside its
-    /// successor, and revision 3 -- this one -- does not emit it at all.
-    ///
-    /// Both halves, because either alone is satisfiable by an accident. A
-    /// document that never emitted the key would pass "it is gone"; a
-    /// document that never dropped it would pass "it was announced".
-    ///
-    /// NOT the general rule. "An announced key must actually leave in the next
-    /// revision" is what [`audit`] still does not enforce, and it is open-debt
-    /// item 534; this asserts one completed rename, not that the machinery
-    /// makes completion happen.
-    #[test]
-    fn the_retired_census_key_was_announced_and_then_actually_left() {
-        let rows: Vec<&DocumentShape> = DOCUMENT_HISTORY
-            .iter()
-            .filter(|row| row.document == CENSUS)
-            .collect();
-        let announced = rows
-            .iter()
-            .find(|row| row.retiring.contains(&"first_packet"))
-            .expect(
-                "census revision 2 announced `first_packet`; without that row a \
-                 consumer was never given notice and the drop below is a break",
-            );
-        assert!(
-            announced.keys.contains(&"first_packet"),
-            "the revision that announced the retirement must still emit the key, \
-             or the notice and the removal were the same event"
-        );
-        assert!(
-            announced.keys.contains(&"first_anchor"),
-            "and the successor beside it, because a retirement with nothing to \
-             move to is a removal wearing a notice"
-        );
-
-        let newest = newest(CENSUS).expect("the census document has a revision");
-        assert!(
-            newest.revision > announced.revision,
-            "the announcement is only kept by a LATER revision existing"
-        );
-        assert!(
-            !newest.keys.contains(&"first_packet"),
-            "revision {} still emits `first_packet`, which revision {} said was \
-             going away in the next revision",
-            newest.revision,
-            announced.revision
-        );
-        assert!(
-            newest.keys.contains(&"first_anchor"),
-            "and the successor outlives it"
-        );
     }
 
     /// The real table obeys its own rules.
@@ -78312,91 +77812,6 @@ mod tests {
             vec!["a", "z"],
             "the derivation sorts"
         );
-    }
-
-    /// R2146 (unregistered open-debt item 534) — AN ANNOUNCEMENT THE NEXT
-    /// REVISION KEEPS IS REFUSED, AND CANCELLING IT IS NOT.
-    ///
-    /// Three shapes, because the rule has three outcomes and a test that drove
-    /// only the failing one would not show that the other two remain writable:
-    /// the promise KEPT (the successor drops the key), the promise BROKEN (the
-    /// successor keeps it), and the promise WITHDRAWN (the announcement is
-    /// edited away in the same commit that adds the successor).
-    #[test]
-    fn an_announcement_the_next_revision_keeps_is_refused() {
-        // KEPT — the rename dance, which is what `retiring` is for.
-        audit(&[row(1, A, &["beta"]), row(2, A_DROPPED, &[])])
-            .expect("a promise the successor honours is the whole point");
-
-        // BROKEN — announced, and the successor still emits it.
-        let err = audit(&[row(1, A, &["beta"]), row(2, A_RENAMED, &[])])
-            .expect_err("an announcement the successor keeps is decoration");
-        assert!(
-            err.contains("\"beta\"") && err.contains("still"),
-            "the refusal must name the key and say what went wrong: {err}"
-        );
-
-        // WITHDRAWN — the announcing row no longer announces, so the successor
-        // keeping the key is an ordinary revision. This is the escape the rule
-        // deliberately leaves open; without it, every announcement would compel
-        // a removal a consumer never needed.
-        audit(&[row(1, A, &[]), row(2, A_RENAMED, &[])])
-            .expect("withdrawing the announcement is a legal way out");
-    }
-
-    /// R2146 (open-debt item 534) — every announcement the SHIPPED table has
-    /// ever made, and what became of it.
-    ///
-    /// The population is DERIVED from `DOCUMENT_HISTORY` rather than listed, and
-    /// an empty one fails: a rule about announcements that has no announcement
-    /// to judge is measuring nothing, and would pass forever.
-    ///
-    /// In-flight announcements are printed BY NAME. `audit` cannot bound how
-    /// long one lives — no rule over this table can force the next revision to
-    /// be written — so the residue item 534 names is made visible here instead
-    /// of being left silent.
-    #[test]
-    fn every_announcement_in_the_shipped_history_is_accounted_for() {
-        let mut honoured: vec::Vec<alloc::string::String> = vec::Vec::new();
-        let mut in_flight: vec::Vec<alloc::string::String> = vec::Vec::new();
-
-        for row in DOCUMENT_HISTORY {
-            for going in row.retiring {
-                let successor = DOCUMENT_HISTORY
-                    .iter()
-                    .find(|r| r.document == row.document && r.revision == row.revision + 1);
-                match successor {
-                    // `audit` already refuses a successor that keeps the key, so
-                    // reaching here means the promise was kept.
-                    Some(_) => honoured.push(alloc::format!(
-                        "{} r{} -> {going:?} gone by r{}",
-                        row.document,
-                        row.revision,
-                        row.revision + 1
-                    )),
-                    None => in_flight.push(alloc::format!(
-                        "{} r{} -> {going:?} (no successor revision yet)",
-                        row.document,
-                        row.revision
-                    )),
-                }
-            }
-        }
-
-        assert!(
-            !(honoured.is_empty() && in_flight.is_empty()),
-            "no revision in DOCUMENT_HISTORY announces a retirement, so this test \
-             and the rule it guards are judging an empty set. If the table \
-             genuinely carries no announcement any more, that is news: say so in \
-             the round that removed the last one."
-        );
-
-        for line in &honoured {
-            std::eprintln!("doc-revision announcement HONOURED: {line}");
-        }
-        for line in &in_flight {
-            std::eprintln!("doc-revision announcement IN FLIGHT: {line}");
-        }
     }
 
     /// Every door this library exports names a document here, and every
@@ -78777,7 +78192,7 @@ mod tests {
             // formats this build can decode without a declaration.
             // To 6 when the function list took the key `functions`, its old key
             // carrying the same rows once more as it retires.
-            (READABLE_SURFACES, 6),
+            (READABLE_SURFACES, 7),
             // To 2 when the verdict gained the lexer's `tokens`.
             // To 3 when the position of an unfinished selector moved to its
             // byte length and an unknown field's candidates gained `zid`: two
@@ -78820,7 +78235,8 @@ mod tests {
             // To 10 when `iface` and `iface.all`, the capture interfaces,
             // joined.
             // To 11 with the selector verdict's 15.
-            (SELECTOR_FIELDS, 11),
+            // To 12 when `renamed` left.
+            (SELECTOR_FIELDS, 12),
             // To 2 when the success branch named the kind each line was read
             // as and a refused key named its chunk, byte and reason.
             // To 3 when a line could be a `.proto` file, `schema_file`.
@@ -78834,9 +78250,8 @@ mod tests {
             (KEYEXPR_DIAGNOSE, 1),
             // To 2 when the text began to carry the schema files and to name
             // the root message in its rule.
-            (DECLARATIONS_FROM_PROTO, 2),
+            (DECLARATIONS_FROM_PROTO, 3),
             // One text for many keys of a schema.
-            (DECLARATIONS_FROM_PROTO_MANY, 1),
             // The relation of two key expressions.
             (KEYEXPR_RELATE, 1),
             // Which rule of a declaration text covers a key.
@@ -79159,52 +78574,23 @@ mod tests {
         );
     }
 
-    /// THE RULE: a key cannot leave unannounced, and CAN leave once announced.
-    ///
-    /// Both directions in one test, because a checker that refused every
-    /// removal would pass the first assertion and make the rename dance
-    /// impossible — which is the failure that would leave item 509 open while
-    /// looking closed.
+    /// A revision may drop a key and rename one: the history is the notice.
     #[test]
-    fn a_key_leaves_only_after_the_revision_before_it_said_so() {
-        // The dance, done right: r2 emits both names and announces the old
-        // one, r3 drops it.
-        let danced = vec![
-            row(1, A, &[]),
-            row(2, A_RENAMED, &["beta"]),
-            row(3, A_DROPPED, &[]),
-        ];
-        audit(&danced).expect("an announced retirement is the supported path");
-
-        // The same removal with no announcement.
-        let silent = vec![
-            row(1, A, &[]),
-            row(2, A_RENAMED, &[]),
-            row(3, A_DROPPED, &[]),
-        ];
-        let err = audit(&silent).expect_err("a silent removal is the break item 509 named");
-        assert!(err.contains("did not announce"), "{err}");
-        assert!(err.contains("\"beta\""), "{err}");
+    fn a_revision_may_drop_and_rename_a_key() {
+        audit(&[row(1, A), row(2, A_RENAMED), row(3, A_DROPPED)])
+            .expect("a key goes at the revision that drops it");
     }
 
     /// A history that skips a number, and one that does not start at 1.
     #[test]
     fn revisions_start_at_one_and_rise_by_one() {
-        let skipped = vec![row(1, A, &[]), row(3, A, &[])];
+        let skipped = vec![row(1, A), row(3, A)];
         let err = audit(&skipped).expect_err("a skipped revision");
         assert!(err.contains("rise by one"), "{err}");
 
-        let late = vec![row(2, A, &[])];
+        let late = vec![row(2, A)];
         let err = audit(&late).expect_err("a history that does not start at 1");
         assert!(err.contains("starts at 1"), "{err}");
-    }
-
-    /// An announcement has to be about a key the document actually emits.
-    #[test]
-    fn a_retirement_names_a_key_this_revision_emits() {
-        let phantom: Vec<DocumentShape> = vec![row(1, A, &["delta"])];
-        let err = audit(&phantom).expect_err("announcing a key that is not emitted");
-        assert!(err.contains("does not emit it"), "{err}");
     }
 
     /// A revision describes a document that SAYS which revision it is.
@@ -79216,7 +78602,7 @@ mod tests {
     #[test]
     fn a_revision_describes_a_document_that_says_which_revision_it_is() {
         const NO_ENVELOPE: &[&str] = &["alpha", "beta"];
-        let err = audit(&[row(1, NO_ENVELOPE, &[])]).expect_err("a document with no envelope");
+        let err = audit(&[row(1, NO_ENVELOPE)]).expect_err("a document with no envelope");
         assert!(err.contains("missing the envelope key"), "{err}");
     }
 
@@ -79226,9 +78612,9 @@ mod tests {
     fn a_key_set_is_sorted_and_deduped() {
         const UNSORTED: &[&str] = &["document", "name", "revision", "beta", "alpha"];
         const REPEATED: &[&str] = &["alpha", "alpha", "document", "name", "revision"];
-        let err = audit(&[row(1, UNSORTED, &[])]).expect_err("an unsorted key set");
+        let err = audit(&[row(1, UNSORTED)]).expect_err("an unsorted key set");
         assert!(err.contains("not sorted"), "{err}");
-        let err = audit(&[row(1, REPEATED, &[])]).expect_err("a repeated key");
+        let err = audit(&[row(1, REPEATED)]).expect_err("a repeated key");
         assert!(err.contains("repeats a key"), "{err}");
     }
 
@@ -79246,18 +78632,18 @@ mod tests {
 
         // A plane named over a key the revision does not emit — the rule item
         // 550 paid for, applied to the third list.
-        let err = audit(&[with_planes(1, WITH_PLANES, &[], &[], &["gamma"])])
+        let err = audit(&[with_planes(1, WITH_PLANES, &[], &["gamma"])])
             .expect_err("a plane over an absent key");
         assert!(err.contains("is declared a plane"), "{err}");
 
         // Unsorted, so two revisions cannot be compared without knowing the
         // order someone typed them in.
-        let err = audit(&[with_planes(1, WITH_PLANES, &[], &[], &["beta", "alpha"])])
+        let err = audit(&[with_planes(1, WITH_PLANES, &[], &["beta", "alpha"])])
             .expect_err("unsorted planes");
         assert!(err.contains("planes are not sorted"), "{err}");
 
         // Repeated.
-        let err = audit(&[with_planes(1, WITH_PLANES, &[], &[], &["alpha", "alpha"])])
+        let err = audit(&[with_planes(1, WITH_PLANES, &[], &["alpha", "alpha"])])
             .expect_err("a repeated plane");
         assert!(err.contains("plane list repeats"), "{err}");
 
@@ -79266,7 +78652,7 @@ mod tests {
         // document a consumer cannot read the list off — which is the state
         // item 554 was filed about, reached from the other side.
         const NO_LIST: &[&str] = &["alpha", "beta", "document", "name", "revision"];
-        let err = audit(&[with_planes(1, NO_LIST, &[], &[], &["alpha"])])
+        let err = audit(&[with_planes(1, NO_LIST, &[], &["alpha"])])
             .expect_err("planes declared and not carried");
         assert!(err.contains("missing \"planes\""), "{err}");
 
@@ -79274,7 +78660,7 @@ mod tests {
         // emitted key, sorted, unique and carried, pass. Without this arm every
         // assertion above would be satisfied by an `audit` that refused
         // everything.
-        audit(&[with_planes(1, WITH_PLANES, &[], &[], &["alpha", "beta"])])
+        audit(&[with_planes(1, WITH_PLANES, &[], &["alpha", "beta"])])
             .expect("a well-formed plane declaration");
     }
 

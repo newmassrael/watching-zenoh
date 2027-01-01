@@ -776,7 +776,7 @@ mod start_later {
             declarations: std::ptr::null_mut(),
             count: 0,
             start: ZEXT_OPEN_START_LATER,
-            reserved_start: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         };
         let mut session: z_owned_session_t = std::mem::zeroed();
         let cfg = &mut peer_config(key, locator);

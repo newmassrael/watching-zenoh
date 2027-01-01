@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! `zext_encoding_get_parts`: an encoding read as its id, its text and its schema, apart and in
-//! place; and `zext_encoding_name`: the text of its id alone, a C string.
+//! place; and `zext_encoding_get_name`: the text of its id alone, a C string.
 //!
 //! zenoh-pico renders an encoding only as an owned string `id;schema`
 //! (`vendor/zenoh-pico/src/api/encoding.c` @
@@ -25,7 +25,7 @@ use wz_codecs::encoding_ids::{ENCODING_ID_DEFAULT, ENCODING_NAMES};
 
 use crate::encoding::{id_and_schema, split_of, z_loaned_encoding_t, Split};
 use crate::result::{ZResult, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// An encoding's parts, as the door writes them into the program's struct.
 #[repr(C)]
@@ -33,10 +33,6 @@ use crate::sized::{Out, SizedOut};
 pub struct zext_encoding_parts_t {
     /// The size of the struct the program was compiled with; the bytes written, once written.
     pub struct_size: usize,
-    /// The encoding's id.
-    pub id: u16,
-    /// Zero, written so; with `id` it fills the word before `mime` on every target.
-    pub reserved: [u8; 6],
     /// The id's text in the library's table, static; null for an id the table does not name.
     pub mime: *const c_char,
     /// The bytes of `mime`; 0 when it is null.
@@ -55,25 +51,31 @@ pub struct zext_encoding_parts_t {
     pub text_schema: *const u8,
     /// The bytes of `text_schema`; 0 when it is null.
     pub text_schema_len: usize,
+    /// The encoding's id.
+    pub id: u16,
+    /// Zero.
+    pub reserved: [u8; core::mem::size_of::<usize>() - 2],
 }
 
 // No byte the C struct leaves to padding, on a target of either word.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    // Stated whole for each word size: an offset added up is arithmetic the crate denies.
-    let wide = size_of::<usize>() == 8;
-    assert!(offset_of!(zext_encoding_parts_t, id) == if wide { 8 } else { 4 });
-    assert!(offset_of!(zext_encoding_parts_t, reserved) == if wide { 10 } else { 6 });
-    assert!(offset_of!(zext_encoding_parts_t, mime) == if wide { 16 } else { 12 });
-    assert!(offset_of!(zext_encoding_parts_t, text_mime) == if wide { 48 } else { 28 });
-    assert!(size_of::<zext_encoding_parts_t>() == if wide { 80 } else { 44 });
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_encoding_parts_t, mime) == WORD);
+    assert!(offset_of!(zext_encoding_parts_t, mime_len) == 2 * WORD);
+    assert!(offset_of!(zext_encoding_parts_t, schema) == 3 * WORD);
+    assert!(offset_of!(zext_encoding_parts_t, schema_len) == 4 * WORD);
+    assert!(offset_of!(zext_encoding_parts_t, text_mime) == 5 * WORD);
+    assert!(offset_of!(zext_encoding_parts_t, text_mime_len) == 6 * WORD);
+    assert!(offset_of!(zext_encoding_parts_t, text_schema) == 7 * WORD);
+    assert!(offset_of!(zext_encoding_parts_t, text_schema_len) == 8 * WORD);
+    assert!(offset_of!(zext_encoding_parts_t, id) == 9 * WORD);
+    assert!(offset_of!(zext_encoding_parts_t, reserved) == 2 + 9 * WORD);
+    assert!(size_of::<zext_encoding_parts_t>() == 10 * WORD);
 };
 
-// SAFETY: `#[repr(C)]`, `struct_size` first; the struct took its size when it was made, and the text
-// members were added past it.
-unsafe impl SizedOut for zext_encoding_parts_t {
-    const BASE: usize = core::mem::offset_of!(Self, text_mime);
-}
+// SAFETY: `#[repr(C)]`, `struct_size` first.
+crate::sized::sized_out!(unsafe zext_encoding_parts_t);
 
 /// A run of bytes as the door writes it: its start and length, null and 0 when empty.
 fn run(bytes: &[u8]) -> (*const u8, usize) {
@@ -123,7 +125,7 @@ pub(crate) fn parts_of(
     zext_encoding_parts_t {
         struct_size: core::mem::size_of::<zext_encoding_parts_t>(),
         id,
-        reserved: [0; 6],
+        reserved: [0; core::mem::size_of::<usize>() - 2],
         mime,
         mime_len,
         schema,
@@ -210,7 +212,9 @@ unsafe fn parts_past_the_whole(
 /// # Safety
 /// `encoding` is a live loaned encoding, and not null.
 #[no_mangle]
-pub unsafe extern "C" fn zext_encoding_name(encoding: *const z_loaned_encoding_t) -> *const c_char {
+pub unsafe extern "C" fn zext_encoding_get_name(
+    encoding: *const z_loaned_encoding_t,
+) -> *const c_char {
     // SAFETY: the caller's: a live loan. Taken as a reference, it is not asked whether it is null.
     let read = unsafe { id_and_schema(&*encoding) };
     usize::try_from(read.id)
@@ -240,7 +244,7 @@ mod tests {
         zext_encoding_parts_t {
             struct_size: core::mem::size_of::<zext_encoding_parts_t>(),
             id: 0xA5A5,
-            reserved: [0xA5; 6],
+            reserved: [0xA5; core::mem::size_of::<usize>() - 2],
             mime: core::ptr::null(),
             mime_len: 0,
             schema: core::ptr::null(),
@@ -365,7 +369,7 @@ mod tests {
     fn an_encodings_name_is_the_text_of_its_id() {
         // SAFETY: a name the door gave.
         let name = |encoding: *const z_loaned_encoding_t| unsafe {
-            core::ffi::CStr::from_ptr(zext_encoding_name(encoding)).to_bytes()
+            core::ffi::CStr::from_ptr(zext_encoding_get_name(encoding)).to_bytes()
         };
         assert_eq!(
             name(crate::encoding::z_encoding_text_plain()),
@@ -398,7 +402,7 @@ mod tests {
                 schema: None,
             };
             assert_eq!(store_encoding(&mut owned, bare), Z_OK);
-            assert!(zext_encoding_name(z_encoding_loan(&owned)).is_null());
+            assert!(zext_encoding_get_name(z_encoding_loan(&owned)).is_null());
         }
     }
 
@@ -540,25 +544,6 @@ mod tests {
         }
         assert_eq!(text(out.text_mime, out.text_mime_len), b"zenoh/bytes");
         assert!(out.text_schema.is_null());
-    }
-
-    /// A program built before the text members hands a struct that ends at `schema_len`, and is
-    /// written no further. Turned red by a base that counts the text members.
-    #[test]
-    fn a_struct_that_ends_at_the_schema_is_written_no_further() {
-        let mut out = empty();
-        out.struct_size = core::mem::offset_of!(zext_encoding_parts_t, text_mime);
-        // SAFETY: a null encoding and a live local of more bytes than its size.
-        unsafe {
-            assert_eq!(zext_encoding_get_parts(core::ptr::null(), &mut out), Z_OK);
-        }
-        assert_eq!(
-            out.struct_size,
-            core::mem::offset_of!(zext_encoding_parts_t, text_mime)
-        );
-        assert_eq!(text(out.mime, out.mime_len), b"zenoh/bytes");
-        assert!(out.text_mime.is_null());
-        assert_eq!((out.text_mime_len, out.text_schema_len), (0xA5, 0xA5));
     }
 
     /// A struct a byte short of its base is refused untouched. Turned red by a door that writes

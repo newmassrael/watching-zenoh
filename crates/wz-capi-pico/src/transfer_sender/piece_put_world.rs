@@ -3,7 +3,7 @@
 //! A message sent in pieces to two peers of the simulated world, one of which reads nothing: through
 //! each door that cuts one, the peer that reads has every piece, and the program is told once, at
 //! the end, that a peer missed some (`crate::piece_put`). The world is reached as the doors reach
-//! the core: through its C surface (`zext_internal_sim_world_*`).
+//! the core: through its C surface (`crate::e2e::door_world`).
 
 use core::ffi::{c_void, CStr};
 use std::sync::{Arc, Mutex};
@@ -13,13 +13,14 @@ use crate::bytes::{
 };
 use crate::config_policy::zext_config_set_policy;
 use crate::e2e::bytes_arg;
+use crate::e2e::door_world::World;
 use crate::e2e_sender::{zext_e2e_sender_move, zext_e2e_sender_new, zext_owned_e2e_sender_t};
 use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 use crate::link_facts::{zext_session_get_links, zext_session_links_t};
 use crate::pubsub::{z_publisher_options_default, z_publisher_options_t, z_sample_payload};
 use crate::replay_publisher::{
     zext_owned_replay_publisher_t, zext_replay_publisher_drop, zext_replay_publisher_loan,
-    zext_replay_publisher_move, zext_replay_publisher_new, zext_replay_publisher_put,
+    zext_replay_publisher_move, zext_replay_publisher_new_in, zext_replay_publisher_put,
     zext_replay_publisher_serve, zext_replay_publisher_storage_size, zext_replay_serve_options_t,
     zext_replay_shape_t, ZEXT_REPLAY_SEND_EVENT,
 };
@@ -109,35 +110,8 @@ fn key() -> z_view_keyexpr_t {
     }
 }
 
-// The simulated world's C surface, declared as a C program that links the test build declares
-// it: a world is a pointer only.
-extern "C-unwind" {
-    fn zext_internal_sim_world_moving(step_ms: u64) -> *mut c_void;
-    fn zext_internal_sim_world_drop(world: *mut c_void);
-    fn zext_internal_sim_world_configure_next_open(
-        world: *const c_void,
-        configure: unsafe extern "C-unwind" fn(*mut c_void, *mut z_loaned_config_t),
-        context: *mut c_void,
-    );
-    fn zext_internal_sim_world_listening(world: *const c_void) -> *mut z_owned_session_t;
-    fn zext_internal_sim_world_dialling(world: *const c_void) -> *mut z_owned_session_t;
-    fn zext_internal_sim_world_stop_reading(
-        world: *const c_void,
-        session: *mut z_owned_session_t,
-        takes: usize,
-    );
-    fn zext_internal_sim_world_read_again(world: *const c_void);
-    fn zext_internal_sim_world_now_ms(world: *const c_void) -> u64;
-    fn zext_internal_sim_world_turns_to_rest(world: *const c_void);
-    fn zext_internal_sim_world_end(
-        world: *const c_void,
-        sessions: *const *mut z_owned_session_t,
-        count: usize,
-    );
-}
-
 /// State a node of the world cuts its replayed answers into segments.
-unsafe extern "C-unwind" fn segmented(_: *mut c_void, config: *mut z_loaned_config_t) {
+unsafe fn segmented(config: *mut z_loaned_config_t) {
     let told = zext_config_set_policy(
         config,
         c"replay-reply-shape".as_ptr(),
@@ -285,12 +259,12 @@ impl Door {
                 assert_eq!(sized, Z_OK);
                 let mut storage = vec![0_u8; size];
                 let mut cache: zext_owned_replay_publisher_t = core::mem::zeroed();
-                let made = zext_replay_publisher_new(
+                let made = zext_replay_publisher_new_in(
                     &mut cache,
+                    storage.as_mut_ptr().cast(),
+                    storage.len(),
                     z_session_loan(session),
                     publisher,
-                    storage.as_mut_ptr(),
-                    storage.len(),
                     &shape,
                     no_reason,
                 );
@@ -348,13 +322,10 @@ struct Told {
 /// A message put through `door` while the first of two peers read nothing after `takes` sends made
 /// to it.
 unsafe fn put_past_a_peer_that_reads_nothing(door: Door, takes: usize, message: &[u8]) -> Told {
-    let world = zext_internal_sim_world_moving(4);
-    zext_internal_sim_world_configure_next_open(world, segmented, core::ptr::null_mut());
-    let sending = zext_internal_sim_world_listening(world);
-    let peers = [
-        zext_internal_sim_world_dialling(world),
-        zext_internal_sim_world_dialling(world),
-    ];
+    let world = World::moving(4);
+    world.configure_next_open(|config| segmented(config));
+    let sending = world.listening();
+    let peers = [world.dialling(), world.dialling()];
     let heard: [Arc<Heard>; 2] = Default::default();
     let mut subscribers = [0, 1].map(|at| {
         let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
@@ -367,7 +338,7 @@ unsafe fn put_past_a_peer_that_reads_nothing(door: Door, takes: usize, message: 
         assert_eq!(made, Z_OK);
         let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
         let declared = z_declare_subscriber(
-            z_session_loan(peers[at]),
+            z_session_loan(peers[at].place()),
             &mut subscriber,
             z_view_keyexpr_loan(&key()),
             z_closure_sample_move(&mut closure),
@@ -382,30 +353,29 @@ unsafe fn put_past_a_peer_that_reads_nothing(door: Door, takes: usize, message: 
     options.congestion_control = CONGESTION_CONTROL_BLOCK;
     let mut publisher: z_owned_publisher_t = core::mem::zeroed();
     let declared = z_declare_publisher(
-        z_session_loan(sending),
+        z_session_loan(sending.place()),
         &mut publisher,
         z_view_keyexpr_loan(&key()),
         &options,
     );
     assert_eq!(declared, Z_OK);
-    zext_internal_sim_world_turns_to_rest(world);
+    world.turns_to_rest();
 
-    zext_internal_sim_world_stop_reading(world, peers[0], takes);
-    let from = zext_internal_sim_world_now_ms(world);
-    let (code, sent) = door.put(sending, z_publisher_loan(&publisher), message);
-    let stood_ms = zext_internal_sim_world_now_ms(world) - from;
-    zext_internal_sim_world_read_again(world);
-    zext_internal_sim_world_turns_to_rest(world);
-    let lost = lost(sending);
+    world.stop_reading(&peers[0], takes);
+    let from = world.now_ms();
+    let (code, sent) = door.put(sending.place(), z_publisher_loan(&publisher), message);
+    let stood_ms = world.now_ms() - from;
+    world.read_again();
+    world.turns_to_rest();
+    let lost = lost(sending.place());
     let heard = heard.map(|heard| heard.lock().expect("the list").clone());
 
     z_publisher_drop(z_publisher_move(&mut publisher));
     for subscriber in &mut subscribers {
         z_subscriber_drop(z_subscriber_move(subscriber));
     }
-    let sessions = [peers[0], peers[1], sending];
-    zext_internal_sim_world_end(world, sessions.as_ptr(), sessions.len());
-    zext_internal_sim_world_drop(world);
+    let [unread, reads] = peers;
+    world.end([unread, reads, sending]);
     Told {
         code,
         sent,

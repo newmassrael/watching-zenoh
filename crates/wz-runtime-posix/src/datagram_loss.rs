@@ -159,8 +159,9 @@ mod tests {
 
     /// A host's UDP socket refuses a datagram past the largest an IPv4 datagram carries and the
     /// socket reads that as the datagram's loss alone; a datagram of exactly that length, and a
-    /// short one after the refusal, go (the CONTROL). Turned red by a socket whose
-    /// `lost_datagram` does not read its send error through the table.
+    /// short one after the refusal, go (the CONTROL). The socket's send buffer is given that length:
+    /// Darwin refuses a datagram past the buffer with the same code, and gives a socket a shorter one.
+    /// Turned red by a socket whose `lost_datagram` does not read its send error through the table.
     #[cfg(unix)]
     #[test]
     fn a_datagram_past_the_largest_is_lost_alone_and_the_socket_sends_the_next() {
@@ -172,6 +173,9 @@ mod tests {
         const LARGEST: usize = 65_507;
         let socket = PosixUdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
             .expect("a socket on the loopback");
+        let buffer = core::ffi::c_int::try_from(LARGEST).expect("a length");
+        crate::net::set_option(socket.fd(), libc::SOL_SOCKET, libc::SO_SNDBUF, &buffer)
+            .expect("a send buffer of the largest datagram");
         let to = DatagramSocket::local(&socket);
         let bytes = std::vec![0x5Au8; LARGEST + 1];
         let refused = DatagramSocket::send_to(&socket, to, &bytes)

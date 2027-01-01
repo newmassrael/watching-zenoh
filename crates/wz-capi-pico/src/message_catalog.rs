@@ -27,11 +27,11 @@ use alloc::vec::Vec;
 use core::ffi::{c_char, c_void, CStr};
 
 use wz_app_frame::message_catalog::{limits_lent, Catalog, LentRows};
-use wz_session_core::bounded::{heap_box, heap_c_string, heap_rows, push_heap_row};
+use wz_heap::{heap_box, heap_c_string, heap_rows, push_heap_row};
 use wz_session_core::try_sentence;
 
 use crate::abi::z_owned_string_t;
-use crate::ffi::{guard_val, guarded};
+use crate::ffi::{guard_val, guarded, value_into};
 #[cfg(any(
     feature = "e2e-sender",
     feature = "e2e-receiver",
@@ -42,7 +42,7 @@ use crate::refusal_slot::{clear_refusal, refuse_document, refuse_told};
 use crate::result::{
     ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 #[cfg(any(
     feature = "e2e-sender",
@@ -65,7 +65,7 @@ pub const ZEXT_MESSAGE_PUBLISHES: zext_message_direction_t = 1;
 pub const ZEXT_MESSAGE_SUBSCRIBES: zext_message_direction_t = 2;
 
 /// The bits of `has`: what a message's entry states.
-pub type zext_message_has_t = u8;
+pub type zext_message_has_t = u16;
 pub const ZEXT_MESSAGE_HAS_PERIOD: zext_message_has_t = 1;
 pub const ZEXT_MESSAGE_HAS_PROTECTION: zext_message_has_t = 2;
 pub const ZEXT_MESSAGE_HAS_SENDERS: zext_message_has_t = 4;
@@ -110,31 +110,32 @@ pub struct zext_message_entry_t {
     pub period_ms: u32,
     /// How many of its last frames a publisher keeps; 0 for no replay.
     pub replay_depth: u32,
+    /// How many senders a receiver binds its slots to; 0 for one stream.
+    pub senders: u32,
     /// How many periods a stream may miss; 0 when its reception is not supervised.
     pub supervision_factor: u16,
     /// The `ZEXT_MESSAGE_HAS_*` bits.
     pub has: zext_message_has_t,
     /// Whether a supervised stream can be lost before its first reception.
     pub supervision_awaited: bool,
-    /// How many senders a receiver binds its slots to; 0 for one stream.
-    pub senders: u32,
-    pub reserved: u32,
+    /// Zero.
+    pub reserved: [u8; 3],
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    const W: usize = size_of::<usize>();
-    assert!(offset_of!(zext_message_entry_t, key_expr) == W);
-    assert!(offset_of!(zext_message_entry_t, id) == 2 * W);
-    assert!(offset_of!(zext_message_entry_t, period_ms) == 2 * W + 4);
-    assert!(offset_of!(zext_message_entry_t, replay_depth) == 2 * W + 8);
-    assert!(offset_of!(zext_message_entry_t, supervision_factor) == 2 * W + 12);
-    assert!(offset_of!(zext_message_entry_t, has) == 2 * W + 14);
-    assert!(offset_of!(zext_message_entry_t, supervision_awaited) == 2 * W + 15);
-    assert!(offset_of!(zext_message_entry_t, senders) == 2 * W + 16);
-    assert!(offset_of!(zext_message_entry_t, reserved) == 2 * W + 20);
-    assert!(size_of::<zext_message_entry_t>() == 2 * W + 24);
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_message_entry_t, key_expr) == WORD);
+    assert!(offset_of!(zext_message_entry_t, id) == 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, period_ms) == 4 + 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, replay_depth) == 8 + 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, senders) == 12 + 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, supervision_factor) == 16 + 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, has) == 18 + 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, supervision_awaited) == 20 + 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, reserved) == 21 + 2 * WORD);
+    assert!(size_of::<zext_message_entry_t>() == 24 + 2 * WORD);
 };
 
 impl Default for zext_message_entry_t {
@@ -148,17 +149,15 @@ impl Default for zext_message_entry_t {
             replay_depth: 0,
             supervision_factor: 0,
             has: 0,
-            supervision_awaited: false,
             senders: 0,
-            reserved: 0,
+            supervision_awaited: false,
+            reserved: [0; 3],
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_message_entry_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_message_entry_t);
 
 /// What a catalog handle holds: the catalog, and each message's key as a C string.
 struct Held {
@@ -265,15 +264,20 @@ fn c_keys(catalog: &Catalog) -> Option<Vec<CString>> {
     Some(keys)
 }
 
-/// How many messages the catalog declares; 0 for a null catalog or the gravestone.
+/// Write to `out` how many messages the catalog declares. `Z_ERR_NULL` for a null catalog, the
+/// gravestone or a null `out`; zeroed on every error.
 ///
 /// # Safety
-/// `this_` is null or a loaned catalog.
+/// `this_` is null or a loaned catalog; `out` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_message_catalog_len(
+pub unsafe extern "C" fn zext_message_catalog_get_len(
     this_: *const zext_loaned_message_catalog_t,
-) -> usize {
-    guard_val(|| held(this_).map_or(0, |h| h.catalog.messages().len()))
+    out: *mut usize,
+) -> ZResult {
+    guarded(|| {
+        let held = held(this_).ok_or(Z_ERR_NULL);
+        value_into(out, held.map(|h| h.catalog.messages().len()))
+    })
 }
 
 /// Write to `out` the index of a match `found` gives, for the doors that look one up.
@@ -373,7 +377,7 @@ pub unsafe extern "C" fn zext_message_catalog_find_node(
 /// The entry of message `index`, written to `out`, which is zeroed on every error but a short one.
 ///
 /// Returns `Z_OK`; `Z_EINVAL` for a message the catalog does not have; `Z_ERR_NULL` for a
-/// null argument or the gravestone; `Z_EINVAL` for a `struct_size` short of the struct, nothing
+/// null argument or the gravestone; `Z_EINVAL` for a `struct_size` short of the base, nothing
 /// written then.
 ///
 /// # Safety
@@ -436,43 +440,56 @@ pub unsafe extern "C" fn zext_message_catalog_get_entry(
     })
 }
 
-/// Whether `node` publishes or subscribes to message `index`: the `ZEXT_MESSAGE_PUBLISHES` and
-/// `ZEXT_MESSAGE_SUBSCRIBES` bits, 0 for neither, a message or a node the catalog does not have,
-/// a null catalog or the gravestone.
+/// Write to `out` whether `node` publishes or subscribes to message `index`: the
+/// `ZEXT_MESSAGE_PUBLISHES` and `ZEXT_MESSAGE_SUBSCRIBES` bits, 0 for neither. `Z_EINVAL` for a
+/// message or a node the catalog does not have, `Z_ERR_NULL` for a null catalog, the gravestone or a
+/// null `out`; zeroed on every error.
 ///
 /// # Safety
-/// `this_` is null or a loaned catalog.
+/// `this_` is null or a loaned catalog; `out` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_catalog_get_direction(
     this_: *const zext_loaned_message_catalog_t,
     index: usize,
     node: usize,
-) -> zext_message_direction_t {
-    guard_val(|| {
-        let Some(message) = held(this_).and_then(|h| h.catalog.messages().get(index)) else {
-            return 0;
-        };
-        let mut bits = 0;
-        if message.publishers.contains(&node) {
-            bits |= ZEXT_MESSAGE_PUBLISHES;
-        }
-        if message.subscribers.contains(&node) {
-            bits |= ZEXT_MESSAGE_SUBSCRIBES;
-        }
-        bits
+    out: *mut zext_message_direction_t,
+) -> ZResult {
+    guarded(|| {
+        value_into(
+            out,
+            held(this_).ok_or(Z_ERR_NULL).and_then(|h| {
+                let message = h.catalog.messages().get(index).ok_or(Z_EINVAL)?;
+                if node >= h.catalog.nodes().len() {
+                    return Err(Z_EINVAL);
+                }
+                let mut bits = 0;
+                if message.publishers.contains(&node) {
+                    bits |= ZEXT_MESSAGE_PUBLISHES;
+                }
+                if message.subscribers.contains(&node) {
+                    bits |= ZEXT_MESSAGE_SUBSCRIBES;
+                }
+                Ok(bits)
+            }),
+        )
     })
 }
 
-/// The start delay every reception supervisor of the deployment is made with, in milliseconds; 0
-/// when the catalog states none, and for a null catalog or the gravestone.
+/// Write to `out` the start delay every reception supervisor of the deployment is made with, in
+/// milliseconds, 0 when the catalog states none. `Z_ERR_NULL` for a null catalog, the gravestone or a
+/// null `out`; zeroed on every error.
 ///
 /// # Safety
-/// `this_` is null or a loaned catalog.
+/// `this_` is null or a loaned catalog; `out` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_catalog_get_supervision_start_delay(
     this_: *const zext_loaned_message_catalog_t,
-) -> u32 {
-    guard_val(|| held(this_).map_or(0, |h| h.catalog.supervision_start_delay_ms()))
+    out: *mut u32,
+) -> ZResult {
+    guarded(|| {
+        let held = held(this_).ok_or(Z_ERR_NULL);
+        value_into(out, held.map(|h| h.catalog.supervision_start_delay_ms()))
+    })
 }
 
 /// The code and the reason of a piece the catalog entry does not give.

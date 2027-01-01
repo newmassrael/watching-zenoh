@@ -181,26 +181,7 @@ macro_rules! own_wire {
 /// (`wire_const::N_MID_REQUEST` etc.) below keep their existing
 /// shape; the constants themselves are defined in
 /// [`wz_codecs::wire_const`].
-#[cfg(all(
-    feature = "codec-frame",
-    any(
-        feature = "alloc",
-        all(
-            any(
-                feature = "codec-request",
-                all(feature = "codec-push", feature = "rx-push"),
-                all(feature = "codec-response", feature = "rx-response"),
-                all(feature = "codec-response-final", feature = "rx-response"),
-                feature = "rx-control"
-            ),
-            any(
-                all(test, feature = "alloc"),
-                feature = "session-unicast",
-                wz_group_frames
-            )
-        )
-    )
-))]
+#[cfg(all(feature = "codec-frame", feature = "alloc"))]
 use wz_codecs::wire_const;
 
 /// R74 — one application-layer message inside a `Frame.payload` batch.

@@ -750,6 +750,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         self.read(|actions| actions.link_keys())
     }
 
+    #[cfg(wz_router_shared_key_ids)]
+    fn hear_number(
+        &self,
+        id: wz_session_core::wire_id::ExprId,
+        reliable: bool,
+    ) -> Option<wz_session_core::driver_loop::KeyTableReading> {
+        self.read(|actions| actions.hear_number(id, reliable))?
+    }
+
+    #[cfg(wz_router_shared_key_ids)]
+    fn hear_key_declared(
+        &self,
+        id: wz_session_core::wire_id::ExprId,
+        key: &str,
+    ) -> Option<wz_session_core::driver_loop::KeyTableReading> {
+        self.read(|actions| actions.hear_key_declared(id, key))?
+    }
+
     // As the link's handshake left it, which is done before the router holds its face; a face
     // whose link went reads no table.
     fn key_table_reading(&self) -> wz_session_core::driver_loop::KeyTableReading {

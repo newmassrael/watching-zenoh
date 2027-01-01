@@ -20,7 +20,6 @@ use crate::result::{
     ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK,
 };
 use crate::session::{z_open_options_t, z_owned_session_t};
-use crate::sized_in::SizedIn;
 use crate::zid::z_id_t;
 
 /// What a table's head says of it (`ZEXT_OPEN_TABLE_*`).
@@ -44,10 +43,10 @@ pub struct zext_open_table_t {
     pub table_format: u32,
     /// Every byte of the table, this struct's among them.
     pub table_size: u32,
-    /// The conformance digest of the library that made it.
-    pub digest: [u8; 32],
     /// `ZEXT_OPEN_TABLE_*`.
     pub flags: zext_open_table_flags_t,
+    /// The conformance digest of the library that made it.
+    pub digest: [u8; 32],
     /// Zero.
     pub reserved: [u8; 4],
 }
@@ -58,8 +57,8 @@ const _: () = {
     assert!(size_of::<zext_open_table_t>() == HEAD_BYTES);
     assert!(offset_of!(zext_open_table_t, table_format) == 8);
     assert!(offset_of!(zext_open_table_t, table_size) == 12);
-    assert!(offset_of!(zext_open_table_t, digest) == DIGEST_AT);
     assert!(offset_of!(zext_open_table_t, flags) == FLAGS_AT);
+    assert!(offset_of!(zext_open_table_t, digest) == DIGEST_AT);
 };
 
 /// What one device brings to an open from a table. Sized by the program (`crate::sized_in`); all
@@ -69,8 +68,6 @@ const _: () = {
 pub struct zext_open_device_t {
     /// The bytes of the struct the program was compiled with.
     pub struct_size: usize,
-    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The session's id, in place of the table's; or NULL.
     pub zid: *const z_id_t,
     /// A `zext_loaned_transport_t`, as `zext_config_set_transport` takes it; or NULL. A pointer of
@@ -93,25 +90,31 @@ pub struct zext_open_device_t {
     /// 0 for none, 4 for one of IPv4 and 16 for one of IPv6.
     pub owned_address_len: u8,
     /// Zero.
-    pub reserved: [u8; 7],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
 }
 
 // The layout `zext.h` declares.
 const _: () = {
     use core::mem::{offset_of, size_of};
     const WORD: usize = size_of::<usize>();
-    assert!(offset_of!(zext_open_device_t, zid) == 8);
-    assert!(offset_of!(zext_open_device_t, value_count) == 8 + 7 * WORD);
-    assert!(offset_of!(zext_open_device_t, owned_address) == 8 + 8 * WORD);
-    assert!(offset_of!(zext_open_device_t, owned_address_len) == 24 + 8 * WORD);
-    assert!(size_of::<zext_open_device_t>() == 32 + 8 * WORD);
+    assert!(offset_of!(zext_open_device_t, zid) == WORD);
+    assert!(offset_of!(zext_open_device_t, transport) == 2 * WORD);
+    assert!(offset_of!(zext_open_device_t, time_base) == 3 * WORD);
+    assert!(offset_of!(zext_open_device_t, entropy) == 4 * WORD);
+    assert!(offset_of!(zext_open_device_t, region) == 5 * WORD);
+    assert!(offset_of!(zext_open_device_t, region_len) == 6 * WORD);
+    assert!(offset_of!(zext_open_device_t, values) == 7 * WORD);
+    assert!(offset_of!(zext_open_device_t, value_count) == 8 * WORD);
+    assert!(offset_of!(zext_open_device_t, owned_address) == 9 * WORD);
+    assert!(offset_of!(zext_open_device_t, owned_address_len) == 16 + 9 * WORD);
+    assert!(offset_of!(zext_open_device_t, reserved) == 17 + 9 * WORD);
+    assert!(size_of::<zext_open_device_t>() == 16 + 10 * WORD);
 };
 
 impl zext_open_device_t {
     /// Nothing brought.
     pub(crate) const NOTHING: Self = Self {
         struct_size: core::mem::size_of::<Self>(),
-        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
         zid: core::ptr::null(),
         transport: core::ptr::null(),
         time_base: core::ptr::null(),
@@ -122,14 +125,12 @@ impl zext_open_device_t {
         value_count: 0,
         owned_address: [0; 16],
         owned_address_len: 0,
-        reserved: [0; 7],
+        reserved: [0; core::mem::size_of::<usize>() - 1],
     };
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero brings nothing.
-unsafe impl SizedIn for zext_open_device_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_open_device_t, reserved: [reserved]);
 
 /// The table the `len` bytes at `table` are, none read past them.
 ///
@@ -263,7 +264,7 @@ pub(super) unsafe fn state_open(
     } else {
         crate::sized_in::read_in(device)?
     };
-    if device.reserved != [0; 7] || device.reserved_size.iter().any(|byte| *byte != 0) {
+    if device.reserved != [0; core::mem::size_of::<usize>() - 1] {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
     if !matches!(device.owned_address_len, 0 | 4 | 16) {
@@ -287,11 +288,11 @@ pub(super) unsafe fn state_open(
 /// `zext_open`'s, and a refused open lets go of them as `zext_open` does of a config it refuses.
 ///
 /// `Z_ERR_NULL` for a NULL session or table, or a value with no name or data. `ZEXT_ERR_UNSUPPORTED`
-/// for a table of a later layout than this library reads, for one bound to another build, for one that
+/// for a table of another layout than this library reads, for one bound to another build, for one that
 /// states what this library does not have, the log naming it, for what `device` brings and this
 /// library takes no such thing, for a reserved byte set, and for a 16-byte own address. `Z_EINVAL` for
 /// a table that is not at a multiple of 4, for bytes that are no table, a table whose length is not
-/// `len` among them, a `device` whose `struct_size` is short of the struct, or an own address of
+/// `len` among them, a `device` whose `struct_size` is short of the base, or an own address of
 /// another length than 0, 4 and 16. `Z_ERR_CONFIG_INVALID_VALUE` for a value the table names and
 /// `device` does not bring, one it does not name and one brought twice, and for a table that asks a
 /// transport and is handed none. Every other answer is `zext_open`'s for the config the table was made
@@ -329,8 +330,8 @@ pub unsafe extern "C" fn zext_open_from(
 /// Write what `config` states as a table into `table`, which owns the bytes; `config` is lent and
 /// stays as it was. `flags` is 0 or `ZEXT_OPEN_TABLE_BOUND`.
 ///
-/// `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a flag it does not take;
-/// `Z_ERR_CONFIG_INVALID_VALUE` for a config that states a secret, the log naming its key and never its
+/// `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a flag only a table's own head holds, and
+/// `ZEXT_ERR_UNSUPPORTED` for one this library does not name; `Z_ERR_CONFIG_INVALID_VALUE` for a config that states a secret, the log naming its key and never its
 /// value; the code `z_open` refuses the config with. What only the device brings is judged at the open
 /// alone: a config that names a value of a device's, one that waits for a transport it was not handed,
 /// an own address it does not have, and the material of its TLS files. The slice is null on every
@@ -354,6 +355,9 @@ pub unsafe extern "C" fn zext_open_table_from_config(
         let Some(state) = crate::abi::handle_ref::<z_loaned_config_t, ConfigState>(config) else {
             return Z_ERR_NULL;
         };
+        if flags & !super::frame::KNOWN_FLAGS != 0 {
+            return ZEXT_ERR_UNSUPPORTED;
+        }
         if flags & !ZEXT_OPEN_TABLE_BOUND != 0 {
             return Z_EINVAL;
         }
@@ -370,7 +374,7 @@ pub unsafe extern "C" fn zext_open_table_from_config(
 /// leaves unsaid with the value this library gives it, into `text`. `table` may lie at any address. A
 /// secret is told by its length.
 ///
-/// `Z_OK`; `Z_ERR_NULL` for a NULL argument; `ZEXT_ERR_UNSUPPORTED` for a table of a later layout;
+/// `Z_OK`; `Z_ERR_NULL` for a NULL argument; `ZEXT_ERR_UNSUPPORTED` for a table of another layout;
 /// `Z_EINVAL` for bytes that are no table; `Z_ERR_SYSTEM_OUT_OF_MEMORY` for a heap with no room. The
 /// string is null on every refusal.
 ///
@@ -410,7 +414,7 @@ pub unsafe extern "C" fn zext_open_table_to_text(
 mod tests {
     use super::*;
     use crate::config_policy::tests::Config;
-    use crate::open_table::format_1;
+    use crate::open_table::format_2;
     use crate::open_table::frame::{FORMAT, OWN_DIGEST};
     use crate::open_table::tests::{
         bringing, bytes_of, stated, table, table_as, value, words, FLAGS, LAYOUT, LEN,
@@ -425,11 +429,11 @@ mod tests {
     /// them. Turned red by a table read as far as its head says.
     #[test]
     fn a_length_that_is_not_the_tables_is_refused() {
-        let whole = core::mem::size_of_val(&format_1::TABLE);
+        let whole = core::mem::size_of_val(&format_2::TABLE);
         let read = |len: usize| {
             // SAFETY: as many bytes of a table, or fewer. The length no object has is refused unread, and
             // so is every other for what it is.
-            unsafe { table_at(format_1::TABLE.as_ptr().cast(), len) }.err()
+            unsafe { table_at(format_2::TABLE.as_ptr().cast(), len) }.err()
         };
         assert_eq!(read(whole), None, "CONTROL");
         for len in [
@@ -446,14 +450,14 @@ mod tests {
         }
         assert_eq!(read(usize::MAX), Some(NO_TABLE));
         assert_eq!(read(usize::MAX - 3), Some(NO_TABLE));
-        let mut longer = format_1::TABLE.to_vec();
+        let mut longer = format_2::TABLE.to_vec();
         longer.push(0);
         let read = stated(&longer, &bringing(&[value(c"router", b"192.0.2.1")]));
         assert_eq!(read.err(), Some(NO_TABLE), "a word past the table");
     }
 
-    /// A head that is none, one at no multiple of 4 and one of a later library are each refused by the
-    /// code the header names, before anything of the table is read. Turned red by a later layout read as
+    /// A head that is none, one at no multiple of 4 and one of another layout are each refused by the
+    /// code the header names, before anything of the table is read. Turned red by another layout read as
     /// this one's, or by an address taken as it is.
     #[test]
     fn a_head_this_library_does_not_read_is_refused() {
@@ -469,7 +473,10 @@ mod tests {
             "CONTROL: a table that states nothing"
         );
         assert_eq!(read(&with(LAYOUT, 0)), Some(Z_EINVAL), "the layout 0");
-        assert_eq!(read(&with(LAYOUT, FORMAT + 1)), Some(ZEXT_ERR_UNSUPPORTED));
+        for other in [FORMAT - 1, FORMAT + 1] {
+            let code = read(&with(LAYOUT, other));
+            assert_eq!(code, Some(ZEXT_ERR_UNSUPPORTED), "the layout {other}");
+        }
         assert_eq!(
             read(&with(SIZE, 52)),
             Some(Z_EINVAL),
@@ -516,13 +523,17 @@ mod tests {
     #[test]
     fn a_device_is_read_as_far_as_its_program_sized_it() {
         let table = table(&[]);
-        crate::sized_in::the_size_rule_holds(&zext_open_device_t::NOTHING, Z_OK, |device| {
-            let mut config = Config(z_owned_config_t::null_value());
-            // SAFETY: a live table, and a device of the bytes its size says.
-            let read =
-                unsafe { state_open(&mut config.0, table.as_ptr().cast(), HEAD_BYTES, device) };
-            read.err().unwrap_or(Z_OK)
-        });
+        crate::sized_in::the_size_rule_holds::<zext_open_device_t>(
+            &zext_open_device_t::NOTHING,
+            Z_OK,
+            |device| {
+                let mut config = Config(z_owned_config_t::null_value());
+                // SAFETY: a live table, and a device of the bytes its size says.
+                let read =
+                    unsafe { state_open(&mut config.0, table.as_ptr().cast(), HEAD_BYTES, device) };
+                read.err().unwrap_or(Z_OK)
+            },
+        );
     }
 
     /// The options of the open are read as every struct a program sizes, whether the table is one the open

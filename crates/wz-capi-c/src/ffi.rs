@@ -17,6 +17,37 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use crate::result::{ZResult, Z_EINVAL};
 
+/// Write the one value a door reads to `out`, zero on every error: `Z_OK`; `Z_ENULL` for a null
+/// `out`; the code that says why there is none.
+///
+/// # Safety
+/// `out` is null or writable.
+// Which doors name it is the build's features' choice.
+#[allow(dead_code)]
+pub(crate) unsafe fn value_into<T: Default>(out: *mut T, value: Result<T, ZResult>) -> ZResult {
+    if out.is_null() {
+        return crate::result::Z_ENULL;
+    }
+    let (value, code) = match value {
+        Ok(value) => (value, crate::result::Z_OK),
+        Err(code) => (T::default(), code),
+    };
+    // SAFETY: the caller's.
+    unsafe { out.write(value) };
+    code
+}
+
+/// The bytes of storage a program is told to give for what `layout` says, written to `out` as
+/// [`value_into`] does.
+///
+/// # Safety
+/// `out` is null or writable.
+#[cfg(any(feature = "app-transport", feature = "time-base"))]
+pub(crate) unsafe fn told_into(out: *mut usize, layout: core::alloc::Layout) -> ZResult {
+    // SAFETY: the caller's.
+    unsafe { value_into(out, Ok(wz_capi_port::lent::Lent::told(layout))) }
+}
+
 /// A raw C pointer the caller has asserted is safe to move across threads: a
 /// handler queue's items and a task's argument, which the C side hands over for
 /// another thread to use. The safety obligation stays with the C caller; this is

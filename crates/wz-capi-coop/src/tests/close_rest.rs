@@ -32,6 +32,8 @@ use super::sim::{
 #[cfg(feature = "link-facts")]
 use super::sim::{leave_stream_beside, Leaves};
 use super::{client_config, config_zid, warnings, CatchAll, ROUTER_ZID};
+#[cfg(feature = "link-facts")]
+use crate::CloseReport;
 use crate::{CoopConfig, EngineHold};
 
 const KEY: &str = "demo/close/rest";
@@ -551,6 +553,115 @@ fn scene_b_a_close_tells_every_token_behind_a_full_link() {
     }
 }
 
+/// A close behind a full link that is owed tokens sleeps until the link's stack takes bytes, and looks
+/// at it between to hear whether its peer lives alone, a fixed number of times in the lease that peer
+/// said: no more often for a peer that reads again after six times as long. The CONTROLs are the tokens,
+/// told once it reads, and that the close waited for that. The session's waits are told that it closes
+/// ahead of the first of its own, as the program's clock may stand until it returns. Turned red by a rest
+/// that ends at a look where the link's room is named (`Session::rest_for_room`), by one that names none,
+/// or by a close that tells its waits nothing (`LinkWaits::close_began`).
+#[cfg(all(feature = "liveliness", wz_window_waits, not(wz_told_at_once)))]
+#[test]
+fn a_close_sleeps_for_its_full_links_room_and_does_not_look_for_it() {
+    const LEASE_MS: u64 = 4_000;
+    /// The looks the silence of a peer is heard by in its lease, and the few at the room that came.
+    const MOST_LOOKS: usize = 64 + 8;
+    for driven in [false, true] {
+        for stops_ms in [500, 3_000] {
+            let case = format!("driven {driven}, read again after {stops_ms} ms");
+            let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+            let (router, engine, _) =
+                tokens_behind_a_full_link(&sim, LEASE_MS, PUT_WAIT_MS, driven);
+            let _reads = read_again(&sim, vec![Rc::clone(&router)], stops_ms);
+            let _ = sim.take_waits();
+            let took_ms = closed_in_ms(&sim.clock(), &engine);
+            assert_eq!(sim.close_told_after(), Some(0), "{case}");
+            let waits = sim.take_waits();
+            sim.turns_to_rest();
+            assert_eq!(tokens_told(&router), TOKENS, "CONTROL: {case}");
+            assert!(
+                took_ms >= stops_ms,
+                "CONTROL: {case}, closed in {took_ms} ms"
+            );
+            let looks = engine.takes.last_looks.load(Ordering::Relaxed);
+            assert!(looks <= MOST_LOOKS, "{case}: {looks} looks");
+            let asked = waits.len();
+            assert!(asked <= MOST_LOOKS, "{case}: {asked} waits asked");
+        }
+    }
+}
+
+/// A peer that says once while the close sleeps that it lives, and then falls silent, is waited for the
+/// lease it said from there, and not from the look that heard of it: past the lease by the part of it between two
+/// such looks at most. The CONTROL is that what it said moved the close's end. Turned red by a rest for
+/// room bounded at the end of the lease alone (`Session::look_at_owed`).
+#[cfg(all(
+    feature = "liveliness",
+    wz_window_waits,
+    wz_peer_progress,
+    not(wz_told_at_once)
+))]
+#[test]
+fn a_peer_that_falls_silent_while_the_close_sleeps_is_waited_for_its_lease_from_there() {
+    const LEASE_MS: u64 = 4_000;
+    const SPEAKS_AT_MS: u64 = 1_000;
+    /// The looks the close ends in, past the part of the lease between two at the peer.
+    const LOOKS_MS: u64 = 30;
+    let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+    let (_router, engine, _) = tokens_behind_a_full_link(&sim, LEASE_MS, PUT_WAIT_MS, false);
+    let _runs = read_again(&sim, vec![], 0);
+    let clock = sim.clock();
+    let speaks_us = clock.now_us() + SPEAKS_AT_MS * 1_000;
+    let spoke = Cell::new(false);
+    let _speaks = sim.beside_each_turn(move || {
+        if clock.now_us() >= speaks_us && !spoke.replace(true) {
+            speak_beside(STAND_IN_AT);
+        }
+    });
+    let took_ms = closed_in_ms(&sim.clock(), &engine);
+    assert!(took_ms > LEASE_MS + LEASE_MS / 8, "CONTROL: {took_ms} ms");
+    let most_ms = SPEAKS_AT_MS + LEASE_MS + LEASE_MS / 64 * 2 + LOOKS_MS;
+    assert!(took_ms <= most_ms, "closed in {took_ms} ms, past {most_ms}");
+}
+
+/// The tokens a link was not told are counted as the close lets go of the session's rows whether the link's
+/// send place is free then or another holds it, as the send a close is made below does, and once: a count
+/// after it finds none. The CONTROL is the free place. Turned red by a count that passes a held link over
+/// (`Session::count_untold_links`), or that leaves what it counted owed (`Replays::count_owed`).
+#[cfg(all(
+    feature = "link-facts",
+    feature = "listen",
+    feature = "liveliness",
+    feature = "query",
+    feature = "queryable",
+    feature = "std",
+    feature = "threads",
+    debug_assertions,
+    wz_face_places,
+    not(wz_told_at_once)
+))]
+#[test]
+fn what_a_held_link_was_not_told_is_counted_as_a_free_ones_is() {
+    let counted = |held: bool| {
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (_router, engine, _) = tokens_behind_a_full_link(&sim, 4_000, PUT_WAIT_MS, false);
+        let before = engine.messages_lost_on_the_books();
+        let count = || engine.count_untold_links();
+        if held {
+            (engine.holding_the_send_place_of(0, count)).expect("the place holds the link");
+        } else {
+            count();
+        }
+        let once = engine.messages_lost_on_the_books() - before;
+        count();
+        (once, engine.messages_lost_on_the_books() - before)
+    };
+    let free = counted(false);
+    assert_ne!(free.0, 0, "CONTROL: some were not told");
+    assert_eq!(free.0, free.1, "CONTROL: once");
+    assert_eq!(counted(true), free);
+}
+
 /// The whole close waits for its peer once, for the linger of a link's close, whatever the session holds
 /// for it past the link: a peer that says all the while that it lives and reads nothing is let go of
 /// then, and one that says nothing once the lease it said is over, sooner. Each time the log says what was
@@ -708,18 +819,89 @@ fn a_close_that_gives_up_says_a_put_kept_for_the_links_place_with_the_rest() {
     );
 }
 
+/// A droppable put longer than a batch that its link had no room to take whole is its sender's drop, and
+/// counted lost as it was cut: what its link took of it and never wrote is then no message's that never
+/// left, so the close that lets go of it says no line, and its report tells no byte. The CONTROLs are the
+/// one message the cut counts, none the close adds, and that the close let go of a part of it unwritten.
+/// Turned red by a report that tells the bytes of a part whose message no one told it of
+/// (`LostFrames::add` in `wz-session-core`).
+#[cfg(all(
+    feature = "link-facts",
+    feature = "session-counts",
+    feature = "std",
+    wz_runtime_link_owes
+))]
+#[test]
+fn a_close_says_nothing_of_the_rest_of_a_put_cut_for_room() {
+    for driven in [false, true] {
+        warnings::keep();
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (router, engine) = dialled_with(&sim, 1_000, |config| {
+            let mut config = queued(config);
+            config.tx_queue.wait_before_drop_us = 0;
+            config
+        });
+        if driven {
+            engine.driven_by_program();
+        }
+        sim.reset_takes_unread();
+        sim.bound_streams(WINDOW);
+        router.freeze();
+        let droppable = blocking().with_congestion_control(CongestionControl::Drop);
+        let _ = put(&engine, 0, 4 * WINDOW, &droppable);
+        assert_eq!(engine.messages_lost_on_the_books(), 1, "CONTROL: it is cut");
+        let frames = engine.frames_lost_on_the_books();
+        let (told, counted) = closed_and_told(&sim, &engine);
+        assert_eq!(counted, 0, "CONTROL: {told:?}");
+        assert_ne!(
+            engine.frames_lost_on_the_books(),
+            frames,
+            "CONTROL: a part of it was let go of"
+        );
+        assert_eq!(told, Vec::<String>::new(), "driven {driven}");
+        assert_eq!(
+            engine.close_report(),
+            CloseReport::Over(Default::default()),
+            "driven {driven}"
+        );
+    }
+}
+
 /// The lines of a close beside those of its links, and the messages the session's books count lost: once
 /// its close is over.
 #[cfg(feature = "link-facts")]
 fn closed_and_told(sim: &Sim, engine: &IpEngine) -> (Vec<String>, u64) {
     let _ = warnings::take_of_links();
     let before = engine.messages_lost_on_the_books();
+    assert_eq!(engine.close_report(), CloseReport::Stands, "CONTROL: open");
     SessionDrive::close(engine);
     sim.turns_to_rest();
-    (
-        warnings::take_of_links(),
-        engine.messages_lost_on_the_books() - before,
-    )
+    let told = warnings::take_of_links();
+    reports_as_told(engine, &told);
+    (told, engine.messages_lost_on_the_books() - before)
+}
+
+/// The report of the close of `engine` holds the numbers of the line `told` of it, and none where no line
+/// was said; a second close tells them again, and says no second line.
+/// Turned red by a record the log's line takes with it (`EngineState::left_by_the_close`).
+#[cfg(feature = "link-facts")]
+fn reports_as_told(engine: &IpEngine, told: &[String]) {
+    let report = engine.close_report();
+    let CloseReport::Over(left) = report else {
+        panic!("{report:?} once the close is over: {told:?}");
+    };
+    let line = wz_session_core::link::CloseLeft {
+        never_left: left.messages,
+        of: "messages",
+        bytes: left.bytes,
+        unacknowledged: left.unacknowledged,
+        limit_us: LINGER_MS * 1_000,
+    };
+    let lines = Vec::from_iter((!line.is_none()).then(|| line.to_string()));
+    assert_eq!(told, lines, "{left:?}");
+    SessionDrive::close(engine);
+    assert_eq!(engine.close_report(), report, "told again");
+    assert_eq!(warnings::take_of_links(), Vec::<String>::new());
 }
 
 /// How a close's wait for a peer that reads nothing comes to an end.

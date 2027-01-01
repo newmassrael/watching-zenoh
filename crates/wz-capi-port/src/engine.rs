@@ -771,7 +771,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// Have `node` stand for the link the query `row` names came by
     /// ([`AfterLink`](crate::AfterLink)): while it does, the puts through the write filter `filter` left to
     /// the node (`WriteAsks::left_to_nodes`) pass that link over, and one its run makes goes there alone and answers
-    /// `FanoutError::ComesBack` where the link has no room, for which the node runs again. It runs once
+    /// `FanoutError::ComesBack` where the link has no room and `FanoutError::NotBegun` where it is not
+    /// asked, for which the node runs again. It runs once
     /// the answer is over as well, whenever [`Self::link_again`] asks, and a last time as its link goes.
     /// Refused, as [`AfterRefused::NoLink`](crate::AfterRefused::NoLink) for a query no link the
     /// session puts on brought, nothing stands. The provided answer is that, of an engine that passes no
@@ -1191,11 +1192,12 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     }
 
     /// Whether word of what the node `node` declared may still be on its way, so a sample of it may
-    /// come first: a peer of the session did not end its initial declarations, or `node` is a
-    /// client of the session, which ends none, and a link came up or went since
-    /// [`Self::links_moved`] answered `since`, or `node` is a member of a group, which ends none
-    /// either, and a node came since. The provided answer is no, for an engine that knows none of
-    /// it.
+    /// come first: the peer of a link that reaches it, or of any where none does, did not end its
+    /// initial declarations; or `node` is a client of the session or a peer the session is a client
+    /// of, which may end none, and a link came up or went since [`Self::links_moved`] answered
+    /// `since`; or `node` is a member of a group, which ends none either, and a node came since. Of
+    /// a router it is no: what it passes on follows what it says. The provided answer is no, for an
+    /// engine that knows none of it.
     fn may_declare(&self, node: &[u8], since: u64) -> bool {
         let _ = (node, since);
         false

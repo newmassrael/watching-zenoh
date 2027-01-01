@@ -22,7 +22,8 @@ use crate::ffi::guarded;
 use crate::handle_word::{adopt_in, behind, bytes_arg, free_held, locked, utf8_arg};
 use crate::option_defaults::write_defaults;
 use crate::result::ZResult;
-use crate::sized::{read_in, Out, SizedIn, SizedOut};
+use crate::sized::Out;
+use crate::sized_in::read_in;
 use crate::string::{clear_refusal, tell_refusal, write_refusal};
 use crate::zid::z_id_t;
 
@@ -32,7 +33,7 @@ mod body;
 #[path = "../../wz-capi-pico/src/transfer_endpoint/binding.rs"]
 mod binding;
 
-use body::*;
+pub(crate) use body::*;
 
 /// The codes of this ABI the body answers with.
 mod codes {
@@ -61,6 +62,13 @@ mod codes {
     pub(super) const NO_MEMORY: ZResult = WZ_CAPI_C_E_FULL;
     /// A payload that is no message of its channel.
     pub(super) const WIRE: ZResult = Z_EDESERIALIZE;
+
+    /// Storage of the program's of `len` bytes, short of the `need` the endpoint takes: this ABI
+    /// tells a refusal by its code alone.
+    pub(super) fn short_storage(need: usize, len: usize) -> ZResult {
+        let _ = (need, len);
+        INVALID
+    }
 }
 
 /// What binds an endpoint to a session: the binding's.
@@ -127,6 +135,17 @@ mod port {
 
     /// Whether the subscribers of a binding are handed the samples of other nodes alone.
     pub(super) const HEARS_OTHERS_ALONE: bool = true;
+
+    /// What a binding keeps of whether its log was told of what it says once.
+    pub(super) type Told = bool;
+
+    /// Whether the log is told of any.
+    pub(super) const TELLS: bool = wz_session_core::diag::WRITES;
+
+    /// Write `text` to the library's log as a warning.
+    pub(super) fn warn(text: &str) {
+        wz_session_core::diag_warn!("{text}");
+    }
 
     /// Declare `subscriber` on `key`, handing it `closure` ([`HEARS_OTHERS_ALONE`]).
     ///
@@ -307,7 +326,8 @@ mod port {
                 | FanoutError::RetrySpent
                 | FanoutError::Expired
                 | FanoutError::NoRoom
-                | FanoutError::ComesBack,
+                | FanoutError::ComesBack
+                | FanoutError::NotBegun,
             ) => (false, true),
             Err(
                 FanoutError::ExceedsCapacity
@@ -457,9 +477,9 @@ pub type wz_capi_c_transfer_to_t = zext_transfer_to_t;
 /// `zext_transfer_put_outcome_t` under this library's name.
 pub type wz_capi_c_transfer_put_outcome_t = zext_transfer_put_outcome_t;
 /// `zext_transfer_endpoint_event_kind_t` under this library's name.
-pub type wz_capi_c_transfer_event_kind_t = zext_transfer_endpoint_event_kind_t;
+pub type wz_capi_c_transfer_endpoint_event_kind_t = zext_transfer_endpoint_event_kind_t;
 /// `zext_transfer_endpoint_end_t` under this library's name.
-pub type wz_capi_c_transfer_end_t = zext_transfer_endpoint_end_t;
+pub type wz_capi_c_transfer_endpoint_end_t = zext_transfer_endpoint_end_t;
 /// `zext_transfer_answer_t` under this library's name.
 pub type wz_capi_c_transfer_answer_t = zext_transfer_answer_t;
 /// `zext_transfer_failure_t` under this library's name.
@@ -474,6 +494,8 @@ pub type wz_capi_c_transfer_endpoint_shape_t = zext_transfer_endpoint_shape_t;
 pub type wz_capi_c_transfer_endpoint_options_t = zext_transfer_endpoint_options_t;
 /// `zext_transfer_recipient_t` under this library's name.
 pub type wz_capi_c_transfer_recipient_t = zext_transfer_recipient_t;
+/// `zext_transfer_send_options_t` under this library's name.
+pub type wz_capi_c_transfer_send_options_t = zext_transfer_send_options_t;
 /// `zext_transfer_put_t` under this library's name.
 pub type wz_capi_c_transfer_put_t = zext_transfer_put_t;
 /// `zext_transfer_endpoint_event_t` under this library's name.
@@ -538,6 +560,18 @@ pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_options_default(
 ) {
     // SAFETY: the caller's.
     unsafe { write_defaults(this_.cast(), ENDPOINT_DEFAULTS) };
+}
+
+/// Fill in the default send options, the pico ABI's `zext_transfer_send_options_default`: no key.
+///
+/// # Safety
+/// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_send_options_default(
+    this_: *mut wz_capi_c_transfer_send_options_t,
+) {
+    // SAFETY: the caller's.
+    unsafe { write_defaults(this_.cast(), SEND_DEFAULTS) };
 }
 
 /// An endpoint of the transfer protocol `protocol_json` describes, holding as much at once as
@@ -607,14 +641,14 @@ pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_receive(
 }
 
 /// Send the `len` bytes at `message`, the message the protocol knows by `target`, to the `count`
-/// receivers at `recipients`.
+/// receivers at `recipients`, under the key `options` names (null: none).
 ///
 /// The pico ABI's `zext_transfer_endpoint_send`; its cases and codes are in `wz_capi_c.h`.
 ///
 /// # Safety
 /// `this_` is null or a loaned endpoint; `message` is readable for `len` bytes and left as it is
-/// until the message is over; `recipients` is readable for `count` of them; `out_message` and
-/// `refusal` are null or writable.
+/// until the message is over; `recipients` is readable for `count` of them; `options` is null or a
+/// struct of its `struct_size`; `out_message` and `refusal` are null or writable.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_send(
@@ -624,6 +658,7 @@ pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_send(
     target: u64,
     recipients: *const wz_capi_c_transfer_recipient_t,
     count: usize,
+    options: *const wz_capi_c_transfer_send_options_t,
     out_message: *mut u32,
     refusal: *mut z_owned_string_t,
 ) -> ZResult {
@@ -632,40 +667,8 @@ pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_send(
         word(this_),
         (message, len),
         target,
-        None,
         to,
-        out_message,
-        refusal,
-    )
-}
-
-/// Send a message as `wz_capi_c_transfer_endpoint_send` does, with the key the protocol's
-/// messages state.
-///
-/// The pico ABI's `zext_transfer_endpoint_send_keyed`; its cases and codes are in `wz_capi_c.h`.
-///
-/// # Safety
-/// As `wz_capi_c_transfer_endpoint_send`'s.
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_send_keyed(
-    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
-    message: *const u8,
-    len: usize,
-    target: u64,
-    key: u64,
-    recipients: *const wz_capi_c_transfer_recipient_t,
-    count: usize,
-    out_message: *mut u32,
-    refusal: *mut z_owned_string_t,
-) -> ZResult {
-    let to = (recipients, count);
-    body::send_message(
-        word(this_),
-        (message, len),
-        target,
-        Some(key),
-        to,
+        options,
         out_message,
         refusal,
     )
@@ -835,25 +838,10 @@ pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_judge(
     this_: *const wz_capi_c_loaned_transfer_endpoint_t,
     place: u32,
     reason: wz_capi_c_transfer_abort_reason_t,
+    stated: u64,
     now_ms: u64,
 ) -> ZResult {
-    body::judge(word(this_), place, reason, now_ms)
-}
-
-/// Reject, at `now_ms`, the message received whole in `place` for a `reason` of the protocol's own.
-///
-/// The pico ABI's `zext_transfer_endpoint_reject`; its cases and codes are in `wz_capi_c.h`.
-///
-/// # Safety
-/// `this_` is null or a loaned endpoint.
-#[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_reject(
-    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
-    place: u32,
-    reason: u64,
-    now_ms: u64,
-) -> ZResult {
-    body::reject(word(this_), place, reason, now_ms)
+    body::judge(word(this_), place, reason, stated, now_ms)
 }
 
 /// Give back, at `now_ms`, the message received whole in `place`.
@@ -1051,6 +1039,25 @@ mod tests {
         "\0"
     );
 
+    /// Every message says which message it moves and under which key: a protocol whose sends name one.
+    const KEYED: &str = concat!(
+        r#"{"name":"keyed","transfer":{"layouts":{"#,
+        r#""control":{"record":[{"name":"op","bytes":1},{"name":"about","bytes":2},"#,
+        r#"{"name":"key","bytes":2},{"name":"bytes","bytes":2}]},"#,
+        r#""chunk":{"record":[{"name":"about","bytes":2},{"name":"key","bytes":2},"#,
+        r#"{"name":"at","bytes":2}]}},"#,
+        r#""channels":{"control":{"layout":"control","classes":{"#,
+        r#""offer":{"when":{"op":1},"roles":{"target":"about","key":"key","total":"bytes"}},"#,
+        r#""answer":{"when":{"op":2},"roles":{"target":"about","key":"key","result":"bytes"}},"#,
+        r#""end":{"when":{"op":3},"roles":{"target":"about","key":"key"}},"#,
+        r#""end_answer":{"when":{"op":4},"roles":{"target":"about","key":"key","#,
+        r#""result":"bytes"}}}},"#,
+        r#""pieces":{"layout":"chunk","classes":{"#,
+        r#""piece":{"roles":{"target":"about","key":"key","offset":"at"}}}}},"#,
+        r#""results":{"accepted":1,"busy":2},"target":{"keys":"targets"}}}"#,
+        "\0"
+    );
+
     /// The number the message is announced by.
     pub(super) const TARGET: u64 = 5;
 
@@ -1224,6 +1231,7 @@ mod tests {
                 TARGET,
                 to.as_ptr(),
                 to.len(),
+                core::ptr::null(),
                 &mut number,
                 core::ptr::null_mut(),
             );
@@ -1272,6 +1280,61 @@ mod tests {
         }
     }
 
+    /// A receiver of no places answers an offer `unsupported` through this library's doors, and
+    /// its sender ends on it at once, refused with that answer. The protocol names the result.
+    /// Turned red by a receiver of no places that answers `busy`, or nothing.
+    #[test]
+    fn a_receiver_of_no_places_answers_unsupported_through_the_doors() {
+        let text = PROTOCOL.replacen(r#""busy":2,"#, r#""busy":2,"unsupported":4,"#, 1);
+        assert_ne!(text, PROTOCOL, "CONTROL: the protocol names the result");
+        // SAFETY: every pointer is a live local; each endpoint is dropped once, at the end.
+        unsafe {
+            let mut low =
+                made(&mut [], &shape(1, 0), &text, &options(1)).expect("the sender is made");
+            let mut high =
+                made(&mut [], &shape(0, 0), &text, &options(2)).expect("the receiver is made");
+            let (sender, receiver) = (
+                wz_capi_c_transfer_endpoint_loan(&low),
+                wz_capi_c_transfer_endpoint_loan(&high),
+            );
+            let whole: Vec<u8> = (0..45u8).collect();
+            let to = [wz_capi_c_transfer_recipient_t {
+                number: 2,
+                node: zid(2),
+            }];
+            let mut number = u32::MAX;
+            let sent = wz_capi_c_transfer_endpoint_send(
+                sender,
+                whole.as_ptr(),
+                whole.len(),
+                TARGET,
+                to.as_ptr(),
+                to.len(),
+                core::ptr::null(),
+                &mut number,
+                core::ptr::null_mut(),
+            );
+            assert_eq!(sent, Z_OK);
+            assert_eq!(carry(sender, 1, receiver, 0), 1, "the offer");
+            assert_eq!(carry(receiver, 2, sender, 0), 1, "the answer");
+            let ends: Vec<_> = events(sender)
+                .into_iter()
+                .filter(|event| event.kind == ZEXT_TRANSFER_EVENT_RECEIVER_ENDED)
+                .map(|event| (event.message, event.end, event.answer))
+                .collect();
+            assert_eq!(
+                ends,
+                [(
+                    number,
+                    ZEXT_TRANSFER_END_REFUSED,
+                    ZEXT_TRANSFER_ANSWER_UNSUPPORTED
+                )]
+            );
+            wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut low));
+            wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut high));
+        }
+    }
+
     /// A message the program judges is rejected through this library's door for a value of the
     /// protocol's own, which its sender hears; one the abort's reason does not hold is turned away
     /// and the message still judged. Turned red by a door that hands the body another reason.
@@ -1302,6 +1365,7 @@ mod tests {
                 TARGET,
                 &to,
                 1,
+                core::ptr::null(),
                 core::ptr::null_mut(),
                 core::ptr::null_mut(),
             );
@@ -1311,10 +1375,13 @@ mod tests {
             assert_eq!(asked.len(), 1);
             assert_eq!(
                 (asked[0].kind, asked[0].asks),
-                (ZEXT_TRANSFER_EVENT_RECEIVED, 1)
+                (ZEXT_TRANSFER_EVENT_RECEIVED, true)
             );
             let place = asked[0].place;
-            let reject = |reason| wz_capi_c_transfer_endpoint_reject(receiver, place, reason, 0);
+            let reject = |stated| {
+                let own = ZEXT_TRANSFER_ABORT_REASON_STATED;
+                wz_capi_c_transfer_endpoint_judge(receiver, place, own, stated, 0)
+            };
             assert_eq!(reject(256), Z_EINVAL);
             assert_eq!(reject(42), Z_OK);
             assert_eq!(reject(42), WZ_CAPI_C_E_NOT_FOUND, "it has said");
@@ -1327,6 +1394,95 @@ mod tests {
             assert_eq!(ended, [(ZEXT_TRANSFER_END_ABORTED, 42)]);
             wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut low));
             wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut high));
+        }
+    }
+
+    /// The offer a send with `options` puts first, on a sender of `protocol`; or the code the send is
+    /// refused by, and the reason told.
+    unsafe fn offered_with(
+        protocol: &str,
+        options_: *const wz_capi_c_transfer_send_options_t,
+    ) -> Result<Vec<u8>, (ZResult, String)> {
+        let whole = [7u8; 30];
+        let to = [wz_capi_c_transfer_recipient_t {
+            number: 2,
+            node: zid(2),
+        }];
+        let mut owned = made(&mut [], &shape(1, 0), protocol, &options(1)).expect("made");
+        let this = wz_capi_c_transfer_endpoint_loan(&owned);
+        let mut refusal: z_owned_string_t = crate::string::null_string();
+        let code = wz_capi_c_transfer_endpoint_send(
+            this,
+            whole.as_ptr(),
+            whole.len(),
+            TARGET,
+            to.as_ptr(),
+            to.len(),
+            options_,
+            core::ptr::null_mut(),
+            &mut refusal,
+        );
+        let said = take_text(&mut refusal);
+        let offered = if code == Z_OK {
+            let mut put = wz_capi_c_transfer_put_t::default();
+            assert_eq!(wz_capi_c_transfer_endpoint_next_put(this, &mut put), Z_OK);
+            Ok(core::slice::from_raw_parts(put.bytes, put.len).to_vec())
+        } else {
+            Err((code, said))
+        };
+        wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut owned));
+        offered
+    }
+
+    /// The options of a send name its key: the offer states it, for a protocol whose messages do;
+    /// null options, the defaults and a key under a false `has_key` name none, which that protocol
+    /// refuses as it did, and as one with no place for a key refuses one named. Turned red by an
+    /// option the send does not reach the endpoint with, or a key read where `has_key` is false.
+    #[test]
+    fn the_options_of_a_send_name_its_key() {
+        crate::sized_options::the_default_writes_no_further_than_its_size(
+            SEND_DEFAULTS,
+            &wz_capi_c_transfer_send_options_t::default(),
+            |a, b| a == b,
+            // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
+            |at| unsafe { wz_capi_c_transfer_send_options_default(at) },
+        );
+        let none = wz_capi_c_transfer_send_options_t::default();
+        let keyed = |has_key| wz_capi_c_transfer_send_options_t {
+            key: 0x0104,
+            has_key,
+            ..none
+        };
+        let unread = keyed(0);
+        // SAFETY: live options, or null.
+        unsafe {
+            // Any value of the byte but 0 is true, so no program's bool is read as another's.
+            for has_key in [1, 0x80] {
+                let offer = [1, 0, TARGET as u8, 1, 4, 0, 30];
+                assert_eq!(offered_with(KEYED, &keyed(has_key)), Ok(offer.to_vec()));
+            }
+            let mismatch = "a key is named and the protocol has no place for one, or the other way";
+            let mismatched = Err((Z_EINVAL, mismatch.to_string()));
+            for options in [core::ptr::null(), &none, &unread] {
+                assert_eq!(offered_with(KEYED, options), mismatched);
+                let offer = offered_with(PROTOCOL, options).expect("sent with no key");
+                assert_eq!(
+                    offer,
+                    offered_with(PROTOCOL, core::ptr::null()).expect("sent")
+                );
+            }
+            assert_eq!(offered_with(PROTOCOL, &keyed(1)), mismatched);
+
+            let mut reserved = keyed(1);
+            reserved.reserved[6] = 1;
+            let refused = |code| Err((code, String::new()));
+            assert_eq!(
+                offered_with(KEYED, &reserved),
+                refused(WZ_CAPI_C_E_UNSUPPORTED)
+            );
+            let mut short = keyed(1);
+            short.struct_size -= 1;
+            assert_eq!(offered_with(KEYED, &short), refused(Z_EINVAL));
         }
     }
 
@@ -1356,6 +1512,7 @@ mod tests {
                 TARGET,
                 &to,
                 1,
+                core::ptr::null(),
                 core::ptr::null_mut(),
                 core::ptr::null_mut(),
             );
@@ -1435,7 +1592,7 @@ mod tests {
             assert!(said.starts_with("transfer protocol: "), "{said}");
 
             let mut reserved = options(2);
-            reserved.reserved = 1;
+            reserved.reserved[4] = 1;
             let unsupported = made(&mut room, &shape(0, 1), PROTOCOL, &reserved);
             assert_eq!(
                 unsupported.err().map(|(code, _)| code),
@@ -1469,14 +1626,16 @@ mod tests {
                 WZ_CAPI_C_E_NOT_FOUND
             );
             assert_eq!(
-                wz_capi_c_transfer_endpoint_reject(this_, 0, 7, 0),
+                wz_capi_c_transfer_endpoint_judge(this_, 0, ZEXT_TRANSFER_ABORT_REASON_NONE, 0, 0),
                 WZ_CAPI_C_E_NOT_FOUND
             );
             wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut owned));
 
             let gone = wz_capi_c_transfer_endpoint_loan(&owned);
             assert_eq!(wz_capi_c_transfer_endpoint_poll(gone, 0), Z_ENULL);
-            assert_eq!(wz_capi_c_transfer_endpoint_reject(gone, 0, 7, 0), Z_ENULL);
+            let word =
+                wz_capi_c_transfer_endpoint_judge(gone, 0, ZEXT_TRANSFER_ABORT_REASON_NONE, 0, 0);
+            assert_eq!(word, Z_ENULL);
             assert_eq!(
                 wz_capi_c_transfer_endpoint_poll(core::ptr::null(), 0),
                 Z_ENULL
@@ -1594,6 +1753,10 @@ mod tests {
             (
                 "ABORT_REASON_GONE",
                 u64::from(ZEXT_TRANSFER_ABORT_REASON_GONE),
+            ),
+            (
+                "ABORT_REASON_STATED",
+                u64::from(ZEXT_TRANSFER_ABORT_REASON_STATED),
             ),
             ("HAS_SENDER", u64::from(ZEXT_TRANSFER_HAS_SENDER)),
             ("HAS_TARGET", u64::from(ZEXT_TRANSFER_HAS_TARGET)),

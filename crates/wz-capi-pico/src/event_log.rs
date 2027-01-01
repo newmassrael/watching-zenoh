@@ -30,7 +30,7 @@
 use crate::result::{
     ZResult, ZEXT_ERR_PROCESS_NOT_OPEN, ZEXT_ERR_PROCESS_RELEASED, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
 };
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 use wz_node_time::observation::events::{self, LogRefusal, Read};
 
 /// The code of a refusal of the log: its state's by name, a full log's `Z_ERR_OVERFLOW`.
@@ -95,6 +95,12 @@ pub struct zext_event_t {
     /// Zero, and no bytes on a 64-bit target: the rest of the struct lies where it does on every
     /// target.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// The event's number in the log; for a `ZEXT_EVENT_LOST` read, how many events are gone.
+    pub sequence: u64,
+    /// When, as an NTP64 word, or `0` where the clock did not know the date.
+    pub timestamp: u64,
+    /// What said it, in the program's own numbering.
+    pub source: zext_event_source_t,
     /// `ZEXT_EVENT_RECORD`, `ZEXT_EVENT_EMPTY` or `ZEXT_EVENT_LOST`.
     pub kind: zext_event_kind_t,
     /// How serious it is, in the program's own scale.
@@ -102,14 +108,8 @@ pub struct zext_event_t {
     /// How many integers the event carries (the ones written into the program's buffer are the
     /// smaller of this and the buffer's size).
     pub arg_count: u8,
-    pub reserved: u8,
-    /// What said it, in the program's own numbering.
-    pub source: zext_event_source_t,
-    pub reserved2: u16,
-    /// The event's number in the log; for a `ZEXT_EVENT_LOST` read, how many events are gone.
-    pub sequence: u64,
-    /// When, as an NTP64 word, or `0` where the clock did not know the date.
-    pub timestamp: u64,
+    /// Zero.
+    pub reserved: [u8; 3],
 }
 
 impl Default for zext_event_t {
@@ -121,9 +121,8 @@ impl Default for zext_event_t {
             kind: 0,
             level: 0,
             arg_count: 0,
-            reserved: 0,
+            reserved: [0; 3],
             source: 0,
-            reserved2: 0,
             sequence: 0,
             timestamp: 0,
         }
@@ -131,9 +130,7 @@ impl Default for zext_event_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_event_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_event_t);
 
 /// Write an event: `args` is `arg_count` integers (null when it is 0), of which the log keeps as
 /// many as the build's `EVENT_RECORD_ARGS`. The time is the clock's now: the clocks the program
@@ -172,7 +169,7 @@ pub unsafe extern "C" fn zext_event_emit(
 /// next, 0 at the start; it moves past the event read, or past the events that were lost. `out`
 /// receives the result; the event's integers go to `args`, up to `args_capacity` of them (`args`
 /// may be null when the capacity is 0). `Z_ERR_NULL` for a null `cursor` or `out`, or a null `args`
-/// with a capacity; `Z_EINVAL` for a `struct_size` short of the struct, nothing read or written
+/// with a capacity; `Z_EINVAL` for a `struct_size` short of the base, nothing read or written
 /// and the cursor where it was; `ZEXT_ERR_PROCESS_NOT_OPEN` or `ZEXT_ERR_PROCESS_RELEASED` when
 /// there is no log to read, nothing written and the cursor where it was.
 ///
@@ -245,12 +242,18 @@ pub extern "C" fn zext_event_advance(upto: u64) -> ZResult {
     })
 }
 
-/// How many events a full log refused under `drop-newest`. `0` under `overwrite-oldest`, and `0`
-/// when there is no log, which refused nothing: the door has no code to answer, and the doors that
-/// have one say why there is none.
+/// Write to `out` how many events a full log refused under `drop-newest`, which stops at
+/// 4294967295; `0` under `overwrite-oldest`. `ZEXT_ERR_PROCESS_NOT_OPEN` or
+/// `ZEXT_ERR_PROCESS_RELEASED` when there is no log, `Z_ERR_NULL` for a null `out`; zeroed on every
+/// error.
+///
+/// # Safety
+/// `out` is null or writable.
 #[no_mangle]
-pub extern "C" fn zext_event_get_dropped() -> u32 {
-    events::dropped().unwrap_or(0)
+pub unsafe extern "C" fn zext_event_get_dropped(out: *mut u64) -> ZResult {
+    crate::ffi::guarded(|| {
+        crate::ffi::value_into(out, events::dropped().map(u64::from).map_err(refused))
+    })
 }
 
 #[cfg(test)]
@@ -261,14 +264,13 @@ mod tests {
     fn the_event_has_the_layout_the_header_declares() {
         use core::mem::{offset_of, size_of};
         assert_eq!(offset_of!(zext_event_t, struct_size), 0);
-        assert_eq!(offset_of!(zext_event_t, kind), 8);
-        assert_eq!(offset_of!(zext_event_t, level), 9);
-        assert_eq!(offset_of!(zext_event_t, arg_count), 10);
-        assert_eq!(offset_of!(zext_event_t, reserved), 11);
-        assert_eq!(offset_of!(zext_event_t, source), 12);
-        assert_eq!(offset_of!(zext_event_t, reserved2), 14);
-        assert_eq!(offset_of!(zext_event_t, sequence), 16);
-        assert_eq!(offset_of!(zext_event_t, timestamp), 24);
+        assert_eq!(offset_of!(zext_event_t, sequence), 8);
+        assert_eq!(offset_of!(zext_event_t, timestamp), 16);
+        assert_eq!(offset_of!(zext_event_t, source), 24);
+        assert_eq!(offset_of!(zext_event_t, kind), 26);
+        assert_eq!(offset_of!(zext_event_t, level), 27);
+        assert_eq!(offset_of!(zext_event_t, arg_count), 28);
+        assert_eq!(offset_of!(zext_event_t, reserved), 29);
         assert_eq!(size_of::<zext_event_t>(), 32);
     }
 

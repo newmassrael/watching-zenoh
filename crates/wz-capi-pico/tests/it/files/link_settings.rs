@@ -392,7 +392,7 @@ mod cooperative {
             ..session_statement()
         };
         assert!(
-            session_batch > stated.batch_size && session_lease != stated.lease_ms,
+            session_batch > stated.batch_size && session_lease != u64::from(stated.lease_ms),
             "CONTROL: the session's own differ from the statement's: {session_batch} {session_lease}"
         );
         let (up, down) = exchange_whole(Some(stated), None);
@@ -708,7 +708,7 @@ mod cooperative {
         use wz_capi_pico::app_transport::{
             zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
             zext_owned_transport_t, zext_transport_drop, zext_transport_loan, zext_transport_move,
-            zext_transport_new, zext_transport_storage_t, zext_transport_t, ZEXT_LINK_CLOSED,
+            zext_transport_new_in, zext_transport_storage_size, zext_transport_t, ZEXT_LINK_CLOSED,
             ZEXT_LINK_GROUP, ZEXT_LINK_OK,
         };
         use wz_capi_pico::group_binding::{zext_group_binding_from_locator, zext_group_binding_t};
@@ -716,6 +716,7 @@ mod cooperative {
         use wz_capi_pico::{
             z_config_loan_mut, z_owned_config_t, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
         };
+        use wz_host_test_support::program_storage::ProgramStorage;
 
         use super::{close, config_of, state_whole, subscribe};
         use crate::world::World;
@@ -795,15 +796,12 @@ mod cooperative {
                 drained: None,
                 drop: Some(dropped),
                 datagram_facts: 0,
-                reserved: 0,
+                reserved: [0; core::mem::size_of::<usize>() - 4],
             };
             let mut transport: zext_owned_transport_t = std::mem::zeroed();
+            let storage = ProgramStorage::leaked(zext_transport_storage_size);
             assert_eq!(
-                zext_transport_new(
-                    &mut transport,
-                    Box::leak(Box::new(zext_transport_storage_t::new())),
-                    &calls
-                ),
+                zext_transport_new_in(&mut transport, storage.at(), storage.bytes(), &calls),
                 Z_OK
             );
             let mut cfg = config_of(&[(Z_CONFIG_MODE_KEY, c"peer"), (Z_CONFIG_LISTEN_KEY, GROUP)]);
@@ -914,7 +912,7 @@ mod cooperative {
         use wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE;
 
         let _program = crate::programs::admit();
-        let rows = u32::try_from(wz_session_core::caps::MAX_GROUP_MEMBERS).expect("a table's rows");
+        let rows = u16::try_from(wz_session_core::caps::MAX_GROUP_MEMBERS).expect("a table's rows");
         let holding = |max_members| zext_link_settings_t {
             max_members,
             ..session_statement()
@@ -929,18 +927,20 @@ mod cooperative {
     }
 
     /// A group whose endpoint states a batch, a lease and a beacon interval beacons at that
-    /// interval, each JOIN stating the batch and the lease, where the group's own beacons once in
-    /// the same time. Turned red by a group opened with its profile's batch, lease or interval
+    /// interval once the JOINs its opening says close together are said, each JOIN stating the batch
+    /// and the lease, where the group's own beacons once at the most in the same time. Turned red by a group opened with its profile's batch, lease or interval
     /// where its endpoint states its own.
     #[cfg(feature = "multicast-transport")]
     #[test]
     fn a_group_beacons_with_the_batch_lease_and_interval_its_endpoint_states() {
         let _program = crate::programs::admit();
-        /// The time a group beacons past its first JOIN.
+        /// The time a group beacons past the last JOIN of its opening.
         const BEACONING_MS: u64 = 1_000;
+        /// The first JOIN, and those close behind it.
+        const OPENING: usize = 1 + wz_session_core::multicast_dispatch::JOINS_BEGUN as usize;
         let beacons_for = |settings: &zext_link_settings_t| {
-            let first = |datagrams: &[Vec<u8>]| !joins(datagrams).is_empty();
-            over_program::joined(settings, first, BEACONING_MS).0
+            let opened = |datagrams: &[Vec<u8>]| joins(datagrams).len() >= OPENING;
+            over_program::joined(settings, opened, BEACONING_MS).0
         };
         let control = beacons_for(&session_statement());
         let control_joins = joins(&control);
@@ -955,21 +955,21 @@ mod cooperative {
             ..session_statement()
         };
         assert!(
-            profile.0 > stated.batch_size && profile.1 != stated.lease_ms,
+            profile.0 > stated.batch_size && profile.1 != u64::from(stated.lease_ms),
             "CONTROL: the profile's own differ from the statement's: {profile:?}"
         );
         let beacons = beacons_for(&stated);
         let stated_joins = joins(&beacons);
-        // The first and one each 100 ms after, of which a turn may put the last past the time read.
+        // One each 100 ms after the opening's, of which a turn may put the last past the time read.
+        let past = stated_joins.len() - OPENING;
         assert!(
-            (10..=11).contains(&stated_joins.len()),
-            "a JOIN every 100 ms over 1 s: {}",
-            stated_joins.len()
+            (9..=10).contains(&past),
+            "a JOIN every 100 ms over 1 s: {past}"
         );
+        let past = control_joins.len() - OPENING;
         assert!(
-            control_joins.len() <= 2,
-            "CONTROL: the profile's interval beacons once or twice in 1 s: {}",
-            control_joins.len()
+            past <= 1,
+            "CONTROL: the profile's interval beacons once at the most in 1 s: {past}"
         );
         for join in stated_joins {
             assert_eq!(batch_size(join), 1024, "the JOIN states the batch");

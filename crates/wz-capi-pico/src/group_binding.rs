@@ -23,7 +23,7 @@ use wz_session_core::group_locator::{
 
 use crate::ffi::guarded;
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// The family of a link's address (`ZEXT_LINK_ADDRESS_*`).
 pub type zext_link_address_family_t = u8;
@@ -38,16 +38,16 @@ pub const ZEXT_LINK_ADDRESS_IPV6: zext_link_address_family_t = 6;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_link_address_t {
+    /// The IPv6 scope, 0 otherwise.
+    pub scope_id: u32,
+    /// The port, in host order; 0 where none is stated.
+    pub port: u16,
+    /// The address in network order; an IPv4 address in the first four bytes, the rest zero.
+    pub address: [u8; 16],
     /// `ZEXT_LINK_ADDRESS_*`.
     pub family: zext_link_address_family_t,
     /// Zero.
     pub reserved: u8,
-    /// The port, in host order; 0 where none is stated.
-    pub port: u16,
-    /// The IPv6 scope, 0 otherwise.
-    pub scope_id: u32,
-    /// The address in network order; an IPv4 address in the first four bytes, the rest zero.
-    pub address: [u8; 16],
 }
 
 impl zext_link_address_t {
@@ -102,6 +102,10 @@ impl zext_link_address_t {
 pub struct zext_group_binding_t {
     /// The bytes of the struct the program was compiled with; set to the bytes written.
     pub struct_size: usize,
+    /// `iface=` as written, pointing into the locator the program passed; NULL when absent.
+    pub iface: *const c_char,
+    /// The bytes `iface` names, without a terminator; 0 when absent.
+    pub iface_len: usize,
     /// The group's address and port.
     pub group: zext_link_address_t,
     /// `bind=`: the address the sending side binds; no address when the locator states none.
@@ -109,16 +113,10 @@ pub struct zext_group_binding_t {
     /// `iface=` when it names an address: the receiving side's interface, port 0; no address
     /// when it names an interface by name or is absent.
     pub receive: zext_link_address_t,
-    /// `iface=` as written, pointing into the locator the program passed; NULL when absent.
-    pub iface: *const c_char,
-    /// The bytes `iface` names, without a terminator; 0 when absent.
-    pub iface_len: usize,
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_group_binding_t {
-    const BASE: usize = size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_group_binding_t);
 
 /// The code the door answers a refusal of the reader with: a key the build does not read
 /// (`bind=`, `ttl=`, `dscp=` without `multicast-locator-keys`), which a reading by zenoh's rule

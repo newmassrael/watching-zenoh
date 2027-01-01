@@ -61,7 +61,9 @@ static struct pt_link pt_links[PT_MAX_LINKS];
 static struct {
     pthread_mutex_t lock;
     zext_owned_transport_t transport;
-    zext_transport_storage_t storage; // where the transport lies
+    // Where the transport lies: more than it takes, and part of the program so that its place adds nothing to
+    // the heap that is measured.
+    unsigned char storage[512];
     const char *name;
     int listen_fd;
     zext_link_t listener;
@@ -174,12 +176,12 @@ static void *pt_read(void *arg) {
             if (n > 0) {
                 if (pt_hand_in(l, buf, (size_t)n) != 0) {
                     // Bytes the session did not take leave the stream cut: it hears the link go.
-                    if (!atomic_load(&l->closing)) zext_transport_event(pt_loan(), l->link, ZEXT_LINK_EVENT_CLOSED);
+                    if (!atomic_load(&l->closing)) zext_transport_closed(pt_loan(), l->link, NULL);
                     break;
                 }
             } else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
                 // The other end went: the session hears it as a socket the peer closed.
-                if (!atomic_load(&l->closing)) zext_transport_event(pt_loan(), l->link, ZEXT_LINK_EVENT_CLOSED);
+                if (!atomic_load(&l->closing)) zext_transport_closed(pt_loan(), l->link, NULL);
                 break;
             }
         }
@@ -395,7 +397,7 @@ static int pt_attach(z_owned_config_t *config, const char *name, unsigned slots)
     calls.send = pt_send;
     calls.close = pt_close;
     calls.drained = pt_drained;
-    if (zext_transport_new(&pt.transport, &pt.storage, &calls) != Z_OK) return -1;
+    if (zext_transport_new_in(&pt.transport, pt.storage, sizeof pt.storage, &calls) != Z_OK) return -1;
     return zext_config_set_transport(z_config_loan_mut(config), pt_loan()) == Z_OK ? 0 : -1;
 }
 

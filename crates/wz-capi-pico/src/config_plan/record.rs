@@ -126,7 +126,7 @@ const fn entry(
     ]
 }
 
-/// The bytes of `block`, the alignment of a region's base for it and the bytes of that region.
+/// The bytes of `block`, the alignment it lies on in a region and the bytes of that region.
 #[cfg(all(
     wz_preset_regions,
     not(wz_config_lays_out),

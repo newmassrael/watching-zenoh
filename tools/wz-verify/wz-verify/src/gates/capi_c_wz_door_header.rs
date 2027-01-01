@@ -113,7 +113,8 @@ pub fn exported(corpus: &Corpus, prefix: &str, src: &str) -> wz_corpus::Result<B
 }
 
 /// Every symbol of `prefix` the header declares: an identifier, `(`, and a `;` before any `{`,
-/// comments removed first.
+/// comments removed first. `T (*` opens a pointer to a function returning `T`, which names a type
+/// and no function.
 pub fn declared(header_text: &str, prefix: &str) -> BTreeSet<String> {
     let stripped = BLOCK_COMMENT.sub_str(header_text, " ");
     let stripped = LINE_COMMENT.sub_str(&stripped, " ");
@@ -124,6 +125,9 @@ pub fn declared(header_text: &str, prefix: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for m in call.finditer(&stripped) {
         let tail = &stripped[m.end()..];
+        if tail.trim_start().starts_with('*') {
+            continue;
+        }
         if let Some(end) = tail.find(';') {
             if tail.find('{').is_none_or(|brace| end < brace) {
                 names.insert(m.g(1).to_string());
@@ -366,6 +370,15 @@ mod tests {
             declared("// wz_x_a(void);\nint wz_x_b(void); // wz_x_c(\n", "wz_x_")
                 .into_iter()
                 .eq(["wz_x_b".to_string()])
+        );
+        assert!(
+            declared(
+                "typedef wz_x_t (*wz_x_fn)(int);\nwz_x_t wz_x_a( void );\n",
+                "wz_x_"
+            )
+            .into_iter()
+            .eq(["wz_x_a".to_string()]),
+            "a type a callback returns is no function"
         );
     }
 

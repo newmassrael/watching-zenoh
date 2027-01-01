@@ -587,8 +587,8 @@ advanced = [
 advanced-periodic-at-declare = [
     "wz-ext-pubsub?/periodic-jobs-at-declare",
 ]
-# `link-history-gate`: the `link_history_ms` member of `wz_capi_c_advanced_publisher_ext_t`, which
-# `wz_capi_c_declare_advanced_publisher_ext` reads: each link that comes up after an advanced
+# `link-history-gate`: the `link_history_ms` member of `wz_capi_c_advanced_publisher_options_t`, which
+# `wz_capi_c_declare_advanced_publisher` reads: each link that comes up after an advanced
 # publisher's declaration takes none of its puts until the publisher's cache has answered a query
 # that came over it, or the wait has passed. wz's own, off as zenoh-c gates no link; without it a
 # stated wait is `WZ_CAPI_C_E_UNSUPPORTED`. The session's engine keeps the gate (`wz-capi-coop`'s
@@ -701,7 +701,7 @@ lifecycle-doors = []
 # (nm, capic-client); the builds those gates read turn it on. The doors read the crate's own
 # types and reach no session.
 layout-doors = []
-# `wz_capi_c_config_honoured_count`, `wz_capi_c_config_honoured` and `wz_capi_c_config_disposition`
+# `wz_capi_c_config_honoured_count`, `wz_capi_c_config_honoured` and `wz_capi_c_config_get_disposition`
 # (`src/config_surface.rs`): which keys of a stock zenoh config this build honours, and what it does
 # with one asked by name. OFF by default: zenoh-c has no such doors, a program hands its document to
 # `z_open`, and the doors' NUL-terminated copy of the key list and their walks cost the client
@@ -727,6 +727,7 @@ segment-sender = ["dep:wz-app-frame"]
 # link what became of a publish (`link-report`), by which one that no link was there for is not sent.
 transfer-endpoint = [
     "dep:wz-app-frame",
+    "dep:wz-heap",
     "wz-app-frame/transfer-endpoint",
     "wz-capi-coop?/link-peer",
     "wz-capi-coop?/link-report",
@@ -734,7 +735,7 @@ transfer-endpoint = [
     "wz-session-core/link-peer",
     "wz-session-core/link-report",
 ]
-# `wz_capi_c_declare_subscriber_offloaded` and `wz_capi_c_subscriber_offload_stats`
+# `wz_capi_c_declare_subscriber_offloaded` and `wz_capi_c_subscriber_get_offload_counts`
 # (`src/offload.rs`): a subscriber whose callback runs on a thread of its own behind a bounded
 # delivery lane that every face feeds, the session core's copied lane. OFF by
 # default: zenoh-c has no such door, and a callback runs where the sample arrives in a build made
@@ -757,7 +758,8 @@ static-key-ids = [
     "wz-session-core/static-key-ids",
     "wz-capi-coop?/static-key-ids",
 ]
-# The `wz_capi_c_*_ext` doors and the three statement structs they take (`src/switch_doors.rs`):
+# The doors that state more than zenoh-c's options do and the three statement structs they take
+# (`src/switch_doors.rs`):
 # the links an entity may use, a publish's retry and all-or-none form, and the node a query is
 # addressed to, stated beside the arguments of `z_put`, `z_delete`, `z_declare_publisher`, `z_get`,
 # `z_declare_querier`, `z_declare_subscriber`, `z_declare_queryable`, the two liveliness
@@ -934,7 +936,7 @@ zenoh-c-shared-memory = [
 # build's 1.9 MB of symbols). The sender touches no session.
 e2e-sender = ["dep:wz-capture"]
 # A configuration judged, emitted and costed without opening it (`src/config_verdict.rs`,
-# `src/config_verdict_rows.rs` and `wz_capi_c_config_device_requires`), wz-own doors with no
+# `src/config_verdict_rows.rs` and `wz_capi_c_config_get_device_requires`), wz-own doors with no
 # upstream counterpart. On by default so the library exports what it did; a build that names its
 # features, a client above all, leaves them out, and with them the emitter, the validators and the
 # requirement table they alone reach. `z_open` reads its config through the plan without them.
@@ -957,7 +959,7 @@ resource-snapshot = [
     "wz-capi-coop?/resource-snapshot",
     "wz-node-time/resource-snapshot",
 ]
-# A time base the program supplies (`wz_capi_c_time_base_*`, `wz_capi_c_config_time_base`), which
+# A time base the program supplies (`wz_capi_c_time_base_*`, `wz_capi_c_config_set_time_base`), which
 # the timers of a session opened from the config that names it run on in place of the system's
 # clock. wz's own, which zenoh-c has not, so off as the reference build is. The time base is
 # `wz-node-time`'s, as the pico ABI's is, and the session's clock over it is the model's.
@@ -969,7 +971,7 @@ time-base = [
     "wz-node-time/time-base",
     "wz-node-time/threads",
 ]
-# A transport the program supplies (`wz_capi_c_transport_*`, `wz_capi_c_config_transport`), which
+# A transport the program supplies (`wz_capi_c_transport_*`, `wz_capi_c_config_set_transport`), which
 # a session opened from the config that names it opens its links over in place of the system's
 # sockets. wz's own, which zenoh-c has not, so off as the reference build is. The pico ABI's
 # `zext_transport_*` doors are the same transport: the program's calls are made one port by
@@ -981,7 +983,7 @@ app-transport = ["wz-capi-coop?/app-transport", "wz-session-core/app-link"]
 # whose policy of the same name is on. wz's own, off as the reference build is: zenoh rejoins a
 # transport's messages in one growing buffer for each reliability, as the engine does without it.
 reassembly-router = ["wz-capi-coop?/reassembly-router", "wz-session-core/carries-reassembly-router"]
-# How a session is driven (`wz_capi_c_config_drive`): by its read task, the default, or by the
+# How a session is driven (`wz_capi_c_config_set_drive`): by its read task, the default, or by the
 # application on the thread that opened it, with no thread of the session's own. wz's own, off as
 # the reference build is; the pico ABI's `zext_config_set_drive`.
 config-drive = []
@@ -1002,7 +1004,7 @@ auth_usrpwd = ["wz-capi-coop?/auth-usrpwd"]
 # and the QoS overwrite of `qos/network`), compiled and enforced on every face. Off, a config that
 # states one fails the open. The engine builds its chains from what the open plan read. The
 # router core's access control and the reader's compile of it
-# are named as well because `wz_capi_c_config_acl_verdicts` (with `config-verdict`) names their
+# are named as well because `wz_capi_c_config_get_acl_verdicts` (with `config-verdict`) names their
 # types itself.
 interceptors = [
     "wz-capi-coop?/interceptors",
@@ -1062,7 +1064,7 @@ wz-capi-coop = { path = "../wz-capi-coop", default-features = false, optional = 
 wz-runtime-posix = { path = "../wz-runtime-posix", optional = true }
 # The files the identity door makes and reads (`identity-make`), by the host's own calls.
 wz-host-file = { path = "../wz-host-file", optional = true }
-# The access control's types, which `wz_capi_c_config_acl_verdicts` judges a config's policy with
+# The access control's types, which `wz_capi_c_config_get_acl_verdicts` judges a config's policy with
 # (`interceptors`).
 wz-router-core = { path = "../wz-router-core", optional = true }
 # The identity door's read-back of the files it made (`identity-make`): the identity a `tls/` link
@@ -1093,6 +1095,9 @@ wz-capture = { path = "../wz-capture", default-features = false, features = ["re
 # defaults (`alloc`), which the writer is behind. Optional, behind `segment-sender` and
 # `transfer-endpoint`.
 wz-app-frame = { path = "../wz-app-frame", optional = true }
+# The heap as the endpoint's body takes it, each block asked for and a full heap answered. Optional,
+# behind `transfer-endpoint`.
+wz-heap = { path = "../wz-heap", default-features = false, features = ["heap"], optional = true }
 # The shared memory of the process, behind `zenoh-c-shared-memory`: the providers, the buffers
 # and the segments are `zenoh-shm`'s, as zenoh-c's are, and a builder of that crate resolves by
 # `zenoh-core`'s `Wait`.

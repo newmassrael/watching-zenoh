@@ -217,7 +217,7 @@ of what `DirectSink::walk_lent` spends on one repeat besides the callback itself
 | the C sample: the marshal (`SampleMarshal::viewing`, out of line), its cell (`write_cell`), the stretch's closure | about 85 | `marshal_samples`, pubsub.rs:1180; its closure 59 of its own |
 | the call begun and ended on the row, once a frame | about 60 | `begin_repeat` 53, `Counter::finish` (row_callback.rs:162) |
 | the sample written from the one kept | 40 | repeated_push.rs:134 |
-| the mark of the thread inside a callback, which nothing reads without `supervision` | 33 | `InCallback::run_thin`, ffi.rs |
+| the mark of the thread inside a callback, which nothing read without `supervision` | 33 | `InCallback::run_thin`, ffi.rs |
 | the delivery's own mark (`Deliveries::within`): the let-go a callback defers waits on it | about 20 | deliveries.rs:465, :855 |
 
 Steps, the deletable first:
@@ -226,7 +226,10 @@ Steps, the deletable first:
   one asker (a hook replaced from inside a callback is refused); `zext_interface_run_in_callback`
   marks as the callbacks do. Deletes, in every build without `supervision`, the mark's two forms
   (`thread_set_depth`, `one_thread_depth`), `run_thin` and its thin body (`CallbackBody`), and
-  per callback a read of the thread's word, a compare-and-swap and a store.
+  per callback a read of the thread's word, a compare-and-swap and a store. Since 2026-12-31 no
+  build has the mark: the supervisor's callback may be replaced from inside its own call
+  (`wz_node_time::program_closure`), so the last asker went, and the builds with `supervision` lost
+  the same.
 - RX-5'b: the Push kept keeps what a plain Put says beside its key and payload (its reliability,
   QoS and the build's flags of it), not a whole sample: the sample of a repeat is written once from
   those, as a sample made anew is, and each kept Push holds a sample's room less. Deletes the kept

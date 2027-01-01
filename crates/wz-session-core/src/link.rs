@@ -1954,8 +1954,9 @@ pub trait BoxedLinkDriver {
     }
 
     /// [`Self::tx_slot_send_carrying`] of a frame its sender can keep: `None` where the link cannot begin a
-    /// frame now, as a stream link still writing the rest of an earlier one cannot, nothing of
-    /// `slot` read and the slot still the sender's, to offer again or give back; otherwise what
+    /// frame now, as a stream link still writing the rest of an earlier one and a datagram link whose
+    /// socket has no room cannot, and
+    /// `slot` still the sender's, to offer again or give back; otherwise what
     /// `tx_slot_send` answers, the slot taken. A send place offers its batch through this and
     /// keeps a batch the link answers `None` for (`crate::send_place::SendPlace::offer_held`).
     ///
@@ -2117,7 +2118,8 @@ pub trait BoxedLinkDriver {
     /// waited for as `wait` says: the answer to the room, and the record where that is
     /// [`LinkRoom::Free`] and the link has one to lend. With no `wait` the room is not asked (the
     /// sender holds it, or asked it already) and the answer is free. The record is the send place's until it is
-    /// passed to exactly one of [`Self::ring_commit`] or [`Self::ring_abort`], or until the link
+    /// passed to exactly one of [`Self::ring_commit`] or [`Self::ring_abort`], until the link takes it
+    /// where it is offered (`Self::ring_offer`), or until the link
     /// goes, which takes a record still out with it, and the place writes
     /// its bytes where they lie ([`RingRecord::bytes_mut`]; `docs/design/link-tx-ring.md`
     /// section 4.2).
@@ -2170,21 +2172,44 @@ pub trait BoxedLinkDriver {
         )
     }
 
-    /// [`Self::ring_commit`] of a batch a window filled, which may wait in the link's ring for the
-    /// batches behind it: a link whose ring holds several batches leaves it there unwritten while
-    /// it has room for another, and writes what it holds in one write once it has not, or once a
-    /// frame that may not wait is committed behind it. The outcome is [`Self::tx_slot_send`]'s.
+    /// [`Self::ring_commit`] in a build whose places may keep a batch: one its place `keeps` is handed
+    /// over as [`Self::tx_offer`] of a slot is, `None` where the link has no room for it, the record
+    /// still the place's.
     ///
-    /// The default commits the record as any other, written as the link writes every frame.
-    #[cfg(wz_link_parks)]
-    fn ring_park(
+    /// One a window filled (`parks`) may wait in the link's ring for the batches behind it: a link
+    /// whose ring holds several batches leaves it there unwritten while it has room for another, and
+    /// writes what it holds in one write once it has not, or once a frame that may not wait is
+    /// committed behind it. The default hands over the slot the record was lent as, whichever it is.
+    #[cfg(wz_ring_offers)]
+    fn ring_offer(
         &self,
-        record: RingRecord,
+        record: &RingRecord,
         len: usize,
         reliability: Reliability,
         priority: crate::qos::Priority,
-    ) -> LinkSendOutcome {
-        self.ring_commit(record, len, reliability, priority)
+        parks: bool,
+        keeps: bool,
+    ) -> Option<LinkSendOutcome> {
+        let _ = parks;
+        let (slot, start, carried) = (
+            record.lent.grant.slot,
+            record.lent.grant.headroom,
+            record.carried,
+        );
+        if keeps {
+            return self.tx_offer(slot, start, len, reliability, priority, carried);
+        }
+        Some(self.tx_slot_send_carrying(slot, start, len, reliability, priority, carried))
+    }
+
+    /// Let the frames a send place hands over next wait `wait_us` at most between them for the room
+    /// the link refuses them, in the hand-over, as the ask of a frame's own room lets that frame
+    /// ([`Self::wait_for_room`]): what the last ones left of what they were let, or `None` of a link
+    /// whose hand-over waits for no room, the default.
+    #[cfg(wz_batches_wait)]
+    fn let_wait(&self, wait_us: u64) -> Option<u64> {
+        let _ = wait_us;
+        None
     }
 
     /// Give `record` back unwritten: the batch was let go, or the session is unwinding.
@@ -2231,20 +2256,76 @@ impl Carried {
     #[cfg(feature = "link-loss-count")]
     pub const ANSWERED: Self = Self::counted(u16::MAX);
 
-    /// A part of a message alone: a fragment's behind which its chain's last is yet to come.
+    /// No message the link counts, in a frame that is one of the session's all the same: the stop of a
+    /// chain's.
     #[cfg(feature = "link-loss-count")]
-    const PART: u16 = u16::MAX - 1;
+    const NO_MESSAGE: u16 = u16::MAX - 1;
 
-    /// `messages` network messages, or, of none, a part of one (`Self::PART`): no batch holds as
-    /// many as bound the count.
+    /// The first count that says a place in a chain and its priority ([`Self::of_chain`]) and not a
+    /// number of messages.
+    #[cfg(feature = "link-loss-count")]
+    const CHAIN: u16 = Self::NO_MESSAGE - 3 * Self::PRIORITIES;
+
+    #[cfg(feature = "link-loss-count")]
+    const PRIORITIES: u16 = crate::qos::Priority::NUM as u16;
+
+    /// `messages` network messages whole: no batch holds as many as bound the count.
     #[cfg(feature = "link-loss-count")]
     pub const fn messages(messages: u32) -> Self {
-        const MOST: u32 = Carried::PART as u32 - 1;
+        const MOST: u32 = Carried::CHAIN as u32 - 1;
         Self::counted(match messages {
-            0 => Self::PART,
+            0 => Self::NO_MESSAGE,
             1..MOST => messages as u16,
             _ => MOST as u16,
         })
+    }
+
+    /// The fragment at `place` of a chain sent at `priority`, which a send place cuts.
+    #[cfg(all(
+        feature = "link-loss-count",
+        any(
+            test,
+            all(
+                feature = "storage-profile",
+                any(feature = "session-multicast", feature = "session-unicast")
+            )
+        )
+    ))]
+    pub(crate) const fn fragment(place: ChainPlace, priority: crate::qos::Priority) -> Self {
+        let places = (place as u16).wrapping_mul(Self::PRIORITIES);
+        let at = places.wrapping_add(priority.wire_byte() as u16);
+        Self::counted(Self::CHAIN.wrapping_add(at))
+    }
+
+    /// Of a fragment, its place in its chain and the priority of it, which no two chains leave by at
+    /// once: a send place writes one chain to its end, or cuts it, before the next.
+    #[cfg(feature = "link-loss-count")]
+    fn of_chain(self) -> Option<(ChainPlace, u16)> {
+        let at = (self.counts[0].checked_sub(Self::CHAIN))
+            .filter(|_| self.counts[0] < Self::NO_MESSAGE)?;
+        let place = match at / Self::PRIORITIES {
+            0 => ChainPlace::First,
+            1 => ChainPlace::Later,
+            _ => ChainPlace::Last,
+        };
+        Some((place, at % Self::PRIORITIES))
+    }
+
+    /// Whether the bytes left of a frame that carries this are a message's the link counts, `behind`
+    /// being what the frames behind it carry, oldest first. A fragment's are its message's, which its
+    /// chain's last counts: of a chain whose last is not there, cut or never written, the message is
+    /// its sender's to count, and with it what is left of its fragments.
+    #[cfg(feature = "link-loss-count")]
+    fn is_counted(self, behind: impl IntoIterator<Item = Self>) -> bool {
+        match self.of_chain() {
+            None => self.counts[0] != Self::NO_MESSAGE,
+            Some((ChainPlace::Last, _)) => true,
+            Some((_, priority)) => behind
+                .into_iter()
+                .filter_map(Self::of_chain)
+                .find(|&(place, of)| of == priority && place != ChainPlace::Later)
+                .is_some_and(|(place, _)| place == ChainPlace::Last),
+        }
     }
 
     /// The same, `framed_data` of its messages data ([`LostFrames::framed_data`]).
@@ -2260,6 +2341,19 @@ impl Carried {
     }
 }
 
+/// Where a fragment stands in its chain ([`Carried::fragment`]).
+#[cfg(feature = "link-loss-count")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChainPlace {
+    /// It begins the chain, and more follow it.
+    First,
+    /// It follows another and ends no message: more follow it, or its chain lost one before it, whose
+    /// message is counted as this one leaves.
+    Later,
+    /// It ends the chain, and with it its message.
+    Last,
+}
+
 /// What a link answered sent and dropped unwritten ([`BoxedLinkDriver::take_unwritten`]).
 #[cfg(feature = "link-loss-count")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2268,7 +2362,8 @@ pub struct LostFrames {
     pub frames: u32,
     /// The network messages they carried.
     pub messages: u32,
-    /// The bytes of the frames the wire never took, their framing among them.
+    /// The bytes of those messages the wire never took, their framing among them: none of a part of a
+    /// message that is not counted here.
     pub bytes: u64,
     /// How many of them are data, not a declaration or an interest.
     #[cfg(feature = "link-loss-detail")]
@@ -2287,18 +2382,27 @@ impl LostFrames {
     };
 
     /// One frame more, which carried `carried` and of which `left` bytes were not written, unless its
-    /// sender answers for it or it carried nothing of a message.
-    pub(crate) fn add(&mut self, carried: Carried, left: usize) {
+    /// sender answers for it or it carried nothing of a message. `behind` is what the frames still held
+    /// behind it carry, oldest first ([`Carried::is_counted`]).
+    pub(crate) fn add(
+        &mut self,
+        carried: Carried,
+        left: usize,
+        behind: impl IntoIterator<Item = Carried>,
+    ) {
         if carried == Carried::ANSWERED || carried == Carried::NONE {
             return;
         }
-        let messages = match carried.counts[0] {
-            Carried::PART => 0,
-            messages => u32::from(messages),
+        let messages = match carried.of_chain() {
+            Some((place, _)) => u32::from(place == ChainPlace::Last),
+            None if carried.counts[0] == Carried::NO_MESSAGE => 0,
+            None => u32::from(carried.counts[0]),
         };
         self.frames = self.frames.saturating_add(1);
         self.messages = self.messages.saturating_add(messages);
-        self.bytes = self.bytes.saturating_add(left as u64);
+        if carried.is_counted(behind) {
+            self.bytes = self.bytes.saturating_add(left as u64);
+        }
         #[cfg(feature = "link-loss-detail")]
         {
             self.framed_data = self
@@ -4377,7 +4481,7 @@ pub enum LostCause {
     /// session's `loss-close` policy decides whether a Close tells it, as for a read that failed.
     Unreadable,
     /// The stack that carries the link said why it went: a transport the program supplies, which
-    /// names the kind and its own number (`zext_transport_failed`), or which says the link closed
+    /// names the kind and its own number (`zext_transport_closed`), or which says the link closed
     /// or a send on it failed, told with the kind of the event. The statement ends the link on that
     /// stack, which takes no more bytes over it.
     Stated(LinkCause),

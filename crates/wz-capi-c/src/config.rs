@@ -112,17 +112,17 @@ const SCOUTING_ADDRESS_KEY: &str = "scouting/multicast/address";
 pub(crate) struct ConfigState {
     entries: Vec<(String, Json5Value)>,
     ext: Vec<Json5Value>,
-    /// The time base the program supplies (`wz_capi_c_config_time_base`), which the session
+    /// The time base the program supplies (`wz_capi_c_config_set_time_base`), which the session
     /// opened from this config times its deadlines by in place of the system's clock. Not a key
     /// of the document: the program's object, held by reference.
     #[cfg(feature = "time-base")]
     pub(crate) time_base: Option<wz_node_time::time_base::TimeBaseHold>,
-    /// The transport the program supplies (`wz_capi_c_config_transport`), which the session
+    /// The transport the program supplies (`wz_capi_c_config_set_transport`), which the session
     /// opened from this config opens its links over in place of the system's sockets. Not a key of
     /// the document: the program's object, held by reference.
     #[cfg(feature = "app-transport")]
     pub(crate) transport: Option<crate::app_transport::HeldTransport>,
-    /// How the session opened from this config is driven (`wz_capi_c_config_drive`). Not a key
+    /// How the session opened from this config is driven (`wz_capi_c_config_set_drive`). Not a key
     /// of the document: zenoh's has none.
     #[cfg(feature = "config-drive")]
     pub(crate) drive: crate::drive_mode::Drive,

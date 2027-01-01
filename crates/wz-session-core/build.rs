@@ -340,6 +340,17 @@ fn main() {
         println!("cargo:rustc-cfg=wz_tells_undecoded");
     }
 
+    // Whether the build reads the part of a unit that came so far for what it answers
+    // (`UnicastRx::hear_part`): it reads a link's units where the link holds them, and a get of its
+    // may count its time from its last answer.
+    println!("cargo:rustc-check-cfg=cfg(wz_hears_parts)");
+    if on("CARGO_FEATURE_SESSION_UNICAST")
+        && on("CARGO_FEATURE_RX_IN_PLACE")
+        && on("CARGO_FEATURE_REPLY_LOSS_MARKS")
+    {
+        println!("cargo:rustc-cfg=wz_hears_parts");
+    }
+
     // Whether the build reads what a group's members say for what it shows of the list of keys the
     // session names the group's keys by (`peer_list`): it reads a group's Frame, and the facts of a
     // record are read with an allocator alone.
@@ -391,6 +402,19 @@ fn main() {
         println!("cargo:rustc-cfg=wz_data_send");
     }
 
+    // Whether a session's owner may hold its data sends back behind a first message it owes the
+    // peer (`SessionLinkActions::hold_sends`): the topology list, by which the peer judges what the
+    // session forwards, and the tokens the session holds, by which the peer knows whose values it
+    // reads, in a build that keeps what a peer was told.
+    println!("cargo:rustc-check-cfg=cfg(wz_send_hold)");
+    if data_send
+        && unicast_runtime_items
+        && (on("CARGO_FEATURE_CODEC_LINKSTATE")
+            || (on("CARGO_FEATURE_LIVELINESS_TOKEN") && on("CARGO_FEATURE_TOLD_ROWS")))
+    {
+        println!("cargo:rustc-cfg=wz_send_hold");
+    }
+
     // Whether a unicast session's send place gives up a frame its link let go for want of room, whose
     // message is then offered again within its wait or answered congested, rather than lose it
     // (`RouteGroup::gives_up`): over a host's sockets, whose datagram links answer so. Whether a send
@@ -419,6 +443,21 @@ fn main() {
         println!("cargo:rustc-cfg=wz_told_window");
     }
 
+    // Whether a message to a group may leave in one datagram with the JOIN ahead of it
+    // (`SessionLinkActions::lay_join_of_list`): a build whose sessions name a group's keys by a list,
+    // the members of which have a node beside them open its transport anew.
+    println!("cargo:rustc-check-cfg=cfg(wz_lays_ahead)");
+    if data_send
+        && on("CARGO_FEATURE_GROUP_KEY_FORM")
+        && on("CARGO_FEATURE_CODEC_JOIN")
+        && on("CARGO_FEATURE_STORAGE_PROFILE")
+        && on("CARGO_FEATURE_SESSION_UNICAST")
+        && on("CARGO_FEATURE_TRANSPORT_KEEPALIVE")
+        && on("CARGO_FEATURE_ALLOC")
+    {
+        println!("cargo:rustc-cfg=wz_lays_ahead");
+    }
+
     // Whether a link keeps its block-first messages for its room, one a priority
     // (`session_actions/first_waits.rs`): a build whose links take their buffers of their
     // pipeline, as upstream's do, and whose send places keep a chain for the sender that comes back
@@ -431,20 +470,6 @@ fn main() {
         && !on("CARGO_FEATURE_TX_LEND_ONLY")
     {
         println!("cargo:rustc-cfg=wz_first_waits");
-    }
-
-    // Whether a message that carries an express bit drains its conduit behind it
-    // (`SessionLinkActions::flush_express`): a build that batches on a unicast session and sends a
-    // put, a query or a reply. The condition of that drain and of what only it asks of the conduits,
-    // stated once, so that a build that sends none of the three compiles neither.
-    println!("cargo:rustc-check-cfg=cfg(wz_express_drain)");
-    let express_drain = on("CARGO_FEATURE_TRANSPORT_BATCHING")
-        && unicast_runtime_items
-        && ((on("CARGO_FEATURE_CODEC_PUSH") && on("CARGO_FEATURE_ALLOC"))
-            || on("CARGO_FEATURE_CODEC_REQUEST")
-            || on("CARGO_FEATURE_CODEC_RESPONSE"));
-    if express_drain {
-        println!("cargo:rustc-cfg=wz_express_drain");
     }
 
     // Whether a send made under promised room goes on to its end
@@ -470,6 +495,14 @@ fn main() {
         && (on("CARGO_FEATURE_SESSION_UNICAST_ACCEPT") || on("CARGO_FEATURE_SESSION_MULTICAST"));
     if many_faces {
         println!("cargo:rustc-cfg=wz_many_faces");
+    }
+
+    // Whether a link keeps a word its session's owner says of the sender of its messages: the name of
+    // one that comes back for a chain, or, in a session of several links whose sends end in their call,
+    // what a droppable message has left of its one wait (`SessionLinkActions::with_wait_left`).
+    println!("cargo:rustc-check-cfg=cfg(wz_sender_word)");
+    if on("CARGO_FEATURE_TX_KEPT_CHAIN") || (many_faces && on("CARGO_FEATURE_ALLOC")) {
+        println!("cargo:rustc-cfg=wz_sender_word");
     }
 
     // Whether a session's owner may hold back the messages past one frame until its peer was told
@@ -526,9 +559,22 @@ fn main() {
     if link_keeps {
         println!("cargo:rustc-cfg=wz_link_keeps");
     }
+    // A binding joins a group (`SessionLinkActions::join_group`) in a build whose links keep: no walk
+    // offers a group's batch again, so its conduits keep none.
+    println!("cargo:rustc-check-cfg=cfg(wz_group_keeps_none)");
+    let joins = [
+        "CARGO_FEATURE_SESSION_MULTICAST",
+        "CARGO_FEATURE_CODEC_JOIN",
+        "CARGO_FEATURE_STORAGE_PROFILE",
+        "CARGO_FEATURE_TRANSPORT_KEEPALIVE",
+    ];
+    if link_keeps && joins.into_iter().all(on) {
+        println!("cargo:rustc-cfg=wz_group_keeps_none");
+    }
     if link_keeps || on("CARGO_FEATURE_CARRIES_MULTICAST_SEND_HOLD") {
         println!("cargo:rustc-cfg=wz_place_keeps");
     }
+    let batching = on("CARGO_FEATURE_TRANSPORT_BATCHING");
 
     // Whether the drive's step tells a peer of a chain cut short once the link has room
     // (`send_place::SendPlace::tell_cut_end`): a build whose sends leave the rest of a frame to
@@ -610,6 +656,26 @@ fn main() {
     }
     println!("cargo:link_parks={}", u8::from(link_parks));
 
+    // Whether a ring's record is offered to its link, the place's own still where the link has no
+    // room for it (`BoxedLinkDriver::ring_offer`): a ring place of a build whose batches hold
+    // messages answered as sent. Said to the runtime crates (`links`) too, whose links answer.
+    println!("cargo:rustc-check-cfg=cfg(wz_ring_offers)");
+    let ring_offers = ring_place && (batching || link_parks);
+    if ring_offers {
+        println!("cargo:rustc-cfg=wz_ring_offers");
+    }
+    println!("cargo:ring_offers={}", u8::from(ring_offers));
+
+    // Whether a send waits in its call for the room its link refused a batch of messages answered as
+    // sent (`BoxedLinkDriver::let_wait`). Said to the runtime crates (`links`) too, whose links
+    // wait.
+    println!("cargo:rustc-check-cfg=cfg(wz_batches_wait)");
+    let batches_wait_in_call = data_send && batching;
+    if batches_wait_in_call {
+        println!("cargo:rustc-cfg=wz_batches_wait");
+    }
+    println!("cargo:batches_wait={}", u8::from(batches_wait_in_call));
+
     // Whether batches of several priorities are written in one ring of their link's, whose records
     // leave in the order they were lent: a batch a window holds open then stands before every frame
     // of a more urgent conduit lent after it, so a send that may not wait for that window asks
@@ -653,9 +719,20 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_hands_queued)");
     let handshake = (on("CARGO_FEATURE_CODEC_INIT_BODY") || on("CARGO_FEATURE_CODEC_OPEN_BODY"))
         && (on("CARGO_FEATURE_SESSION_UNICAST_OPEN") || on("CARGO_FEATURE_SESSION_UNICAST_ACCEPT"));
-    let batches_wait = data_send && !link_keeps;
+    // A group's place in a build whose links' places keep a refused batch keeps none
+    // (`SendPlace::keeps_none`), and sends as one of a build whose places keep none.
+    let batches_wait = data_send && (!link_keeps || on("CARGO_FEATURE_SESSION_MULTICAST"));
     if (handshake || batches_wait) && !ring_place {
         println!("cargo:rustc-cfg=wz_hands_queued");
+    }
+
+    // Whether a send place asks its link to take a batch only where it has room for it, the batch its
+    // own still otherwise (`transport_tx::Handover::Offered`): one a place keeps, and one whose
+    // messages were answered as sent. A ring's record is asked so by the door of its ring
+    // (`BoxedLinkDriver::ring_offer`).
+    println!("cargo:rustc-check-cfg=cfg(wz_link_offers)");
+    if data_send && !ring_place && (link_keeps || batching) {
+        println!("cargo:rustc-cfg=wz_link_offers");
     }
 
     // Whether a transport hands its link a frame beside a ring's records
@@ -678,9 +755,10 @@ fn main() {
     // Whether a session asks the peer of a link it closes what it read (`close_confirm`): one that
     // accepts links, says a Close at their ends, writes a query and reads its Final. The link half
     // keeps the question with the Close, so only a build whose links keep one asks
-    // (`carries-close-tells-peers`).
+    // (`carries-close-tells-peers`). Said to the runtime crates (`links`) too, whose tests of a link
+    // that was asked through are of such a build.
     println!("cargo:rustc-check-cfg=cfg(wz_close_asks)");
-    if unicast_runtime_items
+    let close_asks = unicast_runtime_items
         && data_send
         && on("CARGO_FEATURE_ALLOC")
         && on("CARGO_FEATURE_SESSION_UNICAST_ACCEPT")
@@ -688,10 +766,11 @@ fn main() {
         && on("CARGO_FEATURE_CODEC_CLOSE")
         && on("CARGO_FEATURE_CODEC_FRAME")
         && on("CARGO_FEATURE_REQUEST_QUERY")
-        && on("CARGO_FEATURE_CODEC_RESPONSE_FINAL")
-    {
+        && on("CARGO_FEATURE_CODEC_RESPONSE_FINAL");
+    if close_asks {
         println!("cargo:rustc-cfg=wz_close_asks");
     }
+    println!("cargo:close_asks={}", u8::from(close_asks));
 
     // Whether a link counts the frames that carried what its session says of its own, apart from the
     // program's messages (`SessionLinkActions::carried_for_the_program`): in the bits a build with an

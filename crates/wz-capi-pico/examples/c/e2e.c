@@ -62,7 +62,7 @@ static struct {
     z_owned_mutex_t lock;
     int count;
     uint8_t status[FRAMES];
-    uint8_t failed[FRAMES];
+    zext_e2e_failed_t failed[FRAMES];
     int payload_ok[FRAMES];
 } judged;
 
@@ -149,7 +149,7 @@ int main(void) {
     CHECK(rc == _Z_ERR_OVERFLOW, "a buffer too small for the frame was not refused with _Z_ERR_OVERFLOW (rc %d)",
           (int)rc);
     uint64_t next = 99;
-    CHECK(zext_e2e_sender_get_next(tx, 0, &next) && next == 0, "a refused protect consumed a counter (next %llu)",
+    CHECK(zext_e2e_sender_get_next(tx, 0, &next) == Z_OK && next == 0, "a refused protect consumed a counter (next %llu)",
           (unsigned long long)next);
     zext_e2e_verdict_t none = {.struct_size = sizeof(zext_e2e_verdict_t)};
     CHECK(zext_e2e_receiver_judge(zext_e2e_receiver_loan(&receiver), 5, small, sizeof small, 0, &none) ==

@@ -956,7 +956,7 @@ pub fn asked_that_stand(interest: &wz_codecs::interest::InterestView<'_>) -> Opt
 
 /// The id of `interest` where it is an ask a session makes its group, under an id that says whose it
 /// is, for the tokens of every member, and whether for those that stand, the one such ask that names a
-/// key (`crate::group_ask::TokenAsk`), and not for each to say its own again ([`TOKENS_AGAIN`]).
+/// key (`crate::group_ask::KeyedAsk`), and not for each to say its own again ([`TOKENS_AGAIN`]).
 #[cfg(all(feature = "interest-answer", feature = "session-multicast"))]
 pub fn group_tokens_asked(
     interest: &wz_codecs::interest::InterestView<'_>,
@@ -968,6 +968,21 @@ pub fn group_tokens_asked(
     let stand = !every && tokens && of_group_ask(interest.interest_id);
     let id = crate::wire_id::InterestId::try_from(interest.interest_id).ok()?;
     (again || stand).then_some((id, stand))
+}
+
+/// The id of `interest` where it is the ask a session makes its group for every subscriber and queryable
+/// its members hold, the last of those it makes at once, and whether for the tokens in the same one. It
+/// names the key `**` by a number (`crate::group_ask::KeyedAsk`), or, of a session of an earlier release,
+/// none: an ask on a key of the session's own has no such id.
+#[cfg(all(feature = "interest-answer", feature = "session-multicast"))]
+pub fn group_entities_asked(
+    interest: &wz_codecs::interest::InterestView<'_>,
+) -> Option<(crate::wire_id::InterestId, bool)> {
+    let (kinds, _) = asked_that_stand(interest).filter(|_| interest.c())?;
+    let entities = (InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES).bits();
+    let id = crate::wire_id::InterestId::try_from(interest.interest_id).ok()?;
+    (kinds & entities == entities && of_group_ask(interest.interest_id))
+        .then_some((id, kinds & InterestKinds::TOKENS.bits() != 0))
 }
 
 /// The bits of every kind an Interest's body names.
@@ -1833,6 +1848,39 @@ mod tests {
             ..stands
         };
         assert_eq!(read(id.into(), subscribers, on), None);
+    }
+
+    /// The ask a session makes its group for every subscriber and queryable is told by its id, on the key
+    /// it names by a number and on none, and with the tokens in the same one. The CONTROLs are the same
+    /// under an id of a session's own count, the ask for one of the two kinds, and one for what is to
+    /// come. Turned red by another ask of the group's taken for its last (`group_entities_asked`).
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "interest-answer"
+    ))]
+    #[test]
+    fn an_ask_of_a_group_for_its_entities_is_told_on_a_key_and_on_none() {
+        let read = |id, kinds, (current, future), key| {
+            let asked = build_interest_exact(id, kinds, current, future, key);
+            let wire = asked.expect("an Interest").wire();
+            let mut cursor = sce_forge_runtime::codec::SceCursor::new(&wire);
+            let view = wz_codecs::interest::InterestView::decode(&mut cursor).expect("one read");
+            group_entities_asked(&view)
+        };
+        let id = GROUP_ASK | 7;
+        let both = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
+        let stands = (true, false);
+        for key in [Some((crate::wire_id::ExprId::MAX, None)), None] {
+            assert_eq!(read(id.into(), both, stands, key), Some((id, false)));
+            let all = both | InterestKinds::TOKENS;
+            assert_eq!(read(id.into(), all, stands, key), Some((id, true)));
+            assert_eq!(read(7, both, stands, key), None);
+            for kinds in [InterestKinds::SUBSCRIBERS, InterestKinds::TOKENS] {
+                assert_eq!(read(id.into(), kinds, stands, key), None);
+            }
+            assert_eq!(read(id.into(), both, (false, true), key), None);
+        }
     }
 
     /// The MODE axis is independent of the kind axis, and all three non-Final

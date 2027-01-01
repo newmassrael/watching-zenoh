@@ -3719,17 +3719,19 @@ why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
 key = "name:z_loaned_cancellation_token_t"
-count = 2
-bytes = 153
+count = 3
+bytes = 335
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api"]
+allow = "each C library states the type of the header it exports; the ABI names it once per library; the additional library states the core's struct as a C program reads it from the header, linking no Rust of the core; the core's test of the view holds the two equal"
 sites = [
   "crates/wz-capi-c/src/cancellation.rs:69",
-  "crates/wz-capi-pico/src/cancellation.rs:88",
+  "crates/wz-capi-pico-ext/src/core_view.rs:1038",
+  "crates/wz-capi-pico/src/cancellation.rs:87",
 ]
 source = ""
 register = []
-why = "one compound name in 2 crates, 1 member(s) in common"
+why = "one compound name in 3 crates, 1 member(s) in common"
 
 [[type_twin]]
 key = "name:z_loaned_closure_hello_t"
@@ -4222,18 +4224,19 @@ why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
 key = "name:z_owned_cancellation_token_t"
-count = 2
-bytes = 241
+count = 3
+bytes = 449
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api"]
-allow = "each C library states the type of the header it exports; the ABI names it once per library"
+allow = "each C library states the type of the header it exports; the ABI names it once per library; the additional library states the core's struct as a C program reads it from the header, linking no Rust of the core; the core's test of the view holds the two equal"
 sites = [
   "crates/wz-capi-c/src/cancellation.rs:62",
-  "crates/wz-capi-pico/src/cancellation.rs:81",
+  "crates/wz-capi-pico-ext/src/core_view.rs:1032",
+  "crates/wz-capi-pico/src/cancellation.rs:80",
 ]
 source = ""
 register = []
-why = "one compound name in 2 crates, 1 member(s) in common"
+why = "one compound name in 3 crates, 1 member(s) in common"
 
 [[type_twin]]
 key = "name:z_owned_closure_hello_t"
@@ -5554,20 +5557,6 @@ register = []
 why = "9 members, the same set, in 2 crates"
 
 [[type_twin]]
-key = "shape:Handed=wz_capi_c_segment_result_t"
-count = 2
-bytes = 296
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-app-frame/src/segment_sender.rs:251",
-  "crates/wz-capi-c/src/segment_sender.rs:97",
-]
-source = "crates/wz-app-frame/src/segment_sender.rs"
-register = ["AC-3"]
-why = "3 members, the same set, in 2 crates"
-
-[[type_twin]]
 key = "shape:InboundReplyBody=PendingReply=SeenKind"
 count = 3
 bytes = 3538
@@ -5740,6 +5729,21 @@ sites = [
 source = ""
 register = []
 why = "4 members, the same set, in 2 crates"
+
+[[type_twin]]
+key = "shape:wz_capi_c_segment_result_t=zext_segment_result_t"
+count = 2
+bytes = 743
+linked = { api = 0, client = 0, peer = 0 }
+images = []
+allow = "each C library states the type of the header it exports; the ABI names it once per library"
+sites = [
+  "crates/wz-capi-c/src/segment_sender.rs:103",
+  "crates/wz-capi-pico/src/segment_sender.rs:90",
+]
+source = ""
+register = []
+why = "5 members, the same set, in 2 crates"
 
 [[type_twin]]
 key = "shape:wz_capi_c_session_step_report_t=zext_session_step_report_t"
@@ -6814,7 +6818,7 @@ sites = [
 ]
 source = "crates/wz-capi-pico/src/entropy.rs"
 register = []
-why = "3 field(s) copied by zext_entropy_new"
+why = "3 field(s) copied by zext_entropy_new_in"
 
 [[second_form]]
 key = "form:wz-capi-pico::get::MovedAt~wz-capi-pico::get::z_get_options_t"
@@ -10282,6 +10286,21 @@ why = "one name and one value in 2 files"
 allow = "the additional library states the core's value as a C program reads it from the header, linking no Rust of the core; the core's test of the view holds the two equal"
 
 [[value_table]]
+key = "const:ZEXT_SEND_REFUSED=4"
+count = 2
+bytes = 43
+linked = { api = 0, client = 0, peer = 0 }
+images = []
+sites = [
+  "crates/wz-capi-pico-ext/src/core_view.rs:824",
+  "crates/wz-capi-pico/src/publication.rs:163",
+]
+source = "crates/wz-capi-pico/src/publication.rs"
+register = []
+why = "one name and one value in 2 files"
+allow = "the additional library states the core's value as a C program reads it from the header, linking no Rust of the core; the core's test of the view holds the two equal"
+
+[[value_table]]
 key = "const:ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC=2"
 count = 2
 bytes = 90
@@ -10496,20 +10515,6 @@ sites = [
 source = "crates/wz-session-core/src/dissect.rs"
 register = []
 why = "one list of literals in 2 files"
-
-[[value_table]]
-key = "table:crates/wz-capi-c/src/config_surface.rs#WZ_CAPI_C_CONFIG"
-count = 2
-bytes = 154
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-c/src/config_surface.rs:145",
-  "crates/wz-open-plan/src/zenoh_config.rs:4692",
-]
-source = "crates/wz-open-plan/src/zenoh_config.rs"
-register = []
-why = "one list of codes, 4 or more of one name and value, in 2 places"
 
 [[value_table]]
 key = "table:crates/wz-capi-c/src/events.rs#Z_WHATAMI"

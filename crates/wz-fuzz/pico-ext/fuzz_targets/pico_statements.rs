@@ -4,9 +4,10 @@
 //! The doors that judge what a program states at the call, before any session reads it: the
 //! sender of a segmented message (`zext_segment_*`) splitting messages it is handed, the process's
 //! object pools (`zext_object_pool_*`) and a session's region of the program's memory
-//! (`zext_config_set_session_region`, `zext_session_region_get_state`, which reads the region's head),
+//! (`zext_config_set_session_region`, `zext_session_region_get_state`
+//! and `zext_config_get_session_region_size`),
 //! what one link is opened with (`zext_config_set_link_settings`), an encoding's parts
-//! and name (`zext_encoding_get_parts`, `zext_encoding_name`), a closed key set
+//! and name (`zext_encoding_get_parts`, `zext_encoding_get_name`), a closed key set
 //! (`zext_config_set_key_set`) and the memory the TLS library starts on (`zext_tls_memory_*`), each
 //! with what the fuzzer writes.
 //!
@@ -33,7 +34,9 @@
 //! reported whole once reserved; the pools a call reserves are given back by the release that
 //! follows; an encoding's text and schema lengths are zero exactly where their pointers are null,
 //! its schema lies in the text it was made from, and its text is one of the library's table; a
-//! region's state is read only from a head the library wrote or the head it refused.
+//! region's state is read only from a head the library wrote or the head it refused; the size of a
+//! config's region is past its head, and is the same whether the config names one; the TLS memory's
+//! size grows by its links and is 0 where it is refused.
 
 #![no_main]
 
@@ -52,8 +55,9 @@ use wz_capi_pico::segment_sender::*;
 use wz_capi_pico::session_region::*;
 use wz_capi_pico::tls_memory::*;
 use wz_capi_pico::{
-    z_config_default, z_config_drop, z_config_loan_mut, z_config_move, z_encoding_drop,
-    z_encoding_from_substr, z_encoding_loan, z_encoding_move, z_owned_config_t, z_owned_encoding_t,
+    z_config_default, z_config_drop, z_config_loan, z_config_loan_mut, z_config_move,
+    z_encoding_drop, z_encoding_from_substr, z_encoding_loan, z_encoding_move, z_owned_config_t,
+    z_owned_encoding_t,
 };
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
 use wz_host_test_support::fed_input::units;
@@ -249,7 +253,10 @@ fn split(sender: &zext_owned_segment_sender_t, a: &mut Reader) {
             } else {
                 assert!(!why.is_empty(), "a stopped split left no refusal");
             }
-            assert!(counted, "a sender with no number left split a message");
+            assert_eq!(
+                counted, Z_OK,
+                "a sender with no number left split a message"
+            );
             assert_eq!(
                 result.transfer, next,
                 "the split's number is not the one next() named"
@@ -467,71 +474,69 @@ fn drop_config(mut config: z_owned_config_t) {
     unsafe { z_config_drop(z_config_move(&mut config)) };
 }
 
-fn region(a: &mut Reader) {
-    let head: Vec<u8> = (0..ZEXT_SESSION_REGION_HEAD_BYTES)
-        .map(|_| a.u8())
-        .collect();
-    let zero_head = a.u8() & 1 == 1;
-    let len = ZEXT_SESSION_REGION_HEAD_BYTES + usize::from(a.u8()) * 16;
-    let mut memory = aligned(len);
-    let base = memory.as_mut_ptr().cast::<u8>();
-    if !zero_head {
-        // SAFETY: `memory` holds at least the head's bytes.
-        unsafe { core::ptr::copy_nonoverlapping(head.as_ptr(), base, head.len()) };
-    }
-    let blank = zero_head || head.iter().all(|&b| b == 0);
+/// What is held of the region at `base`, which the door never reads.
+fn held(base: *const u8) -> usize {
     let mut state: zext_session_region_state_t = unsafe { core::mem::zeroed() };
     state.struct_size = core::mem::size_of::<zext_session_region_state_t>();
-    // SAFETY: `base` holds the head's bytes; `state` is writable.
+    // SAFETY: `state` is writable.
     let read = unsafe { zext_session_region_get_state(base.cast(), &mut state) };
-    stated("session_region_state", read, &[Z_OK, Z_EINVAL]);
+    stated("session_region_state", read, &[Z_OK]);
+    state.held_bytes
+}
+
+/// A config takes any memory longer than the library's record may fill, whatever lies in it, and only
+/// names it: nothing is written there and nothing held before an open.
+fn region(a: &mut Reader) {
+    let len = usize::from(a.u8()) * 16 + usize::from(a.u8() % 16);
+    let from = usize::from(a.u8() % 16);
+    let mut memory = aligned(from + len.max(1));
+    let whole = memory.as_mut_ptr().cast::<u8>();
+    let left: Vec<u8> = (0..from + len).map(|_| a.u8()).collect();
+    // SAFETY: `memory` holds `from + len` bytes.
+    let base = unsafe {
+        core::ptr::copy_nonoverlapping(left.as_ptr(), whole, left.len());
+        whole.add(from)
+    };
+    assert_eq!(held(base), 0, "memory no open was handed is held");
     let Some(mut config) = config() else {
         return;
     };
-    // SAFETY: a live config; `memory` outlives the config, which holds no session.
-    let rc =
-        unsafe { zext_config_set_session_region(z_config_loan_mut(&mut config), base.cast(), len) };
-    stated("config_session_region", rc, &[Z_OK, Z_EINVAL]);
-    if len == ZEXT_SESSION_REGION_HEAD_BYTES {
-        assert_eq!(
-            rc, Z_EINVAL,
-            "config_session_region took a region no longer than its head"
-        );
-    } else if blank {
-        assert_eq!(
-            rc, Z_OK,
-            "config_session_region refused a zeroed head over {len} bytes"
-        );
-    } else if read == Z_EINVAL {
-        assert_eq!(
-            rc, Z_EINVAL,
-            "config_session_region took a head session_region_state refused"
-        );
-    }
-    let mut after: zext_session_region_state_t = unsafe { core::mem::zeroed() };
-    after.struct_size = core::mem::size_of::<zext_session_region_state_t>();
-    // SAFETY: `base` holds the head's bytes; `after` is writable.
-    let again = unsafe { zext_session_region_get_state(base.cast(), &mut after) };
-    stated("session_region_state", again, &[Z_OK, Z_EINVAL]);
-    // A record the fuzzer forged states what it likes; one the library wrote over a blank head is
-    // held to the region it was given.
-    if again == Z_OK && blank {
-        assert!(
-            after.held_bytes <= len,
-            "a region of {len} bytes holds {}",
-            after.held_bytes
-        );
-    }
-    // SAFETY: a misaligned base is refused before it is read.
-    let off = unsafe {
-        zext_config_set_session_region(z_config_loan_mut(&mut config), base.add(1).cast(), len - 1)
+    let mut takes = |base: *mut u8, len: usize| {
+        // SAFETY: a live config, which opens no session.
+        let rc = unsafe {
+            zext_config_set_session_region(z_config_loan_mut(&mut config), base.cast(), len)
+        };
+        stated("config_session_region", rc, &[Z_OK, Z_EINVAL]);
+        rc == Z_OK
     };
-    assert_eq!(
-        off, Z_EINVAL,
-        "config_session_region took a base off its alignment"
+    let took = takes(base, len);
+    assert!(!took || len > 0, "config_session_region took no bytes");
+    if len > 0 {
+        // SAFETY: as above, one byte on.
+        assert_eq!(
+            took,
+            takes(unsafe { base.add(len) }.wrapping_sub(len), len),
+            "one region, two answers"
+        );
+    }
+    let mut bytes = 1;
+    // SAFETY: a live config and a live local.
+    let sized = unsafe { zext_config_get_session_region_size(z_config_loan(&config), &mut bytes) };
+    stated("config_session_region_size", sized, &[Z_OK]);
+    assert!(bytes > 1, "config_session_region_size said {bytes}");
+    assert!(
+        took || len < bytes,
+        "config_session_region refused {len} bytes, which hold a session"
     );
     drop_config(config);
-    drop(memory);
+    assert_eq!(
+        held(base),
+        0,
+        "a config that opened nothing holds its region"
+    );
+    // SAFETY: `memory` holds what was copied there.
+    let now = unsafe { core::slice::from_raw_parts(whole, left.len()) };
+    assert_eq!(now, left.as_slice(), "a config wrote the region it names");
 }
 
 fn link_settings(a: &mut Reader) {
@@ -542,14 +547,11 @@ fn link_settings(a: &mut Reader) {
     settings.sn_resolution = a.u8() % 6;
     settings.carrier = a.u8() % 4;
     settings.initial_sn_stated = a.u8() % 3;
-    let reserved = a.u8();
-    settings.reserved[0] = if reserved & 1 == 1 { reserved } else { 0 };
+    settings.first_open_stated = a.u8() % 3;
     settings.initial_sn = a.u64();
     let cut = usize::from(a.u8() % 4);
     if cut > 0 {
-        // A byte short of the whole is a program built before the members at its end, which is
-        // taken: the first version ends where `batch_size` begins.
-        settings.struct_size = core::mem::offset_of!(zext_link_settings_t, batch_size) - cut;
+        settings.struct_size -= cut;
     }
     let locator = a.c_field();
     let Some(mut config) = config() else {
@@ -574,13 +576,13 @@ fn link_settings(a: &mut Reader) {
     if cut > 0 {
         assert_eq!(
             rc, Z_EINVAL,
-            "config_link_settings took a statement short of its first version"
+            "config_link_settings took a statement short of its struct"
         );
     } else if locator.as_bytes().is_empty()
         || settings.sn_resolution > ZEXT_SN_RESOLUTION_BITS_64
         || settings.carrier > ZEXT_LINK_CARRIER_PROGRAM
         || settings.initial_sn_stated > 1
-        || settings.reserved[0] != 0
+        || settings.first_open_stated > 1
     {
         assert_ne!(rc, Z_OK, "config_link_settings took a statement it refuses");
     }
@@ -619,7 +621,7 @@ fn encoding(text: &[u8]) {
     // A text makes an encoding or none at all, and the door is not to be asked of none.
     if rc == Z_OK {
         // SAFETY: a live encoding.
-        let name = unsafe { zext_encoding_name(z_encoding_loan(&owned)) };
+        let name = unsafe { zext_encoding_get_name(z_encoding_loan(&owned)) };
         assert_eq!(name, parts.mime, "encoding_name");
         if !name.is_null() {
             // SAFETY: the door states a static C string.
@@ -649,14 +651,12 @@ fn encoding(text: &[u8]) {
             text.len()
         );
     }
-    // A struct past the base and short of the whole is an older program's, written as far as it
-    // holds; one a byte short of the base is refused.
     let mut short: zext_encoding_parts_t = unsafe { core::mem::zeroed() };
-    short.struct_size = core::mem::offset_of!(zext_encoding_parts_t, text_mime) - 1;
+    short.struct_size = core::mem::size_of::<zext_encoding_parts_t>() - 1;
     let refused = unsafe { zext_encoding_get_parts(z_encoding_loan(&owned), &mut short) };
     assert_eq!(
         refused, Z_EINVAL,
-        "encoding_parts into a struct short of its base"
+        "encoding_parts into a struct a byte short"
     );
     // SAFETY: the owned encoding, dropped once.
     unsafe { z_encoding_drop(z_encoding_move(&mut owned)) };
@@ -669,22 +669,25 @@ fn key_set(a: &mut Reader) {
     let entities = usize::from(a.u8() % 9);
     let nulls = a.u8();
     let text_len = usize::from(a.u8());
-    let ends: Vec<u16> = (0..keys).map(|_| a.u16() % (text_len as u16 + 2)).collect();
-    let offs: Vec<u16> = (0..offsets)
-        .map(|_| a.u16() % (members as u16 + 2))
+    let ends: Vec<u32> = (0..keys)
+        .map(|_| u32::from(a.u16() % (text_len as u16 + 2)))
         .collect();
-    let mems: Vec<u16> = (0..members)
-        .map(|_| a.u16() % (entities as u16 + 2))
+    let offs: Vec<u32> = (0..offsets)
+        .map(|_| u32::from(a.u16() % (members as u16 + 2)))
+        .collect();
+    let mems: Vec<u32> = (0..members)
+        .map(|_| u32::from(a.u16() % (entities as u16 + 2)))
         .collect();
     let ents: Vec<zext_key_set_entity_t> = (0..entities)
         .map(|_| zext_key_set_entity_t {
             kind: a.u8() % 6,
+            reserved: 0,
             link_set: 0,
-            key: a.u16() % (keys as u16 + 2),
+            key: u32::from(a.u16() % (keys as u16 + 2)),
         })
         .collect();
     let text: Vec<u8> = (0..text_len).map(|_| a.u8()).collect();
-    let pick = |bit: u8, ptr: *const u16| {
+    let pick = |bit: u8, ptr: *const u32| {
         if nulls & bit != 0 {
             core::ptr::null()
         } else {
@@ -745,7 +748,18 @@ fn tls_memory(placed: &mut Option<Vec<u128>>, a: &mut Reader) {
         *placed = None;
         return;
     }
-    let len = usize::from(a.u16()).min(TLS_BYTES);
+    let links = usize::from(a.u16());
+    let mut bytes = 1;
+    // SAFETY: `bytes` is a live local.
+    let sized = unsafe { zext_tls_memory_storage_size(links, &mut bytes) };
+    let code = if links == 0 { Z_EINVAL } else { Z_OK };
+    assert_eq!(sized, code, "tls_memory_storage_size of {links} links");
+    assert_eq!(
+        links == 0,
+        bytes == 0,
+        "tls_memory_storage_size said {bytes}"
+    );
+    let len = links.min(TLS_BYTES);
     let mut memory = aligned(len);
     // SAFETY: `memory` holds `len` writable bytes, kept until a release gives them back.
     let rc = unsafe { zext_tls_memory_place(memory.as_mut_ptr().cast(), len) };

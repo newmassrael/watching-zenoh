@@ -5,10 +5,12 @@
 //! it sends that peer: the key ids every node of the deployment shares, as the link holds them,
 //! and the link's key-wire form (`docs/design/router-face-key-form.md`).
 //!
-//! It is read once, when the face registers, and kept on the face's runtime, which every version
+//! It is read when the face registers, and kept on the face's runtime, which every version
 //! of the tables and every route that holds the face share: the engine installs a link's key ids
-//! before the link carries anything, so they do not change while the face is up. What the peer
-//! declares on the face may still show that it does not hold them (`FaceKeyForm::numbers_own`).
+//! before the link carries anything, so they do not change while the face is up. Whether the peer
+//! holds them is the link's to say, from what it lost of the peer and from what the router tells it
+//! the peer named and declared, and the face follows its word (`FaceKeyForm::take`), but that a
+//! peer no one vouches for is read by no number at all over a link that may lose one.
 //!
 //! The tables keep every key as text, and the router builds what it sends under the literal; only
 //! the last step toward a face names the key by the dictionary, where the face's form is `shared`
@@ -16,9 +18,10 @@
 //! for the router, which declares no key expression: what it sends under `declared`, and to a peer
 //! that announced no dictionary and would have to be declared each id first, is the literal.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use wz_codecs::wireexpr::{WireexprFrom, WireexprOwned, WireexprOwnedVariant, WireexprStorage};
+use wz_session_core::driver_loop::{DictionaryRead, KeyTableReading};
 use wz_session_core::encoded_push::{EncodedPush, PushHead};
 use wz_session_core::interest_build::interest_body_mut;
 use wz_session_core::network_message::NetworkMessage;
@@ -27,12 +30,11 @@ use wz_session_core::shared_key_ids::{
     reply_key, KeyIds, KeyNaming, KeyWire, LinkKeys, ReplyKey, RequestKey,
 };
 use wz_session_core::transport_profile::owned::DeclareOwnedVariant;
-use wz_session_core::wire_id::ExprId;
 use wz_session_core::wireexpr_build::{aliased_wireexpr, MAPPING_FLAG, NAMED_FLAG};
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 
 /// The key ids of one face's link and how the router names a key to it, fixed while the face is
-/// up but for what the peer's own declarations say of them ([`Self::hear_key_declared`]).
+/// up but for which of the peer's ids are read in them ([`Self::take`]).
 pub(super) struct FaceKeyForm {
     /// The dictionary the link holds: an id the peer sends that its own declarations on the link
     /// do not hold is read in it where the link says its peer holds it too
@@ -43,12 +45,9 @@ pub(super) struct FaceKeyForm {
     /// announce itself a router, which keeps the mappings it was declared and is sent the declared
     /// form (the rule of `wz_session_core::shared_key_ids`).
     names_by_ids: bool,
-    /// Whether the peer may hold the dictionary for all it said (`LinkKeys::may_hold`), which its
-    /// declarations may show wrong.
-    may_hold: bool,
-    /// Whether they did, or may have on a link that loses one, which nothing tells the face of: no id of
-    /// the peer's is read in the dictionary. Set by the face's declarations, read by every key it sends.
-    numbers_own: AtomicBool,
+    /// Which ids of the peer's are read in the dictionary, a `DictionaryRead`. Written by what the face
+    /// brings, read by every key it sends.
+    read: AtomicU8,
 }
 
 impl FaceKeyForm {
@@ -57,38 +56,71 @@ impl FaceKeyForm {
     pub(super) fn of(keys: Option<LinkKeys>, peer_is_router: bool) -> Self {
         let shared = keys
             .as_ref()
-            .is_some_and(|keys| keys.naming() == KeyNaming::Shared);
+            .is_some_and(|keys| keys.naming() == KeyNaming(KeyWireForm::Shared));
         let may_hold = keys.as_ref().is_some_and(LinkKeys::may_hold);
-        // A peer no one vouches for is read on what it was heard to declare: all of it where the link
-        // loses nothing (`LinkKeys::reads_by_ids`).
-        let unheard =
-            (keys.as_ref()).is_some_and(|keys| keys.reads_while_whole() && !keys.reads_by_ids());
+        let read = keys.as_ref().map_or(DictionaryRead::Unread, |keys| {
+            if keys.reads_while_whole() && !keys.reads_by_ids() {
+                DictionaryRead::Ours
+            } else {
+                keys.dictionary_read()
+            }
+        });
         let ids = keys.and_then(|keys| keys.ids().cloned());
         Self {
             names_by_ids: shared && !may_hold && !peer_is_router && ids.is_some(),
-            may_hold,
-            numbers_own: AtomicBool::new(unheard),
+            read: AtomicU8::new(read as u8),
             ids,
         }
     }
 
-    /// Take the peer's declaration of `key` under `id`, as `LinkKeys::hear_key_declared` takes one
-    /// on a link: another key than the dictionary's under one of its ids shows that a peer that
-    /// may hold it numbers keys of its own.
-    pub(super) fn hear_key_declared(&self, id: ExprId, key: &str) {
-        let against = self.may_hold
-            && self
-                .ids
-                .as_ref()
-                .is_some_and(|ids| ids.names_another(id, key));
-        if against {
-            self.numbers_own.store(true, Ordering::Relaxed);
-        }
+    /// Which ids of the peer's are read in the dictionary.
+    pub(super) fn read(&self) -> DictionaryRead {
+        use DictionaryRead::{Every, Ours, Said, Unread, Vouched};
+        let read = self.read.load(Ordering::Relaxed);
+        [Every, Vouched, Said, Unread]
+            .into_iter()
+            .find(|known| *known as u8 == read)
+            .unwrap_or(Ours)
     }
 
-    /// Whether the peer is read as one that numbers keys of its own.
-    pub(super) fn numbers_own(&self) -> bool {
-        self.numbers_own.load(Ordering::Relaxed)
+    /// Whether a peer read as `read` has still to show that it holds the dictionary: its numbers are read
+    /// on its link's having lost none, or on the word of the deployment (`LinkKeys::hear_number`).
+    fn is_unshown(read: u8) -> bool {
+        read == DictionaryRead::Vouched as u8 || read == DictionaryRead::Said as u8
+    }
+
+    /// Whether the peer has still to show by a number that it holds the dictionary.
+    pub(super) fn awaits_number(&self) -> bool {
+        Self::is_unshown(self.read.load(Ordering::Relaxed))
+    }
+
+    /// Take the `reading` the face's link answered a number the peer used with, or told of as it lost a
+    /// message: of a peer that had shown nothing yet. Links joined to one face are read side by side, so
+    /// an answer may come behind another that settled it, which stands.
+    pub(super) fn take(&self, reading: KeyTableReading) {
+        let read = reading.dictionary() as u8;
+        // An error says the peer was settled.
+        let _ = self
+            .read
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |now| {
+                Self::is_unshown(now).then_some(read)
+            });
+    }
+
+    /// Take the `reading` the face's link answered a declaration of the peer's against the dictionary
+    /// with, which stands against all it showed.
+    pub(super) fn take_against(&self, reading: KeyTableReading) {
+        self.read
+            .store(reading.dictionary() as u8, Ordering::Relaxed);
+    }
+
+    /// Take the `reading` a link of the face told of as it lost a message of the peer's
+    /// (`LinkKeys::miss`), which ends what is read on the peer's silence alone. One joined to the
+    /// face's own was told nothing of what the peer showed.
+    pub(super) fn take_loss(&self, reading: KeyTableReading) {
+        if reading.dictionary() == DictionaryRead::Ours {
+            self.take(reading);
+        }
     }
 
     /// The dictionary, when the face's link holds one.

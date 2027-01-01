@@ -121,13 +121,13 @@ fn the_one_buffer_doors_read_joined_files_as_the_merged_capture() {
         "the session the first file opened goes on in the second: {table}"
     );
     assert_eq!(
-        call_census_where_limited(&joined, "", none).expect("the joined files read"),
-        call_census_where_limited(&merged, "", none).expect("the merged file reads")
+        call_census_asked(&joined, None, none).expect("the joined files read"),
+        call_census_asked(&merged, None, none).expect("the merged file reads")
     );
 
-    let doc = call_fields_where_limited(&joined, 0, "", "", none).expect("the joined files read");
+    let doc = call_fields_asked(&joined, 0, None, None, none).expect("the joined files read");
     let merged_doc =
-        call_fields_where_limited(&merged, 0, "", "", none).expect("the merged file reads");
+        call_fields_asked(&merged, 0, None, None, none).expect("the merged file reads");
     let two = format!(
         "\"capture_interfaces\":[{},{}]",
         interface(0, LINKTYPE_ETHERNET, 6, 0),
@@ -249,7 +249,7 @@ fn each_joined_files_packets_are_read_under_its_own_header() {
     let (rc, needed, bytes) = frame_bytes(&file, 1, 256);
     assert_eq!((rc, &bytes[..needed]), (WZ_DISSECT_OK, raw.as_slice()));
 
-    let doc = call_fields_where_limited(&file, 0, "", "", WZ_DISSECT_LIMITS_NONE)
+    let doc = call_fields_asked(&file, 0, None, None, WZ_DISSECT_LIMITS_NONE)
         .expect("the joined files read");
     let listed = format!(
         "\"capture_interfaces\":[{},{}]",

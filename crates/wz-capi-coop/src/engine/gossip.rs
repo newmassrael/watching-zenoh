@@ -72,7 +72,7 @@ impl GossipFace {
     /// The face as the gossip's table reads it, the zid borrowed.
     pub(super) fn seen(&self) -> FaceSeen<'_> {
         FaceSeen {
-            zid: self.zid.as_ref().map(SessionZid::as_slice),
+            zid: self.zid.as_ref().map(SessionZid::as_slice_apart),
             whatami_wire: self.whatami_wire,
             remote_bound: self.remote_bound,
         }
@@ -259,7 +259,7 @@ impl SessionGossip {
         };
         let told = self
             .table
-            .dial_ended(dial.zid.as_slice(), usize::from(dial.left));
+            .dial_ended(dial.zid.as_slice_apart(), usize::from(dial.left));
         dial.stands = if dial.left == 0 {
             DialStands::Ended
         } else if told {
@@ -284,7 +284,7 @@ impl SessionGossip {
         let named = self
             .dialling
             .iter_mut()
-            .find(|dial| dial.stands == DialStands::GoesOn && dial.zid.as_slice() == zid);
+            .find(|dial| dial.stands == DialStands::GoesOn && dial.zid.as_slice_apart() == zid);
         named.is_some_and(|dial| {
             dial.stands = DialStands::Ended;
             true
@@ -451,7 +451,7 @@ impl SessionGossip {
         let dial = self
             .dialling
             .iter_mut()
-            .find(|dial| dial.zid.as_slice() == zid);
+            .find(|dial| dial.zid.as_slice_apart() == zid);
         dial.is_none_or(|dial| {
             // The node named anew is dialled at every locator it is named with.
             #[cfg(feature = "router")]
@@ -749,29 +749,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// Write every list owed where one of `faces`, where a send found no room, is owed one
-    /// (`Self::tell_older_lists`): whether any was. A send held behind a list alone finds its room
-    /// once it is written, so it writes it as an operation that stands behind the declarations
-    /// writes those, and waits for no turn of the reader: it may be the reader's own.
-    #[cfg(all(wz_send_waits, not(wz_told_at_once)))]
-    #[inline(never)]
-    pub(super) fn tell_lists(&self, faces: &DroppedOn) -> bool {
-        let mut from = 0;
-        while let Some(at) = faces.next_from(from) {
-            from = at.saturating_add(1);
-            let owes = self
-                .direct
-                .get(at)
-                .is_some_and(direct::DirectRow::owes_told)
-                && self.live().is_some_and(|live| owes_list_at(&live.0, at));
-            if owes {
-                self.tell_older_lists(None);
-                return true;
-            }
-        }
-        false
-    }
-
     /// Write the list each face older than the one at place `than` is owed, or every face where it
     /// is `None`, from the oldest. A new face's sends are held until its own list is written, and
     /// what goes to its node may reach an older face's at once, which carries it on by the lists it
@@ -780,34 +757,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// send holds is waited for, as that send waits for no room while it holds it
     /// (`Self::write_leg_on`); passed over, the list would come after what the same send tells the
     /// new face next. A place the program keeps across its own calls (`transmit-hold`) is tried.
+    /// For a message whose waits are bounded (`turn`) a held place is tried too, and the walk ends at
+    /// the first list not written: whether none of them is left behind one.
     #[cfg(not(wz_told_at_once))]
     #[inline(never)]
-    pub(super) fn tell_older_lists(&self, than: Option<usize>) {
+    pub(super) fn tell_older_lists(
+        &self,
+        than: Option<usize>,
+        turn: room_wait::StateTurn<'_>,
+    ) -> bool {
         #[cfg(all(wz_plans, wz_transmit_hold))]
         let wait = self.transmit_holder.load(Ordering::Acquire) == 0;
         #[cfg(all(wz_plans, not(wz_transmit_hold)))]
         let wait = true;
         let mut after = None;
+        // The face the walk wrote last, where its waits are bounded.
+        let mut wrote = None;
         loop {
-            let owed = self
-                .live()
-                .and_then(|live| oldest_owed_list(&live.0, after, than));
-            let Some((id, at)) = owed else {
-                return;
+            let live = match self.live_by(turn) {
+                Ok(live) => live,
+                Err(room_wait::NoTake::Closed) => return true,
+                #[cfg(wz_session_turns)]
+                Err(room_wait::NoTake::Held) => return false,
             };
-            after = Some(id);
+            let owed = oldest_owed_list(&live.0, after, than);
+            drop(live);
+            let Some((id, at)) = owed else {
+                return true;
+            };
+            if turn.is_bounded() {
+                // A list still owed after its write is behind a place or a room not waited for.
+                if wrote == Some(id) {
+                    return false;
+                }
+                wrote = Some(id);
+            } else {
+                after = Some(id);
+            }
             #[cfg(wz_plans)]
-            let _ = self.write_told_of(at, wait, None);
+            let _ = self.write_told_of(at, wait && !turn.is_bounded(), None, None, turn);
             #[cfg(not(wz_plans))]
             self.write_told_at(at);
         }
-    }
-
-    /// Whether the session gossips, and so holds a face's sends back behind the lists it owes.
-    #[cfg(all(wz_send_waits, not(wz_one_link), not(wz_told_at_once)))]
-    pub(super) fn gossips(&self) -> bool {
-        self.live()
-            .is_some_and(|live| live.0.engine.gossip.is_some())
     }
 
     /// Carry out what the session's gossip answered, with no face's slot held
@@ -926,7 +917,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         while let Some((zid, left)) = next() {
             if let Some(router) = self.router() {
-                router.name_rest_to_dial(zid.as_slice(), left);
+                router.name_rest_to_dial(zid.as_slice_apart(), left);
             }
         }
     }
