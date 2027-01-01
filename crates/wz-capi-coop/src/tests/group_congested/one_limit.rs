@@ -177,12 +177,24 @@ impl Scene {
 }
 
 /// What each token the members below declare behind what their links and groups have no room for begins with.
-#[cfg(all(feature = "liveliness", wz_window_waits, not(wz_told_at_once)))]
+#[cfg(all(
+    feature = "liveliness",
+    feature = "query",
+    feature = "queryable",
+    wz_window_waits,
+    not(wz_told_at_once)
+))]
 const TOKEN: &str = "demo/close/both";
 
 /// A reader of the group's datagrams on a host of its own, which reads at each turn of the world: when
 /// it was first told [`TOKEN`], on the world's clock.
-#[cfg(all(feature = "liveliness", wz_window_waits, not(wz_told_at_once)))]
+#[cfg(all(
+    feature = "liveliness",
+    feature = "query",
+    feature = "queryable",
+    wz_window_waits,
+    not(wz_told_at_once)
+))]
 fn group_told_at(
     sim: &Sim,
 ) -> (
@@ -214,7 +226,13 @@ fn group_told_at(
 
 /// Declare tokens on `member`, whose group is full, until its full link keeps no more of them and the session
 /// owes it one: how many.
-#[cfg(all(feature = "liveliness", wz_window_waits, not(wz_told_at_once)))]
+#[cfg(all(
+    feature = "liveliness",
+    feature = "query",
+    feature = "queryable",
+    wz_window_waits,
+    not(wz_told_at_once)
+))]
 fn tokens_until_owed(member: &MemberEngine) -> usize {
     (1..=MOST)
         .find(|nth| {
@@ -232,7 +250,13 @@ fn tokens_until_owed(member: &MemberEngine) -> usize {
 }
 
 /// How many tokens `peer` was told.
-#[cfg(all(feature = "liveliness", wz_window_waits, not(wz_told_at_once)))]
+#[cfg(all(
+    feature = "liveliness",
+    feature = "query",
+    feature = "queryable",
+    wz_window_waits,
+    not(wz_told_at_once)
+))]
 fn tokens_told(peer: &StandIn) -> usize {
     peer.seen(|seen| {
         let changes = seen.entity_changes.iter();
@@ -245,7 +269,13 @@ fn tokens_told(peer: &StandIn) -> usize {
 /// looks at them, and asks for their room, a few times in all. The CONTROLs are that neither was told ahead of
 /// the close, and that the close waited for the later. Turned red by a rest that names the one and leaves
 /// out the other, or that is a look where it names both (`Session::rest_for_room`).
-#[cfg(all(feature = "liveliness", wz_window_waits, not(wz_told_at_once)))]
+#[cfg(all(
+    feature = "liveliness",
+    feature = "query",
+    feature = "queryable",
+    wz_window_waits,
+    not(wz_told_at_once)
+))]
 #[test]
 fn a_close_sleeps_for_the_room_of_its_group_and_of_its_link_at_once() {
     use wz_runtime_coop::ClockSource as _;
@@ -311,6 +341,8 @@ fn a_close_sleeps_for_the_room_of_its_group_and_of_its_link_at_once() {
 /// waits (`Session::look_at_owed`).
 #[cfg(all(
     feature = "liveliness",
+    feature = "query",
+    feature = "queryable",
     wz_window_waits,
     wz_peer_progress,
     not(wz_told_at_once)
