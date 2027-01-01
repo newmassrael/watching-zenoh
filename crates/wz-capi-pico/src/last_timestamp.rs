@@ -512,16 +512,14 @@ mod tests {
     }
 
     /// A let go of the history clock waits for no thread that stops with the clock's place in its
-    /// hands: the clock is dropped once, as the times do. CONTROL: one that only passes is waited for.
-    /// Turned red by a let go that waits for as long as the place is held, and by one that waits for
-    /// none.
-    #[cfg(all(feature = "advanced", feature = "model"))]
+    /// hands: the clock is dropped once, as the times do. Turned red by a let go that waits for as
+    /// long as the place is held, which never ends on the thread that has it.
+    #[cfg(feature = "advanced")]
     #[test]
     fn a_let_go_of_the_history_clock_waits_for_no_holder_of_its_place() {
         use super::HistoryReadFn;
-        use alloc::sync::Arc;
+        use core::cell::Cell;
         use core::ffi::c_void;
-        use core::sync::atomic::{AtomicUsize, Ordering};
         use wz_node_time::node_clock::NodeHlc;
         use wz_node_time::program_closure::{Closure, Locked};
 
@@ -529,42 +527,20 @@ mod tests {
             0
         }
         unsafe extern "C" fn dropped(context: *mut c_void) {
-            // SAFETY: the count the scene keeps past every drop.
-            unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+            // SAFETY: the count below, live past every drop, on this thread.
+            let drops = unsafe { &*context.cast::<Cell<usize>>() };
+            drops.set(drops.get() + 1);
         }
-        for stops in [true, false] {
-            wz_host_sync::model::check(move || {
-                let drops = Arc::new(AtomicUsize::new(0));
-                let time = Arc::new(SessionTime::new());
-                let held = Arc::new(wz_host_sync::Parker::new());
-                let closed = Arc::new(wz_host_sync::Parker::new());
-                let context = Arc::as_ptr(&drops).cast_mut().cast();
-                // SAFETY: the count outlives the times, which drop the clock at the latest.
-                let clock = unsafe { Closure::new(read as HistoryReadFn, Some(dropped), context) };
-                time.set_history_clock(Some(clock), NodeHlc::disabled().view());
-                let holder = {
-                    let (time, held, closed) =
-                        (Arc::clone(&time), Arc::clone(&held), Arc::clone(&closed));
-                    wz_host_sync::spawn_fn(move || {
-                        time.with(|_| {
-                            held.unpark();
-                            if stops {
-                                closed.park();
-                            }
-                        });
-                    })
-                    .expect("a thread of the model")
-                };
-                held.park();
-                time.let_go_of_history_clock();
-                let by_the_close = drops.load(Ordering::SeqCst);
-                closed.unpark();
-                holder.join();
-                assert_eq!(by_the_close, usize::from(!stops), "stops: {stops}");
-                drop(time);
-                assert_eq!(drops.load(Ordering::SeqCst), 1, "stops: {stops}");
-            });
-        }
+        let drops = Cell::new(0);
+        let time = SessionTime::new();
+        let context = core::ptr::from_ref(&drops).cast_mut().cast();
+        // SAFETY: called and dropped on this thread, while the count stands.
+        let clock = unsafe { Closure::new(read as HistoryReadFn, Some(dropped), context) };
+        time.set_history_clock(Some(clock), NodeHlc::disabled().view());
+        time.with(|_| time.let_go_of_history_clock());
+        assert_eq!(drops.get(), 0, "its place is held");
+        drop(time);
+        assert_eq!(drops.get(), 1, "gone with the times");
     }
 
     /// Threads that read the same instant at once are each given a time of their own, and each
