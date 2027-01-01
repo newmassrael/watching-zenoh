@@ -983,8 +983,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         peer: &DatagramPeer,
         slot: TxSlot,
         frame: core::ops::Range<usize>,
-        carried: Carried,
-        keeps: bool,
+        (carried, keeps): (Carried, bool),
     ) -> LinkSendOutcome {
         let (start, len) = (frame.start, frame.end.wrapping_sub(frame.start));
         #[cfg(feature = "fragment-pacing")]

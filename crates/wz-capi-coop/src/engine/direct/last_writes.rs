@@ -591,7 +591,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(test)]
         self.takes.stays_counted.fetch_add(1, Ordering::Relaxed);
-        #[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
+        #[cfg(not(wz_told_at_once))]
         let at = face.at();
         let tx = &actions.link.tx;
         tx.sends_nowhere(|| {
@@ -601,46 +601,59 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.send_owed_nowhere(at, actions);
             }
             #[cfg(wz_owes_answers)]
-            {
-                use crate::engine::owed::Sent;
-                let mark = &face.words.owes;
-                #[cfg(wz_put_rings)]
-                while let Some(hand) = self.answers_owed.first_laid(at, mark, Default::default()) {
-                    let _ = send_put_laid(actions, &hand, RoomAsk::Tries);
-                    hand.sent();
-                }
-                while let Some(of) = self.answers_owed.first_at(at) {
-                    let _ = (self.answers_owed).send_first_at(at, mark, &of, |written, bytes| {
-                        let _ = send_owed(actions, written, bytes, RoomAsk::Tries);
-                        Sent::Took
-                    });
-                    if !closes {
-                        self.plane.note_stale();
-                    }
-                }
-                let ends = |of: &wz_session_core::query_plane::UnsentFinal| {
-                    let _ = send_final_reserved(actions, of.rid(), of.qos(), RoomAsk::Tries);
-                };
-                while let Some(of) = mark.first_refused() {
-                    ends(&of);
-                    self.answers_owed.pop_refused(mark);
-                }
-                let owed_end = || self.plane.with_holds(|holds| holds.row_final_at(at));
-                while let Some(row) = closes.then(owed_end).flatten() {
-                    // The replies their maker was refused, which it makes no more.
-                    if row.unsaid != 0 {
-                        actions.count_refused_lost(row.unsaid);
-                    }
-                    ends(&row.of);
-                    self.plane.with_holds(|holds| {
-                        holds.refused_said(&row.of);
-                        holds.final_left(&row.of)
-                    });
-                }
-            }
+            self.count_answers(face, actions, closes);
         });
         #[cfg(wz_told_at_once)]
         let _ = (core, closes);
+    }
+
+    /// The answers and the puts of [`Self::count_what_stays`].
+    // Out of line: the declarations' walk, the deepest of a close, lies under the caller's frame.
+    #[cfg(all(feature = "link-facts", wz_owes_answers))]
+    #[cold]
+    #[inline(never)]
+    fn count_answers(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        actions: &LinkHandle<C, SinkOf<L>>,
+        closes: bool,
+    ) {
+        use crate::engine::owed::Sent;
+        let at = face.at();
+        let mark = &face.words.owes;
+        #[cfg(wz_put_rings)]
+        while let Some(hand) = self.answers_owed.first_laid(at, mark, Default::default()) {
+            let _ = send_put_laid(actions, &hand, RoomAsk::Tries);
+            hand.sent();
+        }
+        while let Some(of) = self.answers_owed.first_at(at) {
+            let _ = (self.answers_owed).send_first_at(at, mark, &of, |written, bytes| {
+                let _ = send_owed(actions, written, bytes, RoomAsk::Tries);
+                Sent::Took
+            });
+            if !closes {
+                self.plane.note_stale();
+            }
+        }
+        let ends = |of: &wz_session_core::query_plane::UnsentFinal| {
+            let _ = send_final_reserved(actions, of.rid(), of.qos(), RoomAsk::Tries);
+        };
+        while let Some(of) = mark.first_refused() {
+            ends(&of);
+            self.answers_owed.pop_refused(mark);
+        }
+        let owed_end = || self.plane.with_holds(|holds| holds.row_final_at(at));
+        while let Some(row) = closes.then(owed_end).flatten() {
+            // The replies their maker was refused, which it makes no more.
+            if row.unsaid != 0 {
+                actions.count_refused_lost(row.unsaid);
+            }
+            ends(&row.of);
+            self.plane.with_holds(|holds| {
+                holds.refused_said(&row.of);
+                holds.final_left(&row.of)
+            });
+        }
     }
 
     /// Say what the close left, once the last row of the released session let go of its link

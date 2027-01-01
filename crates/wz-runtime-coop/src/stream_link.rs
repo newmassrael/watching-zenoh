@@ -2467,6 +2467,18 @@ const fn is_close(priority: Priority, len: usize) -> bool {
     matches!(priority, Priority::Control) && is_close_len(len)
 }
 
+/// How a frame is handed over (`StreamFlow::hand_over`): a word of a few bytes, so that a call made
+/// under every send is made of registers.
+#[derive(Clone, Copy)]
+struct Handed {
+    reliability: Reliability,
+    priority: Priority,
+    /// The link's last frame, or its question ahead of it (`StreamFlow::tx_last`).
+    last: bool,
+    /// What the frame carries of its session's.
+    carried: Carried,
+}
+
 /// Whether a link's last write of `len` bytes is what its session asks its peer ahead of the Close
 /// (`StreamFlow::tx_last`): never, in a build that asks nothing.
 const fn is_question(len: usize) -> bool {
@@ -5985,13 +5997,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 peer,
                 slot,
                 start..start.wrapping_add(len),
-                carried,
-                keeps,
+                (carried, keeps),
             );
             return (!keeps || sent != datagram::NO_ROOM).then_some(sent);
         }
-        let (at, last) = (start..start.wrapping_add(len), is_close(priority, len));
-        Some(self.hand_over(slot, at, reliability, priority, last, carried))
+        let how = Handed {
+            reliability,
+            priority,
+            last: is_close(priority, len),
+            carried,
+        };
+        Some(self.hand_over(slot, start..start.wrapping_add(len), how))
     }
 
     /// Let the datagrams handed over next wait `wait_us` at most between them for the socket's room
@@ -6123,14 +6139,20 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         priority: Priority,
         carried: Carried,
     ) -> LinkSendOutcome {
-        let (at, last) = (start..start.wrapping_add(len), is_close(priority, len));
+        let at = start..start.wrapping_add(len);
+        let how = Handed {
+            reliability,
+            priority,
+            last: is_close(priority, len),
+            carried,
+        };
         if cfg!(any(feature = "quic", feature = "posted-writes")) {
-            return self.hand_over(slot, at, reliability, priority, last, carried);
+            return self.hand_over(slot, at, how);
         }
         let tx = self.tx.hold();
         if self.unwritable() || self.holds_frames_back() {
             drop(tx);
-            return self.hand_over(slot, at, reliability, priority, last, carried);
+            return self.hand_over(slot, at, how);
         }
         let ring = tx.ring_moves();
         let (slot, _) = Self::record_of(slot);
@@ -6223,10 +6245,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.hand_over(
             lent.grant.slot,
             start..start.wrapping_add(len),
-            Reliability::Reliable,
-            Priority::Control,
-            true,
-            Carried::NONE,
+            Handed {
+                reliability: Reliability::Reliable,
+                priority: Priority::Control,
+                last: true,
+                carried: Carried::NONE,
+            },
         )
     }
 
@@ -6250,15 +6274,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// `if (!ztu->_common._transmitted) {`). What the frame carries (`carried`) is the link's to
     /// count where it is answered sent and dropped unwritten (`Self::take_unwritten`), and its
     /// sender's where it is answered dropped.
-    fn hand_over(
-        &self,
-        slot: TxSlot,
-        at: core::ops::Range<usize>,
-        reliability: Reliability,
-        priority: Priority,
-        last: bool,
-        carried: Carried,
-    ) -> LinkSendOutcome {
+    fn hand_over(&self, slot: TxSlot, at: core::ops::Range<usize>, how: Handed) -> LinkSendOutcome {
+        let Handed {
+            reliability,
+            priority,
+            last,
+            carried,
+        } = how;
         let (start, len) = (at.start, at.end.wrapping_sub(at.start));
         let (slot, droppable) = Self::record_of(slot);
         #[cfg(feature = "quic")]
