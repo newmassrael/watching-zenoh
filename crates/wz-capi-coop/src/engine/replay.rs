@@ -2775,18 +2775,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.owes_changes(at) {
             return OwedTurn::NONE;
         }
-        #[cfg(wz_tokens_first)]
-        let tokens_first = self
-            .faces
-            .face(at)
-            .map_or(TokensFirst::Told, |face| face.replay.tokens_first);
         let out = match self.walk_owed(at, now_ms, reach, whole) {
             Some(walked) => self.settle_owed(at, reach, whole, &walked),
             None => OwedTurn::NONE,
         };
-        // The walk let the link's sends go for its own.
+        // The walk let the link's sends go for its own. Read behind it, as it lies under no write here:
+        // tokens stand untold after a walk only where they did before it, and a replay that ended
+        // leaves none for the sends to stand behind.
         #[cfg(wz_tokens_first)]
-        if tokens_first != TokensFirst::Told {
+        if (self.faces.face(at)).is_some_and(|face| face.replay.tokens_first != TokensFirst::Told) {
             cold_path();
             self.hold_behind_tokens(at, reach);
         }
@@ -3006,8 +3003,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None => WriteEnd::Done,
                 Some(walk) => loop {
                     let read: &super::CoopTables<Abi> = tables;
-                    let mut change = None;
-                    let (owed, key) = match walk.next(read, &mut change) {
+                    let (mut key, mut change) = (None, None);
+                    let owed = match walk.next(read, &mut key, &mut change) {
                         Ok(next) => next,
                         Err(end) => break walk.ends(tables, end),
                     };

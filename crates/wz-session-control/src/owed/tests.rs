@@ -173,8 +173,8 @@ impl Link {
 /// Hand `link` what `walk` gives, to its end, as the engine's one writer does.
 fn written(mut walk: OwedWalk, tables: &mut Tables, link: &mut Link) -> WriteEnd {
     loop {
-        let mut change = None;
-        let (owed, beside) = match walk.next(tables, &mut change) {
+        let (mut beside, mut change) = (None, None);
+        let owed = match walk.next(tables, &mut beside, &mut change) {
             Ok(next) => next,
             Err(end) => return walk.ends(tables, end),
         };

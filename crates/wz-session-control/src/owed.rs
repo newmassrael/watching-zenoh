@@ -303,16 +303,18 @@ impl OwedWalk {
         tables.next_untold_token(at, face, telling, from, &mut said)
     }
 
-    /// The next change the face is owed, written in `change`, and what it is owed for, with the
-    /// key expression's message that goes in its frame. `change` is left `None` for a thing owed that
-    /// tells a link nothing. `Err` where the walk ended, which [`Self::ends`] is to tell the tables.
+    /// The next change the face is owed, written in `change`, and what it is owed for, the key
+    /// expression's message that goes in its frame written in `key`. `change` is left `None` for a
+    /// thing owed that tells a link nothing. `Err` where the walk ended, which [`Self::ends`] is to tell the tables.
     // Out of line, for the stack: its frame has returned before the link is written.
     #[inline(never)]
     pub fn next<'t, F: RowCallbacks, P: Storage>(
         &mut self,
         tables: &'t SessionTables<F, P>,
+        key: &mut Option<KeyBeside<'t>>,
         change: &mut Option<Told<'t>>,
-    ) -> Result<(Owed, Option<KeyBeside<'t>>), WriteEnd> {
+    ) -> Result<Owed, WriteEnd> {
+        *key = None;
         let owed = loop {
             self.read_from = self.from;
             let owed = tables.next_owed(self.at, self.face, self.telling, &mut self.from, change);
@@ -341,7 +343,6 @@ impl OwedWalk {
         self.owed = Some(owed);
         self.pair = None;
         let alone = core::mem::take(&mut self.alone);
-        let mut key = None;
         if KEY_BESIDE
             && !alone
             && self.ahead.is_none()
@@ -354,12 +355,12 @@ impl OwedWalk {
             ) = (&*change, owed)
             {
                 if let Some((row, id)) = tables.key_retraction_after(self.at, row) {
-                    key = KeyBeside::retracted(id);
+                    *key = KeyBeside::retracted(id);
                     self.pair = key.map(|_| Owed::Retraction(row));
                 }
             }
         }
-        Ok((owed, key))
+        Ok(owed)
     }
 
     /// What the face's link did with the change given last: the face told it, and what was given
