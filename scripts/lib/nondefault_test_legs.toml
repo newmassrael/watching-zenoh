@@ -3827,6 +3827,16 @@
 "wz-capi-coop:tests::group_congested:::cdabcb8c std" = ""
 "wz-capi-coop:tests::group_congested:::cdabcb8c threads" = ""
 
+# A long get on a full group in a session that carries no queryable, so nothing of it owes an answer,
+# each face's send place its own: what the get leaves on the group's link is its own to give up.
+"wz-capi-coop:tests::group_congested::a_long_get_that_ends_on_a_full_group:28eb9ebe" = "wz-capi-coop|hook|tests::group_congested::a_long_get_that_ends_on_a_full_group|"
+"wz-capi-coop:tests::group_congested::a_long_get_that_ends_on_a_full_group:28eb9ebe -default" = ""
+"wz-capi-coop:tests::group_congested::a_long_get_that_ends_on_a_full_group:28eb9ebe connectivity" = ""
+"wz-capi-coop:tests::group_congested::a_long_get_that_ends_on_a_full_group:28eb9ebe face-send-places" = ""
+"wz-capi-coop:tests::group_congested::a_long_get_that_ends_on_a_full_group:28eb9ebe group" = ""
+"wz-capi-coop:tests::group_congested::a_long_get_that_ends_on_a_full_group:28eb9ebe query" = ""
+"wz-capi-coop:tests::group_congested::a_long_get_that_ends_on_a_full_group:28eb9ebe std" = ""
+
 # A put that states an admission retry on a session whose one transport is its group, where its
 # faces share one send place: under the session's send lock, and in a build of one thread. Rows of
 # their own, as each near leg builds without `listen`, the form its tests are there to hold.
@@ -6913,6 +6923,15 @@
 "wz-capi-coop:tests::unasked::a_columns_get_:61470f6e push" = ""
 "wz-capi-coop:tests::unasked::a_columns_get_:61470f6e query" = ""
 "wz-capi-coop:tests::unasked::a_columns_get_:61470f6e queryable" = ""
+
+# A long request of a routing session that carries no queryable, asked of the faces by its router: what
+# the get leaves on a face's link is its own to give up.
+"wz-capi-coop:tests::unasked::a_long_request_:687f54c0" = "wz-capi-coop|hook|tests::unasked::a_long_request_|"
+"wz-capi-coop:tests::unasked::a_long_request_:687f54c0 -default" = ""
+"wz-capi-coop:tests::unasked::a_long_request_:687f54c0 connectivity" = ""
+"wz-capi-coop:tests::unasked::a_long_request_:687f54c0 key-matching-listener" = ""
+"wz-capi-coop:tests::unasked::a_long_request_:687f54c0 query" = ""
+"wz-capi-coop:tests::unasked::a_long_request_:687f54c0 router" = ""
 
 # A droppable put that states an admission retry, its links' places held by other sends, in the form
 # whose places are each link's own and whose counts a program reads.
