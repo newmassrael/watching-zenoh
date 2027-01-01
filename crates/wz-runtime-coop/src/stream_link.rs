@@ -18138,11 +18138,84 @@ mod tests {
                     reader.join()
                 });
                 assert!(
-                    matches!(turn, CloseTurn::Ended | CloseTurn::Asks),
+                    matches!(
+                        turn,
+                        CloseTurn::Ended | CloseTurn::Asks | CloseTurn::Reads { due_us: 6 }
+                    ),
                     "{turn:?}"
                 );
                 let hears = CloseAsks::Hears(&answer);
                 assert_eq!(link.asking_turn(hears, 7), CloseTurn::Ended, "CONTROL");
+            });
+        }
+
+        /// A close reads the peer of a link whose send half another thread holds, and is stopped in the
+        /// middle of a send with, by waiting for that thread not at all: what it tells the link of the
+        /// peer's silence it leaves untold, and each turn of the link's reader answers that it reads on,
+        /// for a later one to reach, until the one at the close's limit, which answers that the link is
+        /// held, for that thread to let go of. None reads the answer the peer sent behind the
+        /// question: the CONTROL is the turn once the half is free, which hears it. Turned red by any
+        /// of them that waits for the half (`TxHalf::hold` in `StreamFlow::silent_for`,
+        /// `StreamFlow::asking_turn` or `StreamFlow::close_turn_by`), or a turn of the reader that
+        /// reads the peer under no hold.
+        #[cfg(feature = "close-tells-peers")]
+        #[test]
+        fn a_close_waits_for_no_thread_that_holds_a_links_send_half() {
+            use crate::session_drive::CLOSE_OVER_US;
+            /// The link, handed to the thread that closes it.
+            struct Closed<'a>(&'a Trying);
+
+            // SAFETY: while the closing thread runs, the scenario's thread reaches nothing of the link
+            // but the half's hold, which is atomic, and it joins that thread before it reads the link.
+            unsafe impl Send for Closed<'_> {}
+
+            impl<'a> Closed<'a> {
+                fn link(self) -> &'a Trying {
+                    self.0
+                }
+            }
+
+            check(|| {
+                // A build that asks its peer nothing closes by the reader's turn alone.
+                let asks = question();
+                let link = waiting();
+                if let Some((_, asked, _)) = &asks {
+                    assert_eq!(link.tx_last(asked), LinkSendOutcome::Sent);
+                }
+                assert_eq!(link.tx_last(&CLOSE), LinkSendOutcome::Sent);
+                let begun = link.close_turn(5);
+                assert!(
+                    matches!(begun, CloseTurn::Reads { .. }),
+                    "CONTROL: {begun:?}"
+                );
+                let hears = asks.as_ref().map(|(_, _, answer)| CloseAsks::Hears(answer));
+                if let Some((_, _, answer)) = &asks {
+                    queue(&link, &batch(&answer.bytes()));
+                }
+                let stopped = link.tx.hold();
+                let turns = scope(|threads| {
+                    let closed = Closed(&link);
+                    let closer = threads.spawn(move || {
+                        let link = closed.link();
+                        link.silent_for(1);
+                        [6, CLOSE_OVER_US].map(|now_us| {
+                            let read = link.read_out_turn(now_us);
+                            [
+                                read,
+                                hears.map_or(read, |hears| link.asking_turn(hears, now_us)),
+                            ]
+                        })
+                    });
+                    closer.join()
+                });
+                assert_eq!(
+                    turns,
+                    [[CloseTurn::Reads { due_us: 6 }; 2], [CloseTurn::Held; 2]]
+                );
+                drop(stopped);
+                if let Some(hears) = hears {
+                    assert_eq!(link.asking_turn(hears, 7), CloseTurn::Ended, "CONTROL");
+                }
             });
         }
 
