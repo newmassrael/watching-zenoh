@@ -429,7 +429,9 @@ fn a_key_outside_the_list_is_said_in_full() {
             if holds == Holds::Same {
                 assert_eq!(*heard.lock().unwrap(), [of(OUTSIDE, b"second")]);
                 let declared = world.said_with("");
-                let keyexprs = declared.iter().filter(|said| said.contains("DeclKexpr"));
+                // But the one an ask for what stands names, which is taken back behind it.
+                let of_keys = |said: &&String| said.contains("DeclKexpr") && !said.contains("**");
+                let keyexprs = declared.iter().filter(of_keys);
                 assert_eq!(keyexprs.count(), 0, "seed {seed:#x}");
             }
             let in_full = second.iter().all(|said| said.contains(OUTSIDE));
