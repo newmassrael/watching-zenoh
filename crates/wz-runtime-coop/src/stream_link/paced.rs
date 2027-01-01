@@ -233,15 +233,20 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// When the first frame kept is due (`BoxedLinkDriver::paced_due_us`): one the socket had no
     /// room for is offered again at the tick a link is served by, or at no time
-    /// (`NO_DUE`) where the link says it owes its stack a write until the socket has room
-    /// (`Self::note_refused`).
+    /// (`NO_DUE`) where its session waits for that room: of a link that says it owes its stack a write
+    /// until the socket has some (`Self::note_refused`), and of a group's
+    /// (`DatagramPeer::sends_to_a_group`).
     pub(crate) fn paced_due_us(&self) -> Option<u64> {
         let peer = self.datagram()?;
         let first = peer.paced.front()?;
         let told_us = peer.paced.told_us.get();
         if peer.paced.refused() {
+            let by_room = false;
+            #[cfg(wz_group_links)]
+            let by_room = by_room || peer.sends_to_a_group();
             #[cfg(feature = "app-link")]
-            if peer.paced.by_room.get() {
+            let by_room = by_room || peer.paced.by_room.get();
+            if by_room {
                 return Some(wz_session_core::due_word::NO_DUE);
             }
             const TICK_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;

@@ -8735,7 +8735,7 @@ impl<C: ClockSource + 'static> GroupClock<'_, C> {
 pub(super) enum KeptDue {
     /// The link keeps none.
     Nothing,
-    /// On the session's clock in microseconds, `NO_DUE` for one that waits for the program's room.
+    /// On the session's clock in microseconds, `NO_DUE` for one that waits for its link's room.
     At(u64),
     /// Another holder has the place: a send that leaves a frame kept has the row due itself
     /// (`GroupTx::arm_row`), and one that leaves it as it was, the lease's thread among them, does
@@ -9315,8 +9315,8 @@ impl<
     /// frame a message left open is owed a step whose try of the row's place found it held
     /// (`RowCells::owes_drive`), or while another holder of that place keeps the due of what the link keeps
     /// from being read ([`KeptDue::Held`]), or while a JOIN the socket refused is asked of its next step.
-    /// A link that keeps its frame for its program's room asks for no time, nor does what waits behind
-    /// that frame, nor what is owed while the link has no room, as `has_room` answers of the program's
+    /// A frame the link keeps for its room asks for no time, nor does what waits behind that frame, nor
+    /// what is owed, while the link has no room, as `has_room` answers of the program's
     /// link it is handed or else of the group's, asked as that begins and not again: a wait ends at the
     /// room (`RowCells::for_room`), so no look of the row's before it finds any. A stack that names no room
     /// to wait for, or answers that it has some as it refuses, is offered what is owed on the tick.
@@ -9355,11 +9355,11 @@ impl<
             let owes = owes || laid;
             (owes, keeps_asks)
         };
-        // What the group had no room for goes behind what its link keeps, so the program's room is
-        // what both wait for.
-        #[cfg(feature = "multicast-send-hold")]
+        // What the group had no room for goes behind what its link keeps, so one room is what both
+        // wait for.
+        #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
         let keeps = matches!(kept, KeptDue::At(wz_session_core::due_word::NO_DUE));
-        #[cfg(not(feature = "multicast-send-hold"))]
+        #[cfg(not(any(feature = "fragment-pacing", feature = "multicast-send-hold")))]
         let keeps = false;
         let (mut owes, mut keeps_asks) = owed();
         // What waits for the room already waits for the notice of it, and asks for none.
@@ -9368,7 +9368,7 @@ impl<
             // Ahead of the reads of what is owed (`RowCells::for_room`).
             cells.mark_waits_for_room(false);
             (owes, keeps_asks) = owed();
-            for_room = keeps || (owes || keeps_asks) && !has_room(row.facts().program_link());
+            for_room = (keeps || owes || keeps_asks) && !has_room(row.facts().program_link());
             if for_room {
                 cells.mark_waits_for_room(true);
             }
@@ -9385,7 +9385,7 @@ impl<
         };
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
         let drive_owed = drive_owed || matches!(kept, KeptDue::Held);
-        if !(owes && !for_room || drive_owed) {
+        if !((owes || keeps) && !for_room || drive_owed) {
             return due_us;
         }
         #[cfg(feature = "interest-answer")]
