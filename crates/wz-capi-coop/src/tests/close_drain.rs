@@ -319,6 +319,48 @@ fn a_get_is_let_go_of_before_the_close_waits_for_its_links_room() {
     });
 }
 
+/// A get's callback that closes the session as the close lets go of it: both closes return, the
+/// callback goes once, and the peer is told the session's end. Turned red by a close that waits for
+/// the drop it is made in, or whose nested close ends nothing and leaves the outer one nothing to do.
+#[cfg(feature = "query")]
+#[test]
+fn a_close_from_a_gets_drop_in_the_close_ends_the_session_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+    use wz_session_core::reply_sink::ReplyRef;
+
+    /// Closes the session as the get's callback is let go of.
+    struct Closes(EngineHold<IpEngine>, Arc<AtomicUsize>);
+    impl Drop for Closes {
+        fn drop(&mut self) {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            SessionDrive::close(&*self.0);
+        }
+    }
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, true, WhatAmI::Client);
+        let dropped = Arc::<AtomicUsize>::default();
+        let held = Closes(engine.clone(), Arc::clone(&dropped));
+        let opts = super::get::remote_get();
+        let issued = engine.issue_get(
+            &GetOrder::plain("demo/ask", &WireKey::literal(), GetOf::Query(opts.ask())),
+            None,
+            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                let _ = &held;
+            }),
+        );
+        assert_eq!(issued, Ok(1), "CONTROL: seed {seed:#x}");
+        SessionDrive::close(&*engine);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "seed {seed:#x}: once");
+        assert!(SessionDrive::is_closed(&*engine), "seed {seed:#x}");
+        sim.turns_to_rest();
+        assert!(router.ended(), "seed {seed:#x}: the peer was told");
+    });
+}
+
 /// A put whose door read the session open, the program's close beginning only after that reading,
 /// as it would on another thread, is taken as any put made before the close: the engine sends it
 /// on the link the close has not ended yet, so its answer is the send's and nothing of the session
