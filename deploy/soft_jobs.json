@@ -47,6 +47,11 @@
           "on": "2026-12-20",
           "until": "2027-01-10",
           "why": "its steps stood red: the two single-threaded C programs on every host that runs them, the host's unit tests on the macOS row, and the package build's tests. The change that renews this names the tcp/ link in the two programs' feature lists, ends the build reader's lines with LF, whose CR the release build's values carried on Windows, and makes the teardown over tcp a gate; the job is one once every step of it has read green on two consecutive main runs"
+        },
+        {
+          "on": "2027-01-01",
+          "until": "2027-01-31",
+          "why": "three of its steps are not green on main: the host's tests and the package build's, red on main, and the serial and unixpipe links of the C library, red on the macOS row, where the serial host did not compile. The two single-threaded C programs read green on the six main runs from 51002003320 to 52723830954 on Linux and Windows. The job is a gate once those three are; its term is theirs."
         }
       ]
     },
@@ -67,6 +72,11 @@
           "on": "2026-12-20",
           "until": "2027-01-10",
           "why": "the Linux and the Windows row read green on runs 49459499425, 49922911600 and 50305293653; the macOS row reads red for two unit tests of wz-runtime-posix (the largest datagram refused with EMSGSIZE, and a kqueue still readable after its input was read), which the change that renews this does not repair; it becomes a gate after two consecutive green main runs on the three rows"
+        },
+        {
+          "on": "2027-01-01",
+          "until": "2027-01-31",
+          "why": "read red on the three rows on 52422261389 and 52723830954. Linux: a close that leaves its peer what the stack held reads a reset. Windows: the count of what a peer acknowledged, and the test of a wait to write, which never ends and takes the step's thirty minutes, so nothing after it was read. macOS: an address written with a leading zero read as a strict one, the largest datagram refused, and the multicast socket tests, which do not compile there for imports only Linux uses (nor on Windows, on 51825887380 and 52109995485). The repairs reach main only when the branch that carries this renewal lands, and two main runs, one a night, have to read them after it."
         }
       ]
     },
@@ -121,7 +131,14 @@
       "allowed_consecutive_red": 1,
       "declared": "2026-12-03",
       "expires": "2027-01-02",
-      "note": "added on 2026-12-03 with no main run read yet (docs/pico-windows-proof.md, W13)"
+      "note": "added on 2026-12-03 with no main run read yet (docs/pico-windows-proof.md, W13)",
+      "renewals": [
+        {
+          "on": "2027-01-01",
+          "until": "2027-01-31",
+          "why": "read red on the Linux and the Windows row on every main run that built it, last on 52422261389 and 52723830954. Linux, three tests: the address space of listeners over the program's transport, the pages two sessions hold, and many advanced publishers whose subscriber is refused (-78). Windows: the last of these and, in the library's unit tests, the reader of a time's far digits, the storage sizes of the app transport and the time base, a listener on `127.1`, the payload arena's committed bytes and the links held under load. The repairs reach main only when the branch that carries this renewal lands, and two main runs, one a night, have to read them after it. On that branch the page count of two sessions still reads red on Linux in this build, and the test of links under load is ignored, which is no reading of it."
+        }
+      ]
     },
     {
       "workflow": ".github/workflows/platform.yml",
