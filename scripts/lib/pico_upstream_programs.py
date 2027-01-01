@@ -8042,7 +8042,9 @@ def probe_built(top: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path] | str:
 
 def proxy_masks(top: pathlib.Path, proxy: pathlib.Path) -> list[bool] | str:
     """Whether a write to a closed socket is an error and no signal at each thread of a program that started
-    `proxy`, its main one first; or what the compiler said."""
+    `proxy`, its main one first; or what the compiler said. Read once the program says so, which it does once the
+    proxy's thread made a call of its own: a thread is made with every signal blocked, and has the mask it was
+    given only from its first turn on."""
     exe = top / f"starts-{proxy.stem}"
     built = subprocess.run(["cc", "-pthread", "-Wall", "-Werror", f"-I{PICO / 'tests'}", "-o", str(exe), str(top / "starts.c"),
                             str(proxy)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
@@ -8051,7 +8053,8 @@ def proxy_masks(top: pathlib.Path, proxy: pathlib.Path) -> list[bool] | str:
         return built.stdout
     with subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8") as up:
         started = up.stdout.readline()
-        threads = sorted(pathlib.Path(f"/proc/{up.pid}/task").iterdir(), key=lambda task: int(task.name))
+        threads = sorted(pathlib.Path(f"/proc/{up.pid}/task").iterdir(),
+                         key=lambda task: (int(task.name) != up.pid, int(task.name)))
         held = [int(re.search(r"^SigBlk:\s*([0-9a-f]+)$", (task / "status").read_text(), re.M).group(1), 16)
                 for task in threads]
         up.communicate("over\n")
@@ -8354,9 +8357,18 @@ def addresses_selftest(expect, refused) -> None:
         expect("the proxy dials the port its play gives the session in front of it",
                hands == ["to 20007\n", "to 9000\n"], (linked.stdout, hands))
         (top / "starts.c").write_text(
-            '#include "utils/tcp_proxy.h"\n#include <stdio.h>\n'
-            "int main(void) {\n    int port = tcp_proxy_start(tcp_proxy_create(0, 0, 9), 0);\n"
-            '    printf("%d\\n", port >= 0);\n    fflush(stdout);\n    return getchar() == 0;\n}\n', encoding="utf-8")
+            '#include "utils/tcp_proxy.h"\n#include <arpa/inet.h>\n#include <stdio.h>\n#include <sys/socket.h>\n'
+            "#include <unistd.h>\n"
+            "int main(void) {\n    struct sockaddr_in at = {.sin_family = AF_INET};\n    socklen_t of = sizeof(at);\n"
+            "    struct sockaddr *to = (struct sockaddr *)&at;\n"
+            f"    int dials = socket(AF_INET, SOCK_STREAM, 0), hears = socket(AF_INET, SOCK_STREAM, 0);\n    alarm({HANGS:.0f});\n"
+            "    at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);\n"
+            "    if (bind(hears, to, of) != 0 || listen(hears, 1) != 0 || getsockname(hears, to, &of) != 0) return 2;\n"
+            "    int port = tcp_proxy_start(tcp_proxy_create(0, 0, ntohs(at.sin_port)), 0);\n"
+            "    at.sin_port = htons((uint16_t)port);\n"
+            "    /* Only the proxy's thread dials what hears here. */\n"
+            "    int ran = port >= 0 && connect(dials, to, of) == 0 && accept(hears, 0, 0) >= 0;\n"
+            '    printf("%d\\n", ran);\n    fflush(stdout);\n    return getchar() == 0;\n}\n', encoding="utf-8")
         # Red where the proxy is upstream's file, whose write to a session that closed ends the program, and
         # where the whole program is spared the signal, which would hide a library that raises it.
         blocked = {of: proxy_masks(top, of) for of in (PROXY, PICO / "tests" / "utils" / "tcp_proxy.c")}

@@ -4760,10 +4760,13 @@
 "wz-capi-coop:tests::link_facts:::dd3f2373" = "wz-capi-coop|hook|tests::link_facts::|"
 "wz-capi-coop:tests::link_facts:::dd3f2373 advanced" = ""
 "wz-capi-coop:tests::link_facts:::dd3f2373 link-loss-detail" = ""
+"wz-capi-coop:tests::link_facts:::dd3f2373 link-peer" = ""
 "wz-capi-coop:tests::link_facts:::dd3f2373 listen" = ""
+"wz-capi-coop:tests::link_facts:::dd3f2373 liveliness" = ""
 "wz-capi-coop:tests::link_facts:::dd3f2373 query" = ""
 "wz-capi-coop:tests::link_facts:::dd3f2373 queryable" = ""
 "wz-capi-coop:tests::link_facts:::dd3f2373 session-counts" = ""
+"wz-capi-coop:tests::link_facts:::dd3f2373 ticker" = ""
 
 # A routing listener reads its link synced by the end of the peer's declarations its router read
 # (`router`), which the session handed it with the face.
@@ -5079,9 +5082,14 @@
 "wz-capi-coop:tests::listen_host:::c7670c96 tx-expiry-run" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 tx-fragment-credit" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 tx-held-wait" = ""
-"wz-capi-coop:tests::listen_host::a_dispatch_task_that_begins_late_is_handed_what_its_path_read_before:347b6a9f" = "wz-capi-coop|hook|tests::listen_host::a_dispatch_task_that_begins_late_is_handed_what_its_path_read_before|"
-"wz-capi-coop:tests::listen_host::a_dispatch_task_that_begins_late_is_handed_what_its_path_read_before:347b6a9f link-dispatch" = ""
-"wz-capi-coop:tests::listen_host::a_dispatch_task_that_begins_late_is_handed_what_its_path_read_before:347b6a9f std" = ""
+"wz-capi-coop:tests::listen_host::a_dispatch_task_that_begins_late_is_handed_what_its_path_read_before:54504af4" = "wz-capi-coop|hook|tests::listen_host::a_dispatch_task_that_begins_late_is_handed_what_its_path_read_before|"
+"wz-capi-coop:tests::listen_host::a_dispatch_task_that_begins_late_is_handed_what_its_path_read_before:54504af4 link-dispatch" = ""
+"wz-capi-coop:tests::listen_host::a_dispatch_task_that_begins_late_is_handed_what_its_path_read_before:54504af4 listen" = ""
+"wz-capi-coop:tests::listen_host::a_dispatch_task_that_begins_late_is_handed_what_its_path_read_before:54504af4 query" = ""
+"wz-capi-coop:tests::listen_host::a_dispatch_task_that_begins_late_is_handed_what_its_path_read_before:54504af4 queryable" = ""
+"wz-capi-coop:tests::listen_host::a_dispatch_task_that_begins_late_is_handed_what_its_path_read_before:54504af4 read-team" = ""
+"wz-capi-coop:tests::listen_host::a_dispatch_task_that_begins_late_is_handed_what_its_path_read_before:54504af4 std" = ""
+"wz-capi-coop:tests::listen_host::a_dispatch_task_that_begins_late_is_handed_what_its_path_read_before:54504af4 threads" = ""
 
 # A get's report of a refused write and a taken one (`link-report` with `listen`, `query` and
 # `queryable`, the build of the issue's notes).
@@ -11008,6 +11016,11 @@
 "wz-ext-pubsub:advanced_subscriber::state::tests:::ae9a0056" = "wz-ext-pubsub|hook|advanced_subscriber::state::tests::|"
 "wz-ext-pubsub:advanced_subscriber::state::tests:::ae9a0056 advanced-subscriber" = ""
 
+# The state machine where a sample names the node its link reaches (`wz-session-core`'s `link-peer`, which
+# `link-history-gate` turns on): what another session stamped waits beside that node's history.
+"wz-ext-pubsub:advanced_subscriber::state::tests::samples_stamped_by_another:140143c2" = "wz-ext-pubsub|hook|advanced_subscriber::state::tests::samples_stamped_by_another|"
+"wz-ext-pubsub:advanced_subscriber::state::tests::samples_stamped_by_another:140143c2 link-history-gate" = ""
+
 # zenoh-ext's group membership: the options its events are published with (`pubsub-qos` carries
 # their priority), and the union a C session reads one group as, with its tests (one member seen
 # through two copies, a copy gone, a retired copy, the leader, a callback that reads the view, a
@@ -14878,15 +14891,17 @@
 "wz-session-core:session_actions::bundle_tests::room_ask::an_answer_names_a_key_of_the_dictionary_as_its_links_form_says:31307f09 storage-profile" = ""
 "wz-session-core:session_actions::bundle_tests::room_ask::an_answer_names_a_key_of_the_dictionary_as_its_links_form_says:31307f09 transport-batching" = ""
 "wz-session-core:session_actions::bundle_tests::room_ask::an_answer_names_a_key_of_the_dictionary_as_its_links_form_says:31307f09 tx-lend-only" = ""
-"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:508575f0" = "wz-session-core|hook|session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone|"
-"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:508575f0 action-trace" = ""
-"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:508575f0 alloc" = ""
-"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:508575f0 codec-push" = ""
-"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:508575f0 link-loss-count" = ""
-"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:508575f0 pubsub-qos" = ""
-"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:508575f0 session-unicast" = ""
-"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:508575f0 storage-profile" = ""
-"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:508575f0 transport-batching" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:7973ac42" = "wz-session-core|hook|session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone|"
+"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:7973ac42 action-trace" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:7973ac42 alloc" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:7973ac42 codec-linkstate" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:7973ac42 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:7973ac42 link-loss-count" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:7973ac42 pubsub-qos" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:7973ac42 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:7973ac42 storage-profile" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:7973ac42 transport-batching" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::an_express_put_with_no_room_in_a_window_is_counted_once_and_alone:7973ac42 tx-lend-only" = ""
 
 # The block-first messages a link keeps for its room, one a priority
 # (`session_actions::first_waits`), which only a session whose links take their buffers of their

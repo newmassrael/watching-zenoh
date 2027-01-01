@@ -2892,6 +2892,61 @@ fn samples_of_no_number_that_went_for_room_are_counted_once() {
     });
 }
 
+/// Samples another session stamped that go for the room while the history of the node their link reaches is
+/// out are each handed on or counted lost, once, none in silence. Turned red by one of them in neither.
+#[cfg(feature = "engine-host")]
+#[test]
+fn samples_stamped_by_another_that_went_for_room_beside_their_node_are_counted_once() {
+    if !SampleRef::STATES_LINK_PEER {
+        return;
+    }
+    const NODE: [u8; 1] = [0x77];
+    for (own, began) in [(true, true), (true, false), (false, true), (false, false)] {
+        full_of(6, &timestamped(0, 0), |state, _, _| {
+            let heard = heard_of(state);
+            let node = wz_session_core::sample::TimestampZid::new(&NODE).expect("an id");
+            let tag = (state.late_source(&SourceKey::Timestamped(node), NOW)).expect("a row");
+            let put = |state: &mut State, time, came| {
+                let mut sample = timestamped(time, 0);
+                if own {
+                    sample.timestamp = wz_session_core::sample::TimestampHint::new(time, &NODE);
+                }
+                let record = (sample.record()).stating_link_peer(Some(NODE.into()));
+                let _ = state.step_here(Delivery(&record), came, NOW);
+            };
+            let lives: [u64; 12] = core::array::from_fn(|nth| 100 * (nth as u64 + 1));
+            put(state, lives[0], Came::Live);
+            assert!(heard_from(&heard, 0).is_empty(), "{began}: it waits");
+            if began {
+                put(state, 50, Came::Answer(0));
+            }
+            for time in &lives[1..] {
+                put(state, *time, Came::Live);
+            }
+            if !began {
+                put(state, 50, Came::Answer(0));
+            }
+            let mut run = state.recovery_ended(tag);
+            loop {
+                if let Some(mut drain) = run.then() {
+                    state.drain_here(&mut drain);
+                }
+                let Some((tag, _)) = state.next_rest(true) else {
+                    break;
+                };
+                run = state.recovery_ended(tag);
+            }
+            let heard = heard_from(&heard, 0);
+            let first = if began { 50 } else { lives[0] };
+            let lost = state.unattributed_losses();
+            let case = format!("own {own}, {began}: {heard:?} and {lost}");
+            assert_eq!(heard.len() as u64 + lost, 13, "{case}");
+            let ends = (heard.first(), heard.last());
+            assert_eq!(ends, (Some(&first), Some(&1200)), "{case}");
+        });
+    }
+}
+
 /// End the history of `state` as an engine's host does: each time its samples of no number are asked for
 /// again `answer` is handed the state and how often they were before, and answers. How often in all.
 #[cfg(feature = "engine-host")]
