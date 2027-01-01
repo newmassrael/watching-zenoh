@@ -1027,6 +1027,8 @@ fn a_put_a_full_group_drops_is_named_dropped_in_its_report() {
                             .expect("a build carrying multicast-send-hold admits it on");
                     },
                 );
+                // Each look of a wait takes its time of the clock, as a host's does.
+                sim.spend_idle_waits();
                 sim.fill_group(GROUP_AT);
                 let put = || {
                     let report = crate::tests::Reported::with_room(2);
@@ -1065,6 +1067,8 @@ fn a_put_a_full_group_drops_is_named_dropped_in_its_report() {
 fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() {
     each_seed(|seed| {
         let (sim, member) = open_holding(seed);
+        // Each look of a wait takes its time of the clock, as a host's does.
+        sim.spend_idle_waits();
         sim.fill_group(GROUP_AT);
 
         let took = put_with(&sim, &member, CongestionControl::Drop);
@@ -1137,6 +1141,8 @@ fn droppable_gets_that_leave_by_their_deadlines_wait_for_a_full_group_once() {
     let short_us = u64::from(SHORT_MS) * 1_000;
     each_seed(|seed| {
         let (sim, member) = open_holding(seed);
+        // Each look of a wait takes its time of the clock, as a host's does.
+        sim.spend_idle_waits();
         // One that hears the gets: a group that holds no member is asked nothing.
         let host = std::net::IpAddr::from([10, 0, 0, 9]);
         let hearer = open_member_under(
@@ -1263,6 +1269,8 @@ fn a_put_dropped_behind_a_held_frame_spends_no_sequence_number() {
 
     each_seed(|seed| {
         let (sim, member) = open_holding(seed);
+        // Each look of a wait takes its time of the clock, as a host's does.
+        sim.spend_idle_waits();
         let mut reader = group_reader();
         sim.fill_group(GROUP_AT);
         put_with(&sim, &member, CongestionControl::Drop);
@@ -1997,6 +2005,8 @@ fn under_the_pico_profile_a_put_behind_a_held_group_session_is_told() {
 fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
     each_seed(|seed| {
         let (sim, member) = open_holding(seed);
+        // Each look of a wait takes its time of the clock, as a host's does.
+        sim.spend_idle_waits();
         sim.fill_group(GROUP_AT);
         put_with(&sim, &member, CongestionControl::Drop);
         assert_eq!(
@@ -2052,6 +2062,8 @@ fn a_put_a_full_group_drops_is_told_the_drop_and_no_lost_link() {
                             .expect("a build carrying multicast-send-hold admits it on");
                     },
                 );
+                // Each look of a wait takes its time of the clock, as a host's does.
+                sim.spend_idle_waits();
                 sim.fill_group(GROUP_AT);
                 // The driver holds this put's frame, which the puts below wait behind.
                 put_with(&sim, &member, CongestionControl::Drop);
@@ -2101,6 +2113,8 @@ fn a_blocking_put_on_a_full_group_ends_at_the_sessions_no_progress_window() {
                         .expect("a build carrying multicast-send-hold admits it on");
                 },
             );
+            // Each look of a wait takes its time of the clock, as a host's does.
+            sim.spend_idle_waits();
             sim.fill_group(GROUP_AT);
             put_with(&sim, &member, CongestionControl::Drop);
 

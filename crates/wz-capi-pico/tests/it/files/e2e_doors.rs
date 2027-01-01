@@ -432,7 +432,7 @@ fn frames_that_state_their_cell_share_the_streams_one_counter() {
         );
         let mut next = u64::MAX;
         assert_eq!(
-            zext_e2e_sender_get_next(zext_e2e_sender_loan(&tx), 0, &mut next),
+            zext_e2e_sender_get_next_counter(zext_e2e_sender_loan(&tx), 0, &mut next),
             Z_OK
         );
         assert_eq!(next, 3, "no refusal consumed a value");
@@ -847,7 +847,7 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
         assert_eq!(rc, Z_ERR_OVERFLOW);
         let mut next = u64::MAX;
         assert_eq!(
-            zext_e2e_sender_get_next(zext_e2e_sender_loan(&tx), 0, &mut next),
+            zext_e2e_sender_get_next_counter(zext_e2e_sender_loan(&tx), 0, &mut next),
             Z_OK
         );
         assert_eq!(next, 0);
@@ -884,13 +884,13 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
         for (stream, code) in [(0, ZEXT_ERR_NOT_FOUND), (1, Z_EINVAL)] {
             next = u64::MAX;
             assert_eq!(
-                zext_e2e_sender_get_next(zext_e2e_sender_loan(&tx), stream, &mut next),
+                zext_e2e_sender_get_next_counter(zext_e2e_sender_loan(&tx), stream, &mut next),
                 code
             );
             assert_eq!(next, 0, "a refused read writes zero");
         }
         assert_eq!(
-            zext_e2e_sender_get_next(std::ptr::null(), 0, &mut next),
+            zext_e2e_sender_get_next_counter(std::ptr::null(), 0, &mut next),
             Z_ERR_NULL
         );
         // Null arguments and the gravestone.
@@ -955,12 +955,12 @@ fn a_receiver_keyed_by_sender_keeps_a_slot_per_sender_and_counts_the_rest() {
         assert_eq!((v.status, v.stream), (ZEXT_E2E_FIRST, 0));
         let mut held = 0u64;
         assert_eq!(
-            zext_e2e_receiver_get_slot_sender(zext_e2e_receiver_loan(&rx), 0, &mut held),
+            zext_e2e_receiver_get_slot_sender_id(zext_e2e_receiver_loan(&rx), 0, &mut held),
             Z_OK
         );
         assert_eq!(held, (ADDRESS_A & 0x0F00_FF00) ^ 0x77);
         assert_eq!(
-            zext_e2e_receiver_get_slot_sender(zext_e2e_receiver_loan(&rx), 1, &mut held),
+            zext_e2e_receiver_get_slot_sender_id(zext_e2e_receiver_loan(&rx), 1, &mut held),
             ZEXT_ERR_NOT_FOUND,
             "the receiver has the one slot"
         );

@@ -572,7 +572,7 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_split(
 /// # Safety
 /// `this_` null or a valid loaned sender; `out` null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_segment_sender_get_next(
+pub unsafe extern "C" fn wz_capi_c_segment_sender_get_next_number(
     this_: *const wz_capi_c_loaned_segment_sender_t,
     out: *mut u64,
 ) -> ZResult {
