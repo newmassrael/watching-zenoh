@@ -195,6 +195,16 @@ PROBES: dict[str, dict[str, list[tuple[str, str, frozenset[str]]]]] = {
                 frozenset({"routing-router-hat"}),
             ),
         ],
+        # The same shape at the crate root: the verifier, its seed and the declaration of a node
+        # are re-exported in braces. `lifecycle_query` beside them is behind a compound cfg,
+        # which rustc names no feature for.
+        "session-close-ingress": [
+            (
+                "an import of `node_declaration`",
+                "#[allow(unused_imports)]\nuse wz_runtime_tokio::node_declaration;\n",
+                frozenset(),
+            ),
+        ],
     },
     # R2207 — derived too, and for the same reason: an empty entry is what the
     # table-agreement check requires of a package on the axis, and it says
