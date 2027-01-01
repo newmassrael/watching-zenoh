@@ -1432,7 +1432,12 @@ unsafe fn release_handle(val: *mut c_void) {
 /// go: its connectivity listeners', which pico clears in `z_close` as a closed session delivers
 /// nothing, and its history clock, as it stamps no sample more. Each `drop(context)` runs here, or in
 /// the last call of its closure where one runs still.
-#[inline(always)]
+// Out of line: the frame of a close, which lies under all the close sends, holds none of this.
+#[cfg_attr(any(feature = "connectivity", feature = "advanced"), inline(never))]
+#[cfg_attr(
+    not(any(feature = "connectivity", feature = "advanced")),
+    inline(always)
+)]
 fn let_go_at_close(#[allow(unused_variables)] engine: &EngineHold) {
     #[cfg(feature = "connectivity")]
     EngineHold::as_ref(engine).close_face_watchers();
@@ -1547,8 +1552,6 @@ pub unsafe extern "C" fn z_open(
                 OpenOf::Session(cfg),
                 options,
                 #[cfg(feature = "open-declared")]
-                false,
-                #[cfg(feature = "open-declared")]
                 None,
             ),
             Err(code) => code,
@@ -1575,6 +1578,10 @@ pub(crate) trait BeforeLinks {
     /// # Safety
     /// The session [`Self::declare`] declared into is still live, its engine made.
     unsafe fn undo(&mut self);
+
+    /// Whether the session's links and read task wait for the program's start
+    /// (`zext_open`'s `ZEXT_OPEN_START_LATER`).
+    fn starts_later(&self) -> bool;
 }
 
 /// The one call every door that opens a session makes: the session placed in `zs` in a frame of
@@ -1601,15 +1608,12 @@ unsafe fn open_of(
     zs: *mut z_owned_session_t,
     of: OpenOf,
     options: *const z_open_options_t,
-    #[cfg(feature = "open-declared")] start_later: bool,
     #[cfg(feature = "open-declared")] mut before: Option<&mut dyn BeforeLinks>,
 ) -> ZResult {
     match place_session(
         zs,
         of,
         options,
-        #[cfg(feature = "open-declared")]
-        start_later,
         #[cfg(feature = "open-declared")]
         &mut before,
     ) {
@@ -1636,14 +1640,12 @@ pub(crate) unsafe fn measure_open(of: OpenOf) -> ZResult {
         of,
         core::ptr::null(),
         #[cfg(feature = "open-declared")]
-        false,
-        #[cfg(feature = "open-declared")]
         None,
     )
 }
 
 /// [`z_open`] with `before` run on the session before its engine is made, its links to wait for the
-/// program's start where `start_later` says so (`zext_open`'s `ZEXT_OPEN_START_LATER`).
+/// program's start where it says so ([`BeforeLinks::starts_later`]).
 ///
 /// # Safety
 /// As [`z_open`]'s.
@@ -1652,11 +1654,10 @@ pub(crate) unsafe fn open_before_links(
     zs: *mut z_owned_session_t,
     config: *mut z_moved_config_t,
     options: *const z_open_options_t,
-    start_later: bool,
     before: &mut dyn BeforeLinks,
 ) -> ZResult {
     match taken_config(zs, config) {
-        Ok(cfg) => open_of(zs, OpenOf::Session(cfg), options, start_later, Some(before)),
+        Ok(cfg) => open_of(zs, OpenOf::Session(cfg), options, Some(before)),
         Err(code) => code,
     }
 }
@@ -8236,9 +8237,10 @@ unsafe fn place_session(
     zs: *mut z_owned_session_t,
     placed: OpenOf,
     options: *const z_open_options_t,
-    #[cfg(feature = "open-declared")] start_later: bool,
     #[cfg(feature = "open-declared")] before: &mut Option<&mut dyn BeforeLinks>,
 ) -> Result<Opening, ZResult> {
+    #[cfg(feature = "open-declared")]
+    let start_later = (before.as_ref()).is_some_and(|before| before.starts_later());
     let open = open_config(&placed);
     #[cfg(wz_open_ahead)]
     let mut ahead = match &open {
@@ -8318,8 +8320,6 @@ pub(crate) mod open_ahead_tests {
                 &mut session,
                 OpenOf::Session(config.expect("a config")),
                 core::ptr::null(),
-                #[cfg(feature = "open-declared")]
-                false,
                 #[cfg(feature = "open-declared")]
                 &mut None,
             )
@@ -14019,6 +14019,9 @@ mod open_step_tests {
                 assert!(engine.is_some(), "undone over the engine");
                 self.undone += 1;
             }
+            fn starts_later(&self) -> bool {
+                false
+            }
         }
         let refused_declaration = crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
         for (answer, dials, code) in [
@@ -14035,8 +14038,7 @@ mod open_step_tests {
             let opened = world.try_dialling_by(|session, config, options| {
                 // SAFETY: the world's place, config and options; the config is moved into the
                 // open, which the session's place takes.
-                let opened =
-                    unsafe { open_before_links(session, config, options, false, &mut before) };
+                let opened = unsafe { open_before_links(session, config, options, &mut before) };
                 // SAFETY: the world's place, which stands across the call.
                 left_empty = Some(unsafe { (*session)._val.is_null() });
                 opened
