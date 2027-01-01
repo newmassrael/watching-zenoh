@@ -233,6 +233,8 @@ fn run(by: By, count: usize, apart_us: u64, draw: u64) -> Came {
             members.iter().all(known)
         });
         sim.turns_to_rest();
+        // The JOINs of their opening are over.
+        sim.opening_passes(|| sim.turns_to_rest());
     }
     // From here on a member is stepped by its own program alone.
     sim.waits_block();

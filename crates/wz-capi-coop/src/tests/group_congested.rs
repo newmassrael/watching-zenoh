@@ -154,7 +154,7 @@ pub(super) fn counted(drops: usize) -> Option<usize> {
 }
 
 /// A member of the world of `seed` with the two waits above, whose beacons are a minute apart, so
-/// none leaves in a test but the first, its policies changed by `select`.
+/// none leaves in a test but those of its opening, which are over, its policies changed by `select`.
 fn open_filling(
     seed: u64,
     select: impl FnOnce(&mut SessionPolicy),
@@ -179,7 +179,7 @@ fn filling_member_of(
     tune: impl FnOnce(&mut crate::tests::Stated),
     select: impl FnOnce(&mut SessionPolicy),
 ) -> EngineHold<MemberEngine> {
-    open_member_under(
+    let member = open_member_under(
         sim,
         SESSION_HOST,
         1,
@@ -195,7 +195,9 @@ fn filling_member_of(
             tune(config);
         },
         select,
-    )
+    );
+    sim.opening_passes(|| SessionDrive::step_once(&*member, 0).expect("the session steps"));
+    member
 }
 
 /// The queries of a member that one whose own socket has no room cannot answer each end once the socket
@@ -1523,6 +1525,7 @@ fn open_on_program_socket_from(
         policy,
     )
     .expect("the member joins");
+    sim.opening_passes(|| SessionDrive::step_once(&*member, 0).expect("the session steps"));
     (socket, transport, member)
 }
 
