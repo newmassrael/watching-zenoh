@@ -764,10 +764,10 @@ typedef struct zext_close_report_t {
 /* What zext_close adds to z_close, sized by the program: the entities of
  * declarations, an array of count elements, are undeclared before the
  * session is closed; the close says in report what it left behind; on_failure
- * and pending say what a failed step and what is still pending do, and timeout_ms how long a close under
- * ZEXT_CLOSE_STAY_CLOSING waits for the session's threads and the callbacks
- * in flight, 0 for the close that waits as z_close does. timeout_ms does not
- * bound the sends of the undeclarations and of the CLOSE message, which the
+ * and pending say what a failed step and what is still pending do, and
+ * timeout_ms how long a close under ZEXT_CLOSE_STAY_CLOSING waits for the
+ * session's threads and the callbacks in flight, 0 for the close that waits as
+ * z_close does. timeout_ms does not bound the sends of the undeclarations and of the CLOSE message, which the
  * session's queue settings bound as any other. */
 typedef struct zext_close_options_t {
   size_t struct_size;
@@ -916,7 +916,9 @@ zext_session_start(const z_loaned_session_t *session);
  *                           host acknowledged every byte no line is said of its
  *                           peer, though its program may be reading still.
  * WHAT A CLOSE LEFT. The report of ext, where it names one, tells the numbers
- * of that line: what never left and what was not acknowledged. It is written
+ * of that line: what never left and what was not acknowledged. A message whose
+ * link another send of the program's held as the close was made below it is
+ * counted, its bytes are not. It is written
  * whatever the answer once the members of ext are taken, and not on a refusal
  * of one of them: with ZEXT_CLOSE_REPORT_OVER where the close is over, all its
  * numbers 0 where nothing was left and no line was said; with

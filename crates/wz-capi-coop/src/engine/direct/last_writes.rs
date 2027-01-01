@@ -667,18 +667,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Count what each link that stands as the close lets go of the session's rows was not told of the
     /// declarations, which only the rows say: read past them, each declaration the peer was told would
     /// count as a retraction owed it, and the close tells no peer of those (`Session::let_go_of_rows`).
-    /// A link whose send place another thread holds is not waited for, as the close may be made below a
-    /// call that holds it: nothing of it is counted.
+    /// A link whose send place another holds is not waited for, as the close may be made below a call that
+    /// holds it: its messages are counted, and their bytes are not.
     #[cfg(all(feature = "link-facts", not(wz_told_at_once)))]
-    pub(in crate::engine) fn count_untold_links(&self) {
+    pub(crate) fn count_untold_links(&self) {
         let mut held = self.lock_called();
         let core = &mut held.0;
         if core.holds_a_link() {
             for (at, face) in self.direct.slots().enumerate() {
-                let Some(Lend::Lent(mut held)) =
-                    face.map(|face| wz_runtime_coop::faces::hold_written(face, false))
-                else {
-                    continue;
+                let mut held = match face.map_or(Lend::Empty, |face| {
+                    wz_runtime_coop::faces::hold_written(face, false)
+                }) {
+                    Lend::Lent(held) => held,
+                    Lend::Held => {
+                        let messages = core.count_owed(at);
+                        let links = &mut core.engine.transport.links;
+                        links.retire_lost(messages.into());
+                        links.retire_never_left(wz_session_core::link::NeverLeft {
+                            messages: messages.into(),
+                            ..Default::default()
+                        });
+                        continue;
+                    }
+                    Lend::Empty => continue,
                 };
                 if let Some(wire) = held.tx().and_then(|tx| tx.wire()) {
                     let actions = &wire.actions;

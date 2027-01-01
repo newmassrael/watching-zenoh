@@ -200,6 +200,10 @@ pub(super) enum Reach<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
     /// Over the link's actions, which the caller holds lent.
     #[cfg(any(all(wz_send_waits, wz_plans), feature = "link-facts"))]
     Lent(&'a super::LinkHandle<C, SinkOf<L>>),
+    /// To no link: each message is answered as taken and counted here, its session closing while another
+    /// holds the link's place ([`Replays::count_owed`]).
+    #[cfg(feature = "link-facts")]
+    Counts(&'a core::cell::Cell<u32>),
 }
 
 /// What the rows an operation declares are told a face over ([`Replays::tell_made`]): the link's
@@ -243,6 +247,11 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         owed: bool,
         ended: &mut bool,
     ) -> Wrote {
+        #[cfg(feature = "link-facts")]
+        if let Self::Counts(counted) = self {
+            counted.set(counted.get().saturating_add(1 + u32::from(key.is_some())));
+            return Wrote::Took;
+        }
         let ask = self.ask();
         self.on_link(wire, |actions| {
             send_over(actions, change, key, push_id, (ask, owed), ended)
@@ -273,6 +282,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
             Self::Held { tx, .. } => super::with_link(wire, *tx, send),
             #[cfg(any(all(wz_send_waits, wz_plans), feature = "link-facts"))]
             Self::Lent(actions) => Some(send(actions)),
+            #[cfg(feature = "link-facts")]
+            Self::Counts(_) => None,
         }
     }
 
@@ -287,6 +298,11 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         ended: &mut bool,
         say: &SayAhead<'_, C, L>,
     ) -> Wrote {
+        #[cfg(feature = "link-facts")]
+        if let Self::Counts(counted) = self {
+            counted.set(counted.get().saturating_add(1));
+            return Wrote::Took;
+        }
         let ask = self.ask();
         self.on_link(wire, |actions| {
             actions.hold_sends(false);
@@ -314,6 +330,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
             }
             #[cfg(any(all(wz_send_waits, wz_plans), feature = "link-facts"))]
             Self::Lent(_) => true,
+            #[cfg(feature = "link-facts")]
+            Self::Counts(_) => false,
         };
         keeps_place && self.on_link(wire, |actions| actions.begin_burst()) == Some(true)
     }
@@ -1519,6 +1537,17 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// whether its stream refused one before.
     #[cfg(all(not(wz_told_at_once), feature = "link-facts"))]
     fn send_owed_nowhere(&mut self, at: usize, actions: &super::LinkHandle<C, SinkOf<L>>);
+
+    /// How many messages the face at `at` is owed of the declarations, each held as told from then on:
+    /// what [`Self::send_owed_nowhere`] counts on the link, for one whose place another holds.
+    #[cfg(all(not(wz_told_at_once), feature = "link-facts"))]
+    fn count_owed(&mut self, at: usize) -> u32;
+
+    /// Have the face at `at` owed again all it was not told of the declarations, whatever its replay's
+    /// pace and whether its stream refused one before: whether there is such a face for the session to
+    /// tell.
+    #[cfg(all(not(wz_told_at_once), feature = "link-facts"))]
+    fn owes_again(&mut self, at: usize) -> bool;
 
     /// What [`Self::walk_owed`] left settled, in the same hold of the session: the end of the
     /// transfer sent behind the last change, the frame the changes wait in let go, a refusal
@@ -2729,19 +2758,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     fn send_owed_nowhere(&mut self, at: usize, actions: &super::LinkHandle<C, SinkOf<L>>) {
-        // The router tells the faces' peers for the session, so the session owes them nothing.
-        #[cfg(feature = "router")]
-        if !self.engine.tells_faces() {
+        if !self.owes_again(at) {
             return;
         }
-        let Some(face) = self.faces.face(at) else {
-            return;
-        };
-        if face.facts.standing().is_none() {
-            return;
-        }
-        face.replay.counts_again();
-        super::tables_mut(&mut self.app).owe_face(at);
         let tx = &actions.link.tx;
         loop {
             let counted = tx.messages_lost_this_life();
@@ -2751,6 +2770,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             }
         }
+    }
+
+    #[cfg(all(not(wz_told_at_once), feature = "link-facts"))]
+    #[cold]
+    #[inline(never)]
+    fn count_owed(&mut self, at: usize) -> u32 {
+        if !self.owes_again(at) {
+            return 0;
+        }
+        let counted = core::cell::Cell::new(0);
+        loop {
+            let before = counted.get();
+            let _ = self.walk_owed(at, Some(u64::MAX), &Reach::Counts(&counted), None);
+            if counted.get() == before {
+                return before;
+            }
+        }
+    }
+
+    #[cfg(all(not(wz_told_at_once), feature = "link-facts"))]
+    fn owes_again(&mut self, at: usize) -> bool {
+        // The router tells the faces' peers for the session, so the session owes them nothing.
+        #[cfg(feature = "router")]
+        if !self.engine.tells_faces() {
+            return false;
+        }
+        let Some(face) = self.faces.face(at) else {
+            return false;
+        };
+        if face.facts.standing().is_none() {
+            return false;
+        }
+        face.replay.counts_again();
+        super::tables_mut(&mut self.app).owe_face(at);
+        true
     }
 
     #[cfg(not(wz_told_at_once))]
