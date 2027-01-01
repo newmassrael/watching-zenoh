@@ -25,7 +25,7 @@
 //! a feature.
 //!
 //! What crosses instead is TEXT, through the door that already takes text
-//! (`wz_dissect_pcap_fields_with_payloads`) and is already validated without a
+//! (`wz_dissect_pcap_fields`) and is already validated without a
 //! capture by `wz_dissect_declarations_diagnose`. Data can be versioned,
 //! diagnosed and refused; it has no lifetime and no stack. The two surfaces
 //! gain the capability with no new symbol and no new flag, which is what the

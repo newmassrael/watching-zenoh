@@ -18,6 +18,7 @@
 #include "api.h"
 #include "errors.h"
 #include "links.h"
+#include "report.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -217,8 +218,7 @@ ZEXT_API bool ZEXT_CALL zext_locality_is_valid(z_locality_t locality);
  * in the encoding and is valid while the encoding lies where it was read (a
  * short one lies in the z_owned_encoding_t itself, so a move of it takes the
  * bytes along) and is not written, NULL for none (an empty schema is none). A
- * struct the library writes, under the SIZED STRUCTS rule;
- * its base ends at schema_len.
+ * struct the library writes, under the SIZED STRUCTS rule.
  *
  * text_mime and text_schema read the encoding as the text it was made from:
  * zenoh-pico makes a text whose MIME its table does not name the default id
@@ -227,13 +227,9 @@ ZEXT_API bool ZEXT_CALL zext_locality_is_valid(z_locality_t locality);
  * before it, NULL when none; the bytes after it, NULL when none), and for
  * every other encoding they are mime and schema again. Both point where mime
  * and schema point, nothing copied. A default id whose schema was set apart
- * reads the same way, as zenoh-pico holds the two alike. Since revision
- * @abi-revision(encoding-text-parts): a program built before them hands a
- * struct that ends at schema_len, written no further. */
+ * reads the same way, as zenoh-pico holds the two alike. */
 typedef struct zext_encoding_parts_t {
-  size_t struct_size;   /* set by the program */
-  uint16_t id;          /* the encoding's id */
-  uint8_t reserved[6];  /* written zero */
+  size_t struct_size; /* sizeof this struct, set by the program */
   const char *mime;     /* the id's text, static; NULL for an id not in it */
   size_t mime_len;
   const uint8_t *schema; /* the schema, in the encoding; NULL for none */
@@ -242,6 +238,8 @@ typedef struct zext_encoding_parts_t {
   size_t text_mime_len;
   const uint8_t *text_schema; /* that text's schema; NULL for none */
   size_t text_schema_len;
+  uint16_t id;          /* the encoding's id */
+  uint8_t reserved[sizeof(size_t) - 2]; /* written zero */
 } zext_encoding_parts_t;
 
 /* The parts of encoding, in out. A NULL encoding reads as the default it is
@@ -283,64 +281,6 @@ zext_encoding_name(const z_loaned_encoding_t *encoding);
  * struct as declared here up to targets, and every member's zero is its
  * absent value, so a NULL or zeroed struct is the upstream twin's call. */
 
-/* What became of a write. */
-typedef uint8_t zext_send_outcome_t;
-/* Handed to the links it may reach (and the session's own subscribers). */
-#define ZEXT_SEND_SENT ((zext_send_outcome_t)0)
-/* Its publisher's write filter held it back, nothing matching it; Z_OK. */
-#define ZEXT_SEND_HELD_BACK ((zext_send_outcome_t)1)
-/* Addressed to a node, or to a set of nodes one of which, no established link
- * reached when the write was made, which the library's log is told too
- * (zext/node.h); or a write made with no link up and no subscriber of the
- * session's own to take it, in a build with publication-fallback (before
- * revision @abi-revision(report-tells-no-route), only where it hands a
- * link_report too); nothing sent, Z_OK. A session that holds no transport
- * refuses such a write instead (send-without-link = refuse; zext/session.h,
- * "before the transport"). */
-#define ZEXT_SEND_NO_ROUTE ((zext_send_outcome_t)2)
-/* Dropped for congestion: no link that was there had room for it, nor any
- * group. The code is ZEXT_ERR_TRANSPORT_TX_FAILED in a client, in a session the
- * program drives (zext_session_step), and in a peer whose peer-drop-told policy
- * is on. In any other peer it is that code too where no link was there for the
- * write and a group had no room for it, as zenoh-pico's peer in a group answers.
- * Where a link was there for it, it is Z_OK, whether a group had no room beside
- * that link or none was joined, and the session's own subscribers are
- * handed the write: this report, in a build with publication-fallback, and
- * messages_lost_this_life (zext/links.h) on each link tell of the drop there.
- * Before revision @abi-revision(peer-put-past-full-links) every peer's write
- * was answered as under that policy. A write that may not be dropped
- * (Z_CONGESTION_CONTROL_BLOCK) and whose wait for room is spent in a session
- * whose tx-expiry-keeps-session policy is off answers Z_OK in every mode, as
- * its link is closed for it: the code tells no drop, and this report does. */
-#define ZEXT_SEND_DROPPED ((zext_send_outcome_t)3)
-/* Refused, as the code says; nothing sent. Where the code says the links took
- * none, link_report tells a lack of room (an entry reads ZEXT_SEND_DROPPED)
- * from a link lost, or a session closed, as the write waited (an entry reads
- * ZEXT_SEND_NO_ROUTE) and from no link (no entry). */
-#define ZEXT_SEND_REFUSED ((zext_send_outcome_t)4)
-/* Some of the links the write was made for took it, and some link did not. Of a
- * write that may not be dropped (Z_CONGESTION_CONTROL_BLOCK), where a link that
- * stands had not taken it as its wait ended, which that link counts in
- * messages_lost_this_life; and of any write that waited for a link, one that
- * may be dropped among them, where that link was lost, or the session closed,
- * before it took the write. The code is then ZEXT_ERR_TRANSPORT_TX_FAILED, from
- * the upstream twin and with no report given too. A session whose
- * send-without-link accepts answers a write that a link lost as sent
- * (ZEXT_SEND_SENT and Z_OK), whether another link took it or none did, and
- * link_report alone names that link; a link with no room is told of under
- * either value. The peers that took the write have it: one who sends the same write again to all sends it to them twice.
- * link_report names the node at the end of each link that did not take it (an
- * entry that reads ZEXT_SEND_DROPPED where the link had no room for it to the
- * end, and ZEXT_SEND_NO_ROUTE where the link was lost, or the session closed,
- * first); a put or delete with those nodes as
- * targets goes to them alone (the session's targeted-publication policy on; it
- * is off by default). Of a write to the nodes of a list that are reached
- * (ZEXT_TARGETS_REACHED), also where it may be dropped or where the session's
- * own subscribers alone took it: the code is the first failure's, or Z_OK where
- * links only had no room for one that may be dropped. link_report names each
- * link's. Since revision @abi-revision(publication-reached-targets). */
-#define ZEXT_SEND_PARTIAL ((zext_send_outcome_t)5)
-
 /* How a write to the one node its destination names is sent where no
  * established link reaches that node (the fallback member of a write's
  * options, publication-fallback): to nobody (0), as zenoh-pico's is, or to
@@ -348,8 +288,7 @@ typedef uint8_t zext_send_outcome_t;
  * the node, the first the session joined; its other members take it too. A
  * link up to the node takes the write instead, and no group, whether or not
  * the link has room, so the node takes each write once and in the order they
- * were made. Since revision @abi-revision(publication-fallback); their type
- * zext_write_fallback_t since revision @abi-revision(constant-types). */
+ * were made. Since revision @abi-revision(publication-fallback). */
 typedef uint8_t zext_write_fallback_t;
 #define ZEXT_WRITE_FALLBACK_NONE ((zext_write_fallback_t)0)
 #define ZEXT_WRITE_FALLBACK_GROUP ((zext_write_fallback_t)1)
@@ -360,8 +299,7 @@ typedef uint8_t zext_write_fallback_t;
  * again, to the one node whose link had no room for it, what it put to the key,
  * as a transfer endpoint does (zext/transfer_endpoint.h): no program named that
  * node, and the policy is not asked. Since revision
- * @abi-revision(put-destination-by); their type
- * zext_destination_by_t since revision @abi-revision(constant-types). */
+ * @abi-revision(put-destination-by). */
 typedef uint8_t zext_destination_by_t;
 #define ZEXT_DESTINATION_BY_PROGRAM ((zext_destination_by_t)0)
 #define ZEXT_DESTINATION_BY_LIBRARY ((zext_destination_by_t)1)
@@ -373,126 +311,17 @@ typedef uint8_t zext_destination_by_t;
  * targets or without, and may name a node more than once, which is sent the
  * write once; each link's want of room or failure is that link's alone, and
  * the others take the write. Since revision
- * @abi-revision(publication-reached-targets); their type
- * zext_targets_mode_t since revision @abi-revision(constant-types). */
+ * @abi-revision(publication-reached-targets). */
 typedef uint8_t zext_targets_mode_t;
 #define ZEXT_TARGETS_ALL_OR_NONE ((zext_targets_mode_t)0)
 #define ZEXT_TARGETS_REACHED ((zext_targets_mode_t)1)
 
-/* The bits of zext_qos_t::stated, each naming a member the write states; their
- * type zext_qos_stated_t since revision
- * @abi-revision(constant-types). */
+/* The bits of zext_qos_t::stated, each naming a member the write states. */
 typedef uint32_t zext_qos_stated_t;
 #define ZEXT_QOS_CONGESTION_CONTROL ((zext_qos_stated_t)1u << 0)
 #define ZEXT_QOS_PRIORITY ((zext_qos_stated_t)1u << 1)
 #define ZEXT_QOS_EXPRESS ((zext_qos_stated_t)1u << 2)
 #define ZEXT_QOS_RELIABILITY ((zext_qos_stated_t)1u << 3)
-
-/* What became of one write, written before the function returns. A struct the
- * library writes, under the SIZED STRUCTS rule; its base is the whole struct
- * as declared here. reserved is written zero. */
-typedef struct zext_send_report_t {
-  size_t struct_size;          /* set by the program */
-  zext_send_outcome_t outcome;
-  uint8_t reserved[7];
-} zext_send_report_t;
-
-/* The slot of a report's entry for a link no slot names (a port past the
- * slots zext_link_set_t numbers, zext/links.h). */
-#define ZEXT_LINK_SLOT_NONE ((uint8_t)0xFF)
-
-/* Why a send came to its outcome: the reason member of zext_link_outcome_t,
- * below. */
-typedef uint8_t zext_send_reason_t;
-#define ZEXT_SEND_REASON_NONE ((zext_send_reason_t)0)
-#define ZEXT_SEND_REASON_ABORTED ((zext_send_reason_t)1)
-#define ZEXT_SEND_REASON_NO_PEER ((zext_send_reason_t)2)
-
-/* What became of one send of a get on one link or group, an entry of a
- * zext_link_report_t. slot: the link's slot, as zext_link_set_t numbers it,
- * or ZEXT_LINK_SLOT_NONE. outcome: _SENT, the link took it; _NO_ROUTE, the
- * link was gone; _DROPPED, the link had no room; _REFUSED, the link or its
- * egress gate refused it. node: the zenoh id of the node at the link's far
- * end, all zero for a group or a peer that named none. reserved is written
- * zero. Since revision @abi-revision(get-link-report).
- *
- * result: the code of a send that came to outcome, as its function answers it
- * for an operation refused for it: Z_OK for _SENT;
- * ZEXT_ERR_TRANSPORT_TX_FAILED for a send no link took, _NO_ROUTE and
- * _DROPPED, though a peer's write whose every link had no room may answer Z_OK
- * (ZEXT_SEND_DROPPED, above); for _REFUSED, ZEXT_ERR_UNSUPPORTED where the link cannot carry
- * the send out as stated and ZEXT_ERR_GENERIC otherwise (a message too large,
- * the egress gate's, a cause not kept). A peer's get is taken though its link
- * ended under it, _NO_ROUTE: it answers Z_OK, and its closure is told by one
- * error reply, "Link lost" (zext/routing.h, A CUT ANSWER). A client's
- * answers its entry's result. A session with no link up asks none and reports
- * no entry, and its get answers Z_OK. Its write answers Z_OK where the session
- * holds its transport all the same, as a peer whose last link ended does, and
- * ZEXT_ERR_TRANSPORT_TX_FAILED where it holds none, as a client does then (Z_OK
- * under send-without-link = accept; zext/session.h, "before the transport"). A
- * closed session reports none either and answers ZEXT_ERR_SESSION_CLOSED:
- * upstream's close leaves its transport standing and still sends, while this
- * library's close ends the session's links.
- * Written zero by a library before revision
- * @abi-revision(link-outcome-result), whose byte it was reserved.
- *
- * reason: why the send came to outcome, where the library judged more than
- * outcome says: ZEXT_SEND_REASON_ABORTED, the link was up when the operation
- * was decided for it and ended within the call that sent it, or before, so
- * whether the send reached the peer is not known (outcome _NO_ROUTE);
- * ZEXT_SEND_REASON_NO_PEER, the group held no member when its
- * send was decided; ZEXT_SEND_REASON_NONE otherwise. Written zero by a
- * library before revision @abi-revision(link-outcome-reason), whose byte it
- * was reserved.
- *
- * 24 bytes, and stays so, as an element of the program's array: a later member
- * takes reserved bytes. */
-typedef struct zext_link_outcome_t {
-  uint8_t slot;
-  zext_send_outcome_t outcome;
-  z_result_t result;
-  zext_send_reason_t reason;
-  uint8_t reserved[4];
-  z_id_t node;
-} zext_link_outcome_t;
-
-/* How a link report notes the send of a group (the group_entries member of
- * zext_link_report_t): once, by the group's slot and an all-zero node (0);
- * or once for each member the group's table holds as the send is decided,
- * each entry with the group's slot, the member's zenoh id and the group's
- * outcome and result, a group that holds no member noted once as under 0
- * (1). Since revision @abi-revision(link-report-group-members); their type
- * zext_group_entries_t since revision @abi-revision(constant-types). */
-typedef uint8_t zext_group_entries_t;
-#define ZEXT_GROUP_ENTRIES_ONCE ((zext_group_entries_t)0)
-#define ZEXT_GROUP_ENTRIES_PER_MEMBER ((zext_group_entries_t)1)
-
-/* What became of each send of one get, link by link, in an array the program
- * owns (link-report): one entry for each link or group a send of it was
- * decided for, in the order the session decided them, a group once unless
- * group_entries says otherwise. entries
- * and capacity are the program's, entries NULL only with a capacity of zero.
- * count and past_capacity are written before the function returns, on every
- * path it read the report on: count, the entries written from the first;
- * past_capacity, the sends that found no room left. Nothing is allocated. A
- * struct the library reads and writes, under the SIZED STRUCTS rule; its base
- * ends where group_entries begins, so a program built before it notes each
- * group once. Z_EINVAL for a NULL entries with a capacity;
- * ZEXT_ERR_UNSUPPORTED for a reserved_size, or a reserved_group_entries byte,
- * not zero, and for a group_entries this library does not name. Since revision
- * @abi-revision(get-link-report). */
-typedef struct zext_link_report_t {
-  size_t struct_size; /* set by the program */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
-  zext_link_outcome_t *entries;
-  size_t capacity;
-  size_t count;
-  size_t past_capacity;
-  zext_group_entries_t group_entries; /* a ZEXT_GROUP_ENTRIES_* value */
-  uint8_t reserved_group_entries[7]; /* zero */
-} zext_link_report_t;
 
 /* The QoS one write states, laid over the write's for that write alone (a
  * publisher keeps its own): a bundle of every write's options, with no
@@ -538,148 +367,117 @@ typedef struct zext_retry_t {
   uint32_t delay_us; /* the wait before each further pass, in microseconds */
 } zext_retry_t;
 
-/* What a put states beside its upstream options. */
+/* What a put states beside its upstream options. The options of the four
+ * writes hold the same members in the same order; one a write has no use of
+ * (THE WRITES, below) is refused where it is not zero. */
 typedef struct zext_put_options_t {
-  size_t struct_size; /* set by the program */
+  size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
-  zext_qos_t qos;
-  zext_link_set_t links;       /* no slot for every link */
-  zext_retry_t retry;          /* all zero for none */
   const z_id_t *destination;   /* borrowed; NULL for every node */
   z_moved_bytes_t *attachment; /* NULL for none */
   zext_send_report_t *report;  /* NULL for none */
-#if UINTPTR_MAX == 0xFFFFFFFFu
-  uint32_t reserved_tail; /* zero; the base ends on 8 bytes everywhere */
-#endif
-  /* Past the base, since revision @abi-revision(publication-targets): */
-  const z_id_t *targets; /* borrowed; target_count ids; NULL for none */
-  size_t target_count;   /* zero with a NULL targets */
-  /* Past the set, since revision @abi-revision(publication-fallback): */
+  zext_link_report_t *link_report; /* NULL for none */
+  const z_id_t *targets;       /* borrowed; target_count ids; NULL for none */
+  size_t target_count;         /* zero with a NULL targets */
+  zext_link_set_t links;       /* no slot for every link */
+  zext_qos_t qos;
+  zext_retry_t retry;          /* all zero for none */
   zext_write_fallback_t fallback; /* ZEXT_WRITE_FALLBACK_*, with a
                                    * destination */
+  zext_targets_mode_t targets_mode; /* ZEXT_TARGETS_* */
   zext_destination_by_t destination_by; /* ZEXT_DESTINATION_BY_*; zero from
                                          * a program */
-  uint8_t reserved_fallback[6];    /* zero */
-  zext_link_report_t *link_report; /* NULL for none */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_link_report; /* zero; link_report takes 8 bytes everywhere */
-#endif
-  /* Past the report, since revision
-   * @abi-revision(publication-reached-targets): */
-  zext_targets_mode_t targets_mode; /* ZEXT_TARGETS_* */
-  uint8_t reserved_targets_mode[7]; /* zero */
+  uint8_t reserved[5];         /* zero */
 } zext_put_options_t;
 
 /* What a delete states beside its upstream options. */
 typedef struct zext_delete_options_t {
-  size_t struct_size; /* set by the program */
-  zext_qos_t qos;
-  zext_retry_t retry;          /* all zero for none */
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   const z_id_t *destination;   /* borrowed; NULL for every node */
   z_moved_bytes_t *attachment; /* NULL for none */
   zext_send_report_t *report;  /* NULL for none */
-  /* Past the base, since revision @abi-revision(publication-targets): */
-  const z_id_t *targets; /* borrowed; target_count ids; NULL for none */
-  size_t target_count;   /* zero with a NULL targets */
-  /* Past the set, since revision @abi-revision(publication-fallback): */
+  zext_link_report_t *link_report; /* NULL for none */
+  const z_id_t *targets;       /* borrowed; target_count ids; NULL for none */
+  size_t target_count;         /* zero with a NULL targets */
+  zext_link_set_t links;       /* no slot for every link */
+  zext_qos_t qos;
+  zext_retry_t retry;          /* all zero for none */
   zext_write_fallback_t fallback; /* ZEXT_WRITE_FALLBACK_*, with a
                                    * destination */
-  uint8_t reserved_fallback[7];    /* zero */
-  zext_link_report_t *link_report; /* NULL for none */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_link_report; /* zero; link_report takes 8 bytes everywhere */
-#endif
-  /* Past the report, since revision
-   * @abi-revision(publication-reached-targets): */
   zext_targets_mode_t targets_mode; /* ZEXT_TARGETS_* */
-  uint8_t reserved_targets_mode[7]; /* zero */
-  /* Past the mode, since revision @abi-revision(delete-on-a-link-set): */
-  zext_link_set_t links; /* no slot for every link */
+  zext_destination_by_t destination_by; /* ZEXT_DESTINATION_BY_*; zero */
+  uint8_t reserved[5];         /* zero */
 } zext_delete_options_t;
 
 /* What a publisher's put states beside its upstream options. */
 typedef struct zext_publisher_put_options_t {
-  size_t struct_size; /* set by the program */
-  zext_qos_t qos;
-  zext_retry_t retry;          /* all zero for none */
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   const z_id_t *destination;   /* NULL; see zext_publisher_put */
   z_moved_bytes_t *attachment; /* NULL for none */
   zext_send_report_t *report;  /* NULL for none */
-  /* Past the base, since revision @abi-revision(publication-targets): */
-  const z_id_t *targets; /* borrowed; target_count ids; NULL for none */
-  size_t target_count;   /* zero with a NULL targets */
-  /* Past the set, since revision @abi-revision(publication-fallback): */
+  zext_link_report_t *link_report; /* NULL for none */
+  const z_id_t *targets;       /* borrowed; target_count ids; NULL for none */
+  size_t target_count;         /* zero with a NULL targets */
+  zext_link_set_t links;       /* no slot; see zext_publisher_put */
+  zext_qos_t qos;
+  zext_retry_t retry;          /* all zero for none */
   zext_write_fallback_t fallback; /* ZEXT_WRITE_FALLBACK_*, with a
                                    * destination */
-  uint8_t reserved_fallback[7];    /* zero */
-  zext_link_report_t *link_report; /* NULL for none */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_link_report; /* zero; link_report takes 8 bytes everywhere */
-#endif
-  /* Past the report, since revision
-   * @abi-revision(publication-reached-targets): */
   zext_targets_mode_t targets_mode; /* ZEXT_TARGETS_* */
-  uint8_t reserved_targets_mode[7]; /* zero */
+  zext_destination_by_t destination_by; /* ZEXT_DESTINATION_BY_*; zero */
+  uint8_t reserved[5];         /* zero */
 } zext_publisher_put_options_t;
 
 /* What a publisher's delete states beside its upstream options. */
 typedef struct zext_publisher_delete_options_t {
-  size_t struct_size; /* set by the program */
-  zext_qos_t qos;
-  zext_retry_t retry;          /* all zero for none */
-  const z_id_t *destination;   /* NULL; see zext_publisher_put */
-  z_moved_bytes_t *attachment; /* NULL for none */
-  zext_send_report_t *report;  /* NULL for none */
-  /* Past the base, since revision @abi-revision(publication-targets): */
-  const z_id_t *targets; /* borrowed; target_count ids; NULL for none */
-  size_t target_count;   /* zero with a NULL targets */
-  /* Past the set, since revision @abi-revision(publication-fallback): */
-  zext_write_fallback_t fallback; /* ZEXT_WRITE_FALLBACK_*, with a
-                                   * destination */
-  uint8_t reserved_fallback[7];    /* zero */
-  zext_link_report_t *link_report; /* NULL for none */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_link_report; /* zero; link_report takes 8 bytes everywhere */
-#endif
-  /* Past the report, since revision
-   * @abi-revision(publication-reached-targets): */
-  zext_targets_mode_t targets_mode; /* ZEXT_TARGETS_* */
-  uint8_t reserved_targets_mode[7]; /* zero */
-} zext_publisher_delete_options_t;
-
-/* What a publisher's declaration states beside its upstream options: its
- * properties for its life, which no change of its settings moves. Its base
- * ends at schema_capacity, which is there since revision
- * @abi-revision(publisher-metadata); matching_listeners is there since
- * revision @abi-revision(publisher-listeners). */
-typedef struct zext_publisher_options_t {
-  size_t struct_size; /* set by the program */
+  size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
-  zext_link_set_t links;     /* no slot for every link */
+  const z_id_t *destination;   /* NULL; see zext_publisher_put */
+  z_moved_bytes_t *attachment; /* NULL for none */
+  zext_send_report_t *report;  /* NULL for none */
+  zext_link_report_t *link_report; /* NULL for none */
+  const z_id_t *targets;       /* borrowed; target_count ids; NULL for none */
+  size_t target_count;         /* zero with a NULL targets */
+  zext_link_set_t links;       /* no slot; see zext_publisher_put */
+  zext_qos_t qos;
+  zext_retry_t retry;          /* all zero for none */
+  zext_write_fallback_t fallback; /* ZEXT_WRITE_FALLBACK_*, with a
+                                   * destination */
+  zext_targets_mode_t targets_mode; /* ZEXT_TARGETS_* */
+  zext_destination_by_t destination_by; /* ZEXT_DESTINATION_BY_*; zero */
+  uint8_t reserved[5];         /* zero */
+} zext_publisher_delete_options_t;
+
+/* What a publisher's declaration states beside its upstream options: its
+ * properties for its life, which no change of its settings moves. */
+typedef struct zext_publisher_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   const z_id_t *destination; /* borrowed; NULL for every node */
-#if UINTPTR_MAX == 0xFFFFFFFFu
-  uint32_t reserved_tail; /* zero; the base ends on 8 bytes everywhere */
-#endif
+  zext_link_set_t links;     /* no slot for every link */
   uint32_t schema_capacity;     /* the bytes reserved for the schema of an */
   uint32_t attachment_capacity; /* encoding, and for an attachment, that
                                    zext_publisher_set_metadata gives it */
   uint32_t matching_listeners;  /* of the session's, reserved for its own */
-  uint32_t reserved_end;        /* zero */
-  /* Past the base, since revision @abi-revision(entity-link-rules): */
-  zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero: as before */
-  uint8_t reserved_rule[7]; /* zero */
+  zext_link_rule_t link_rule;   /* ZEXT_LINK_RULE_* bits; zero for none */
+  uint8_t reserved[2];          /* zero */
 } zext_publisher_options_t;
 
 /* The writes. Each function is its upstream twin when ext is NULL or states
  * nothing. Otherwise: the stated QoS is laid over the write's for this write
  * alone; links limits a put or a delete to those links, admitted by the
  * session's entity-link-restriction policy (ZEXT_ERR_POLICY_OFF while it is
- * off; ZEXT_ERR_UNSUPPORTED from a library without switch-doors, and a
- * delete's also from one without publication-reached-targets); the retry is
+ * off; ZEXT_ERR_UNSUPPORTED from a library without switch-doors, and on a
+ * publisher's write, whose links are its declaration's); the retry is
  * admitted by the session's publisher-admission-retry policy
  * (ZEXT_ERR_POLICY_OFF while it is off; a publisher keeps its session's from
  * its declaration), a library that cannot carry one out answers
@@ -706,10 +504,12 @@ typedef struct zext_publisher_options_t {
  * ZEXT_WRITE_FALLBACK_GROUP sends a write to a node no established link
  * reaches to the one group that holds it, as above; with no group holding it
  * the write is sent nothing, ZEXT_SEND_NO_ROUTE and Z_OK; a fallback with no
- * destination, or another value, is ZEXT_ERR_UNSUPPORTED, and so is one on a
- * publisher's write, which states no destination. destination_by (a put's): a
- * value other than ZEXT_DESTINATION_BY_PROGRAM with no destination, or one not
- * named above, is ZEXT_ERR_UNSUPPORTED. link_report
+ * destination is ZEXT_ERR_UNSUPPORTED, and so is one on a publisher's write,
+ * which states no destination. destination_by (a put's):
+ * ZEXT_DESTINATION_BY_LIBRARY with no destination, or on another write, is
+ * ZEXT_ERR_UNSUPPORTED. A
+ * fallback, a destination_by or a targets_mode of a value not named above is
+ * Z_EINVAL, since revision @abi-revision(unnamed-values-answers). link_report
  * (publication-fallback): what became of each send of the write, link by
  * link, in the get's report (zext_link_report_t): one entry for the link that
  * took a write to one node, or for the group it fell back to, by its slot and
@@ -724,8 +524,7 @@ typedef struct zext_publisher_options_t {
  * to no multicast group; a node none reaches is passed over, and where none of
  * them is reached, or targets names none, the write is sent nothing, a retry
  * not begun, ZEXT_SEND_NO_ROUTE and Z_OK. Its refusals are a set's but the two
- * a list allows, no id and an id it repeats; another value is
- * ZEXT_ERR_UNSUPPORTED. It may state a retry and a link_report together, and
+ * a list allows, no id and an id it repeats. It may state a retry and a link_report together, and
  * a library that cannot say what became of each send apart refuses it with
  * ZEXT_ERR_UNSUPPORTED, nothing sent. The write to a set begins once the link
  * of every node of it has room for the write, or for as much of it as the
@@ -744,7 +543,7 @@ typedef struct zext_publisher_options_t {
  * consumed on every path that read the struct, as the upstream call consumes
  * them; each refusal sends nothing. In this order:
  * the struct's size rule, a reserved member, a member of a capability the
- * build lacks and a short report; a member out of its range; ZEXT_ERR_NULL
+ * build lacks or the write has no use of, and a short report; a member out of its range; ZEXT_ERR_NULL
  * for a NULL session or publisher; then each policy. The report is written
  * last, on every path that read the struct; a short report is Z_EINVAL.
  * Requires: any of publication-options, publish-retry, switch-doors. */
@@ -836,31 +635,24 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_publisher(
 #define ZEXT_QOS_MATCHING ((zext_qos_stated_t)1u << 7)
 
 /* A publisher's settings. A struct the library writes and reads, under the
- * SIZED STRUCTS rule; its base ends at is_timestamped, which is there since
- * revision @abi-revision(publisher-timestamp), and retry since revision
- * @abi-revision(publisher-retry): a program built before one hands a shorter
- * struct, whose stated names it neither way. is_matching is there since
- * revision @abi-revision(publisher-takes-matching), where a reserved byte
- * was. The members hold the values of zenoh-pico's enums in one byte each; the
+ * SIZED STRUCTS rule. The members hold the values of zenoh-pico's enums in one byte each; the
  * reserved members are zero. */
 typedef struct zext_publisher_settings_t {
-  size_t struct_size;            /* set by the program */
+  size_t struct_size; /* sizeof this struct, set by the program */
   zext_qos_stated_t stated;      /* ZEXT_QOS_* of the members it holds */
+  zext_retry_t retry;            /* each write's retry; no attempts: none */
   uint8_t congestion_control;    /* a z_congestion_control_t value */
   uint8_t priority;              /* a z_priority_t value, 1 to 7 */
   uint8_t reliability;           /* a z_reliability_t value */
   bool is_express;
   uint8_t allowed_destination;   /* a z_locality_t value */
-  uint8_t reserved[7];
   bool is_timestamped;           /* whether each write carries a timestamp */
   bool is_matching;              /* whether it takes a matching listener */
-  uint8_t reserved_end[6];
-  zext_retry_t retry;            /* each write's retry; no attempts: none */
+  uint8_t reserved[sizeof(size_t) - 3]; /* zero */
 } zext_publisher_settings_t;
 
 /* The bits of zext_publisher_metadata_t::stated and
- * zext_publisher_capacity_t::metadata; their type since revision
- * @abi-revision(constant-types). */
+ * zext_publisher_capacity_t::metadata. */
 typedef uint32_t zext_metadata_stated_t;
 #define ZEXT_METADATA_ENCODING ((zext_metadata_stated_t)1u << 0)
 #define ZEXT_METADATA_ATTACHMENT ((zext_metadata_stated_t)1u << 1)
@@ -872,31 +664,29 @@ typedef uint32_t zext_metadata_stated_t;
  * the program for a change, which copies it; from the publisher for a read,
  * until the publisher's metadata is changed again or it is undeclared. */
 typedef struct zext_publisher_metadata_t {
-  size_t struct_size; /* set by the program */
-  zext_metadata_stated_t stated; /* ZEXT_METADATA_* of the members it holds */
-  uint32_t reserved;  /* zero */
+  size_t struct_size; /* sizeof this struct, set by the program */
   const z_loaned_encoding_t *encoding; /* NULL for none */
   const uint8_t *attachment;           /* NULL for none */
   size_t attachment_len;               /* its bytes; 0 for NULL */
   const z_source_info_t *source_info;  /* NULL for none */
+  zext_metadata_stated_t stated; /* ZEXT_METADATA_* of the members it holds */
+#if SIZE_MAX > 0xFFFFFFFFu
+  uint8_t reserved[4]; /* zero */
+#endif
 } zext_publisher_metadata_t;
 
 /* What is reserved for a publisher, fixed when it is declared
  * (zext_publisher_options_t): what its metadata may be, and its matching
  * listeners. A struct the library writes, under the SIZED STRUCTS rule, since
- * revision @abi-revision(publisher-metadata); its base ends at
- * matching_listeners, which is there since revision
- * @abi-revision(publisher-listeners). */
+ * revision @abi-revision(publisher-metadata). */
 typedef struct zext_publisher_capacity_t {
-  size_t struct_size;           /* set by the program */
+  size_t struct_size; /* sizeof this struct, set by the program */
   zext_metadata_stated_t metadata; /* ZEXT_METADATA_* a change may state: each
                                    but the attachment of a publisher with no
                                    room for one */
   uint32_t schema_capacity;     /* the most bytes of an encoding's schema */
   uint32_t attachment_capacity; /* the most bytes of an attachment */
-  uint32_t reserved;            /* zero */
   uint32_t matching_listeners;  /* the matching listeners reserved for it */
-  uint32_t reserved_end;        /* zero */
 } zext_publisher_capacity_t;
 
 #if defined(ZEXT_FEATURE_PUBLISHER_SETTINGS) && ZEXT_FEATURE_PUBLISHER_SETTINGS == 1
@@ -927,8 +717,7 @@ zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
  * had no room, as the retry of zext_publisher_put is, and is ZEXT_ERR_BUSY
  * where no link had room on any pass; attempts of zero takes it away. The
  * settings read back are taken whole. Refused, nothing changes: ZEXT_ERR_NULL for a
- * NULL argument; Z_EINVAL for a short struct, a stated member the struct ends
- * before, a value the enum does not name, or a destination admitting the session's own subscribers on a publisher declared
+ * NULL argument; Z_EINVAL for a short struct, a value the enum does not name, or a destination admitting the session's own subscribers on a publisher declared
  * for one node; ZEXT_ERR_UNSUPPORTED for a stated bit, a reserved byte or a
  * byte past the struct this library does not have, for
  * Z_LOCALITY_SESSION_LOCAL in a build that delivers to none of the session's
@@ -1012,8 +801,9 @@ zext_publisher_get_capacity(const z_loaned_publisher_t *publisher,
  * whose lease ends, is waited for no more. One that listens and never said it
  * is there is no member, and nothing is told of it.
  *
- * TAKEN needs a receiver that tells how far its program read, which one of
- * another library or of an older revision does not. Where any does not, one
+ * TAKEN needs a receiver that tells how far its program read. None does in
+ * this revision, this library's own included, so for now a wait for it that
+ * finds a receiver always answers as follows. Where any does not tell, one
  * member of a group being enough, the call waits for nothing and answers
  * ZEXT_ERR_SEND_NOT_TOLD, receivers_not_told saying how many; or, with
  * where_not_told = ZEXT_SEND_WAIT_NOT_TOLD_WRITTEN, each of those is waited for
@@ -1088,12 +878,12 @@ typedef struct zext_send_wait_options_t {
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
+  uint64_t messages_lost_seen;      /* the two counts of the program's last */
+  uint64_t messages_not_taken_seen; /* report: what they hold is not told again */
+  uint32_t timeout_ms;    /* on the session's clock; 0: look once */
   zext_send_wait_level_t level; /* how far; 0: ZEXT_SEND_WAIT_WRITTEN */
   zext_send_wait_not_told_t where_not_told; /* 0: ..._NOT_TOLD_REFUSE */
   uint8_t reserved[2];    /* zero */
-  uint32_t timeout_ms;    /* on the session's clock; 0: look once */
-  uint64_t messages_lost_seen;      /* the two counts of the program's last */
-  uint64_t messages_not_taken_seen; /* report: what they hold is not told again */
 } zext_send_wait_options_t;
 
 /* Written by the library with every answer but ZEXT_ERR_NULL, Z_EINVAL,

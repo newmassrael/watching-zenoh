@@ -18,7 +18,8 @@
 //! ([`crate::diag`]), and a peer that repeats itself does not fill it: [`DroppedLog`], kept with
 //! the face the messages came by, says the first message of each kind of drop and each doubling
 //! of their count, and the first message of each kind the build does not read. In a build without
-//! the `log` feature it is empty and counts nothing.
+//! the `log` feature it is empty and counts nothing. A message of a link's frame whose id names no
+//! kind ends its link, whose end tells its cause and no id: it is said here too, and not as dropped.
 
 use crate::declare::remote::DeclKind;
 #[cfg(feature = "storage-profile")]
@@ -37,6 +38,9 @@ pub struct Undecoded {
     /// Whether the read of the message failed: it is of a kind the build reads and does not decode, or
     /// its id names no kind.
     pub broken: bool,
+    /// Whether the link it came by ends with it: nothing says where a message whose id names no kind
+    /// ends, so no frame of a link is read past one.
+    pub ends_link: bool,
 }
 
 impl Undecoded {
@@ -112,11 +116,17 @@ impl Dropped {
     /// Whether a message the peer sent goes with it, as a count of the messages received and let go
     /// of counts them. None does with an Interest past the rows, which is answered all the same, with
     /// an end of replies no query waits for, which carries nothing, nor with a node turned away, whose
-    /// frames are never opened.
+    /// frames are never opened, nor with a message that ends its link, which is counted as a link lost.
     pub const fn loses_a_message(&self) -> bool {
         !matches!(
             self,
-            Self::RepliesEnd(_) | Self::Interest | Self::Member { .. }
+            Self::RepliesEnd(_)
+                | Self::Interest
+                | Self::Member { .. }
+                | Self::Undecoded(Undecoded {
+                    ends_link: true,
+                    ..
+                })
         )
     }
 
@@ -134,6 +144,11 @@ impl core::fmt::Display for Dropped {
         match self {
             Self::Undecoded(undecoded) => {
                 // One text for all, the words that differ handed to it.
+                let done = if undecoded.ends_link {
+                    "ends, not reading"
+                } else {
+                    "dropped"
+                };
                 let (named, why) = if !undecoded.names_a_kind() {
                     ("id", "names no kind")
                 } else if undecoded.broken {
@@ -148,7 +163,7 @@ impl core::fmt::Display for Dropped {
                     core::str::from_utf8(nibbles.get(30..).unwrap_or_default()).unwrap_or_default();
                 write!(
                     f,
-                    "dropped a network message of {named} 0x{digits}, which {why}, and what \
+                    "{done} a network message of {named} 0x{digits}, which {why}, and what \
                      followed it in its frame, {} bytes in all",
                     undecoded.bytes
                 )
@@ -213,10 +228,7 @@ impl core::fmt::Display for Dropped {
                  error"
             ),
             Self::Member { zid, .. } => {
-                let mut id = [0u8; 16];
-                for (byte, of) in id.iter_mut().zip(zid.as_slice()) {
-                    *byte = *of;
-                }
+                let id = zid.to_padded();
                 let mut nibbles = [b'0'; 32];
                 write!(
                     f,
@@ -332,11 +344,21 @@ mod tests {
         }
     }
 
+    fn ending(kind: u8, bytes: usize) -> Dropped {
+        Dropped::Undecoded(Undecoded {
+            kind,
+            bytes,
+            broken: true,
+            ends_link: true,
+        })
+    }
+
     fn kind(kind: u8) -> Dropped {
         Dropped::Undecoded(Undecoded {
             kind,
             bytes: 2,
             broken: false,
+            ends_link: false,
         })
     }
 
@@ -394,7 +416,12 @@ mod tests {
             Dropped::Overlong,
         ];
         assert!(lost.iter().chain(&REFUSED).all(Dropped::loses_a_message));
-        for none in [Dropped::RepliesEnd(999), Dropped::Interest, turned_away(1)] {
+        for none in [
+            Dropped::RepliesEnd(999),
+            Dropped::Interest,
+            turned_away(1),
+            ending(0x17, 2),
+        ] {
             assert!(!none.loses_a_message(), "{none}");
         }
     }
@@ -421,6 +448,7 @@ mod tests {
                 "id {id:#04x}"
             );
         }
+        assert!(ending(0x17, 2).is_error());
         assert!(!Dropped::Reply(999).is_error());
         assert!(!Dropped::RepliesEnd(999).is_error());
         assert!(REFUSED.iter().all(|refused| !refused.is_error()));
@@ -486,6 +514,7 @@ mod tests {
                         kind: 0x17,
                         bytes: 2,
                         broken,
+                        ends_link: false,
                     })
                 ),
                 "dropped a network message of id 0x17, which names no kind, and what followed it \
@@ -493,6 +522,11 @@ mod tests {
                 "broken: {broken}"
             );
         }
+        assert_eq!(
+            alloc::format!("{}", ending(0x08, 2)),
+            "ends, not reading a network message of id 0x08, which names no kind, and what \
+             followed it in its frame, 2 bytes in all"
+        );
         assert_eq!(
             alloc::format!("{}", kind(0x1F)),
             "dropped a network message of kind 0x1f, which this build does not read, and what \
@@ -505,6 +539,7 @@ mod tests {
                     kind: 0x1D,
                     bytes: 2,
                     broken: true,
+                    ends_link: false,
                 })
             ),
             "dropped a network message of kind 0x1d, which this build cannot decode, and what \
@@ -531,10 +566,12 @@ mod tests {
         const LINE: usize = 256;
         let around = "link to tcp/[2001:db8:85a3:1234:5678:8a2e:3700:7334]:65535: ; 4096 so far";
         let named = [
+            ending(0x18, 65_535),
             Dropped::Undecoded(Undecoded {
                 kind: 0x1F,
                 bytes: 65_535,
                 broken: true,
+                ends_link: false,
             }),
             Dropped::Reply(RequestId::MAX),
             Dropped::ReplyKey(RequestId::MAX),

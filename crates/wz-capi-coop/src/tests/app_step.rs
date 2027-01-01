@@ -11,7 +11,6 @@
 //! dial it, each over a transport of its own, with a program of the test's that hands in on one
 //! side what the other sent. The clock is the simulated world's and stands still.
 
-use std::cell::Cell;
 use std::collections::HashMap;
 #[cfg(feature = "app-transport-lend")]
 use std::sync::atomic::AtomicBool;
@@ -36,6 +35,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
+use super::program_thread::this_thread;
 use super::sim::{SeededEntropy, SetClock, Sim};
 use super::{app_links, client_config, config_zid, AppLinks};
 use crate::{CoopConfig, CoopLinks, EngineHold, Session};
@@ -378,31 +378,6 @@ impl AppPort for End {
             let _ = net.transport(to).event(at, ProgramEvent::Writable);
         }
     }
-}
-
-std::thread_local! {
-    static MARK: u8 = const { 0 };
-    /// Whether the thread poses to the program's transport as one that drives no session.
-    static ELSEWHERE: Cell<bool> = const { Cell::new(false) };
-}
-
-/// The calling thread's word: the address of its own mark, which no other running thread shares,
-/// or, while it poses as another ([`elsewhere()`]), a word no thread's mark is.
-pub(super) fn this_thread() -> usize {
-    if ELSEWHERE.with(Cell::get) {
-        return usize::MAX;
-    }
-    MARK.with(|mark| core::ptr::from_ref(mark) as usize)
-}
-
-/// `run` as a thread that drives no session runs it: the program's transport is called by none of
-/// it. The two threads of the program are one here, so a test says which goes first.
-#[cfg(any(feature = "link-facts", all(feature = "group", wz_face_places)))]
-pub(super) fn elsewhere<T>(run: impl FnOnce() -> T) -> T {
-    ELSEWHERE.with(|poses| poses.set(true));
-    let ran = run();
-    ELSEWHERE.with(|poses| poses.set(false));
-    ran
 }
 
 /// A session the test steps, and the transport it is open over, which it keeps bound to the test's

@@ -3,7 +3,7 @@
 
 //! THE SENTENCE A NODE OFFERS, held to its soundness property over every
 //! capture the fuzzer makes: `wz_dissect_selector_term` over each node of the
-//! field document `wz_dissect_pcap_fields_where_limited` renders, each sentence
+//! field document `wz_dissect_pcap_fields` renders, each sentence
 //! held to what the record level proved, and the document rendered again under
 //! a cover of the sentences.
 //!
@@ -37,7 +37,7 @@ use wz_fuzz::Reader;
 /// The C doors over one capture.
 struct CDoors<'a> {
     file: &'a [u8],
-    limits: i32,
+    limits: u8,
 }
 
 /// The string a door handed out, given back.
@@ -61,7 +61,7 @@ impl Doors for CDoors<'_> {
         // declarations are NUL-terminated, `out` is a local. A row cap of 0
         // is unbounded.
         let rc = unsafe {
-            wz_dissect_pcap_fields_where_limited(
+            wz_dissect_pcap_fields(
                 self.file.as_ptr(),
                 self.file.len(),
                 0,

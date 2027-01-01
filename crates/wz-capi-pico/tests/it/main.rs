@@ -16,8 +16,15 @@
 
 use wz_test_panics as _;
 
+#[cfg(feature = "call-cause")]
+use wz_capi_pico::{call_cause, link_cause};
+
 mod files;
 mod programs;
+
+// The storage of a door as short by a byte, for the files of the doors that lay an object in one.
+#[path = "../support/short_storage.rs"]
+mod short_storage;
 
 // The program's references to its transports, which the files that play a program over the
 // transport doors call through. A file that named it by `#[path]` would load it again in a build

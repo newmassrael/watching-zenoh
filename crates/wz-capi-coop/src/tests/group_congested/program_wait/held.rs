@@ -12,9 +12,9 @@ use wz_session_core::query_sink::{AnswerParts, ReplyFrom};
 use wz_session_core::request_build::build_request_query;
 
 use super::*;
-use crate::tests::app_step::{elsewhere, this_thread};
 use crate::tests::group_stack::source;
 use crate::tests::group_wire::{beacon, walk_datagram};
+use crate::tests::program_thread::{elsewhere, this_thread};
 
 /// The member whose query the session answers, known to it by its beacon alone.
 const ASKS: u8 = 7;
@@ -39,6 +39,8 @@ fn numbers_in(datagrams: &[Vec<u8>]) -> Vec<usize> {
     };
     datagrams.iter().flat_map(of).collect()
 }
+
+type Engine = EngineOver<Links>;
 
 /// A message another thread sends: whether the session answers that it took the one of a number.
 type Sends<'a> = &'a dyn Fn(&Engine, usize) -> bool;

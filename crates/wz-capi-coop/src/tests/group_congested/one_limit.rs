@@ -9,8 +9,12 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
 use wz_capi_port::{FanoutError, ListenerAsk, PeerLists, SessionDrive, SubscriberSink, WireKey};
+#[cfg(wz_beats_wait)]
+use wz_runtime_coop::ClockSource as _;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
+#[cfg(wz_beats_wait)]
+use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
@@ -27,11 +31,49 @@ const LOOK_US: u64 = 2_000;
 /// More puts than a link keeps of its own before one waits.
 const MOST: usize = 4_096;
 
-/// The member, and a peer on each of its links with the end of its stream the session writes to.
-struct Scene {
+/// A peer on each link of a member, with the end of its stream the member's session writes to.
+type Peers = Vec<(StandIn, SocketAddr)>;
+
+/// A member of `sim` beside `links` peers that dialled it, its config changed by `tune`, under the
+/// policy `select` leaves.
+pub(super) fn member_beside(
+    sim: &Sim,
+    links: u8,
+    tune: impl FnOnce(&mut Stated),
+    select: impl FnOnce(&mut SessionPolicy),
+) -> (EngineHold<MemberEngine>, Peers) {
+    let to = SocketAddr::new(SESSION_HOST, 7447);
+    let member = filling_member_of(
+        sim,
+        |config| {
+            config.lease_ms = 60_000;
+            config.max_faces = usize::from(links.max(1));
+            config.set_listen(vec![format!("tcp/{to}")]);
+            tune(config);
+        },
+        select,
+    );
+    let peers = (0..links)
+        .map(|at| {
+            let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3 + at));
+            let peer = sim.tcp_stand_in_dialling(host, to, 0xc1 + at, WhatAmI::Client);
+            sim.reads_until(&member, "the peer's link", || {
+                peer.established() && member.faces_up() == usize::from(at) + 1
+            });
+            let at = sim.dialled_from(host, to).expect("the peer dialled");
+            (peer, at)
+        })
+        .collect();
+    // A wait nothing ends spends the world's clock, as a host's does.
+    sim.spend_idle_waits();
+    (member, peers)
+}
+
+/// The member, and a peer on each of its links.
+pub(super) struct Scene {
     sim: Sim,
     member: EngineHold<MemberEngine>,
-    peers: Vec<(StandIn, SocketAddr)>,
+    peers: Peers,
 }
 
 impl Scene {
@@ -56,30 +98,7 @@ impl Scene {
         select: impl FnOnce(&mut SessionPolicy),
     ) -> Self {
         let sim = Sim::new(seed);
-        let to = SocketAddr::new(SESSION_HOST, 7447);
-        let member = filling_member_of(
-            &sim,
-            |config| {
-                config.lease_ms = 60_000;
-                config.max_faces = usize::from(links.max(1));
-                config.set_listen(vec![format!("tcp/{to}")]);
-                tune(config);
-            },
-            select,
-        );
-        let peers = (0..links)
-            .map(|at| {
-                let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3 + at));
-                let peer = sim.tcp_stand_in_dialling(host, to, 0xc1 + at, WhatAmI::Client);
-                sim.reads_until(&member, "the peer's link", || {
-                    peer.established() && member.faces_up() == usize::from(at) + 1
-                });
-                let at = sim.dialled_from(host, to).expect("the peer dialled");
-                (peer, at)
-            })
-            .collect();
-        // A wait nothing ends spends the world's clock, as a host's does.
-        sim.spend_idle_waits();
+        let (member, peers) = member_beside(&sim, links, tune, select);
         Self { sim, member, peers }
     }
 
@@ -91,7 +110,7 @@ impl Scene {
     }
 
     /// How many puts the full links keep of their own.
-    fn kept(seed: u64, links: u8) -> usize {
+    pub(super) fn kept(seed: u64, links: u8) -> usize {
         let scene = Self::new(seed, links, true);
         scene.fill_links();
         (0..MOST)
@@ -164,6 +183,65 @@ fn a_put_held_by_a_link_alone_sleeps_for_its_room_beside_a_group() {
         let waits = scene.sim.take_asked_waits();
         let most = MemberEngine::most_waits(CLOSE_WAIT);
         assert!(waits.len() as u64 <= most, "seed {seed:#x}: {waits:?}");
+        SessionDrive::close(&*scene.member);
+    });
+}
+
+/// A heartbeat of a member whose group has no room is not told as sent, though the link beside it took
+/// it: no job owes a group its word, so the period alone says it again, to both, and the link is told
+/// nothing between the two. Turned red by a full group counted as a link its job owes
+/// (`Session::beat_fell_short`), which ends the put with what the links took.
+#[cfg(wz_beats_wait)]
+#[test]
+fn a_heartbeat_a_full_group_did_not_take_is_not_told_as_sent() {
+    const PERIOD_MS: u64 = 60;
+    each_seed(|seed| {
+        let scene = Scene::new(seed, 1, true);
+        let (sim, peer) = (&scene.sim, &scene.peers[0].0);
+        let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (slot, session) = (told.clone(), EngineHold::downgrade(&scene.member));
+        let clock = sim.clock();
+        scene
+            .member
+            .start_ticker(
+                PERIOD_MS,
+                wz_capi_port::Tick::shared(move || {
+                    let member = session.upgrade().expect("the session of its job");
+                    let mut beat = PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Block);
+                    beat.restates = true;
+                    let began = clock.now_us();
+                    let sent =
+                        member.publish_on_wire_all(ASKED, &WireKey::literal(), b"beat", &beat);
+                    let run = (began, sent.map(|_| ()), clock.now_us());
+                    slot.lock().unwrap().push(run);
+                    true
+                }),
+            )
+            .expect("the engine runs periodic jobs");
+        sim.fill_group(GROUP_AT);
+        let runs = |count| {
+            sim.advance_ms(PERIOD_MS + 1);
+            sim.reads_until(&scene.member, "the beat", || {
+                told.lock().unwrap().len() == count && peer.seen(|s| s.pushes) == count
+            });
+        };
+        runs(1);
+        let first = told.lock().unwrap()[0].1;
+        assert!(
+            matches!(first, Err(FanoutError::NoRoom | FanoutError::TookInPart)),
+            "seed {seed:#x}: {first:?}"
+        );
+        sim.drain_group(GROUP_AT);
+        runs(2);
+        let told = told.lock().unwrap();
+        let ((_, _, ended), (began, second, _)) = (told[0], told[1]);
+        assert_eq!(second, Ok(()), "seed {seed:#x}");
+        assert!(
+            began >= ended + PERIOD_MS * 1_000,
+            "seed {seed:#x}: at {began} after {ended}"
+        );
         SessionDrive::close(&*scene.member);
     });
 }

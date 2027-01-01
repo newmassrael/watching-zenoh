@@ -1,0 +1,10 @@
+summary = '''
+`zext_message_payload_new_in` takes the place of `zext_message_payload_new`: the storage and its length are
+arguments, as in every function that lays an object in storage of the program's, and no longer members of
+`zext_message_payload_options_t`, whose `storage` and `storage_len` are gone. Storage shorter than
+`zext_message_payload_storage_size` answers is refused with `Z_EINVAL` and a null `refusal`, where it was
+`ZEXT_ERR_CONFIG_INVALID_VALUE` with a reason; so is a payload whose size passes what an object may take.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

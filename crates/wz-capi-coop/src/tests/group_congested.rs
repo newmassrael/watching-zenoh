@@ -585,6 +585,179 @@ fn a_groups_end_says_what_its_window_held() {
     });
 }
 
+/// A flush and a stop of a group's window whose datagram the host refuses answer as the put in it alone
+/// does: written where the host had no room for one send, and not written where it lost the datagram,
+/// what the window held being counted lost once and told by that answer alone. The CONTROLs are the put
+/// alone, and that each refusal met a datagram. Turned red by a group whose window answers nothing of
+/// what its link lost (`GroupTx::batch`).
+#[cfg(all(
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "session-counts",
+    feature = "udp-listen",
+    any(feature = "threads", feature = "link-facts")
+))]
+#[test]
+fn a_groups_window_the_host_refuses_answers_as_the_put_in_it() {
+    use wz_capi_port::{BatchStep, SessionApi};
+    use CongestionControl::{Block, Drop};
+
+    /// ENETUNREACH, EPERM and EMSGSIZE, as Linux numbers them, which lose the datagram, and EAGAIN and
+    /// ENOBUFS, which say the socket has no room now.
+    const REFUSALS: [(i32, bool); 5] = [
+        (101, false),
+        (1, false),
+        (90, false),
+        (11, true),
+        (105, true),
+    ];
+
+    each_seed(|seed| {
+        let (sim, member) = open_filling(seed, |_| {});
+        for _ in 0..8 {
+            let _ = SessionDrive::step_once(&*member, 0);
+        }
+        let lost = || SessionApi::session_counts(&*member).map_or(0, |counts| counts.messages_lost);
+        let refused = |errno| sim.refuse_next_datagram_of(SESSION_HOST, 0, errno);
+        for (errno, left) in REFUSALS {
+            for congestion in [Drop, Block] {
+                for step in [BatchStep::Flush, BatchStep::Stop] {
+                    let case = format!("errno {errno}, {congestion:?}, {step:?}, seed {seed:#x}");
+                    refused(errno);
+                    let (alone, _) = answer_with(&sim, &member, congestion);
+                    assert_eq!(alone.is_ok(), left, "CONTROL: {alone:?}, {case}");
+                    assert_eq!(member.batch_all(BatchStep::Start), 1, "CONTROL: {case}");
+                    let put = answer_with(&sim, &member, congestion);
+                    assert_eq!(put, (Ok(0), 0), "CONTROL: the window holds it, {case}");
+                    let before = lost();
+                    refused(errno);
+                    assert_eq!(member.batch_step(step).written, left, "{case}");
+                    assert!(!sim.owes_a_refusal(SESSION_HOST), "CONTROL: {case}");
+                    assert_eq!(lost() - before, u64::from(!left), "{case}");
+                    let stopped = member.batch_step(BatchStep::Stop);
+                    assert!(stopped.written, "told once, {case}");
+                    let (next, _) = answer_with(&sim, &member, congestion);
+                    assert_eq!(next, Ok(0), "told once, {case}");
+                    assert_eq!(lost() - before, u64::from(!left), "{case}");
+                }
+            }
+        }
+        SessionDrive::close(&*member);
+    });
+}
+
+/// The end of a group's window speaks for every put the window took: where the socket has room again
+/// within a blocking put's wait they leave in one datagram and the end is written, and where it has none
+/// the end is not written once that wait is over, each of them counted lost once. The CONTROLs are that
+/// each put was answered as sent at once, and that the group goes on after.
+#[cfg(all(feature = "push", feature = "session-counts"))]
+#[test]
+fn a_groups_window_of_blocking_puts_leaves_whole_or_is_told_lost() {
+    use wz_capi_port::{BatchStep, SessionApi};
+    const PUTS: u64 = 6;
+    let blocking = PublishOptions::put()
+        .with_locality(Locality::Remote)
+        .with_congestion_control(CongestionControl::Block);
+    each_seed(|seed| {
+        for (full_us, waits_us, left) in [
+            (FULL_FOR, FULL_FOR, true),
+            (2 * CLOSE_WAIT, CLOSE_WAIT, false),
+        ] {
+            for step in [BatchStep::Flush, BatchStep::Stop] {
+                let case = format!("full for {full_us} us, {step:?}, seed {seed:#x}");
+                let (sim, member) = open_filling(seed, |_| {});
+                for _ in 0..8 {
+                    let _ = SessionDrive::step_once(&*member, 0);
+                }
+                let put = || {
+                    let key = WireKey::literal();
+                    member.publish_on_wire_all("demo/group/full", &key, b"held", &blocking)
+                };
+                let lost = || {
+                    SessionApi::session_counts(&*member).map_or(0, |counts| counts.messages_lost)
+                };
+                assert_eq!(member.batch_all(BatchStep::Start), 1, "CONTROL: {case}");
+                let (before, sent) = (lost(), sim.sent_to_group(GROUP_AT));
+                let clock = sim.clock();
+                let started = clock.now_us();
+                sim.fill_group_for(GROUP_AT, full_us);
+                for _ in 0..PUTS {
+                    assert_eq!(put(), Ok(0), "CONTROL: the window holds it, {case}");
+                }
+                assert_eq!(clock.now_us(), started, "CONTROL: {case}");
+
+                let written = member.batch_step(step).written;
+                let took_us = clock.now_us() - started;
+                assert_eq!(written, left, "after {took_us} us, {case}");
+                assert!(
+                    (waits_us..waits_us + LOOKS).contains(&took_us),
+                    "{took_us} us, {case}"
+                );
+                let went = sim.sent_to_group(GROUP_AT) - sent;
+                assert_eq!(went, usize::from(left), "{case}");
+                assert_eq!(lost() - before, if left { 0 } else { PUTS }, "{case}");
+
+                sim.drain_group(GROUP_AT);
+                assert!(
+                    member.batch_step(BatchStep::Stop).written,
+                    "told once, {case}"
+                );
+                assert_eq!(put(), Ok(0), "CONTROL: {case}");
+                assert_eq!(lost() - before, if left { 0 } else { PUTS }, "{case}");
+                SessionDrive::close(&*member);
+            }
+        }
+    });
+}
+
+/// A window of a group whose socket is full waits as a link's does: a put that may be dropped is
+/// dropped alone behind the batch of one that may not, and the stop waits until the socket has room, and
+/// every put answered as sent leaves. Turned red by a group's batch given up at its socket's first
+/// refusal, or by a message whose wait is shorter than those it holds were promised.
+#[cfg(feature = "push")]
+#[test]
+fn a_groups_window_waits_for_the_room_of_what_it_holds() {
+    use wz_capi_port::BatchStep;
+    const PUTS: usize = 4;
+    each_seed(|seed| {
+        let (sim, member) = open_filling(seed, |_| {});
+        for _ in 0..8 {
+            let _ = SessionDrive::step_once(&*member, 0);
+        }
+        assert_eq!(member.batch_all(BatchStep::Start), 1, "CONTROL: the window");
+        let before = member.group_congestion_drops();
+        sim.fill_group_for(GROUP_AT, FULL_FOR);
+        assert_eq!(
+            answer_with(&sim, &member, CongestionControl::Block),
+            (Ok(0), 0),
+            "CONTROL: the window holds it, seed {seed:#x}"
+        );
+        let answers: Vec<_> = (0..PUTS)
+            .map(|_| answer_with(&sim, &member, CongestionControl::Drop))
+            .collect();
+        let refused = answers.iter().filter(|(told, _)| told.is_err()).count();
+        assert!(refused > 0, "CONTROL: {answers:?}, seed {seed:#x}");
+        for (told, took_us) in &answers {
+            assert!(
+                *told == Ok(0) || *told == Err(FanoutError::HeldConduit),
+                "{answers:?}, seed {seed:#x}"
+            );
+            assert!(*took_us < DROP_WAIT + LOOKS, "{answers:?}, seed {seed:#x}");
+        }
+        let drops = member.group_congestion_drops();
+        assert_eq!(
+            drops,
+            before.map(|before| before + refused),
+            "only the puts refused, {answers:?}, seed {seed:#x}"
+        );
+        let stepped = member.batch_step(BatchStep::Stop);
+        assert_eq!(stepped.took, 1, "the group's window, seed {seed:#x}");
+        assert_eq!(member.group_congestion_drops(), drops, "seed {seed:#x}");
+        SessionDrive::close(&*member);
+    });
+}
+
 /// [`open_filling`] under the policy on, whose group holds what its full socket refuses.
 #[cfg(feature = "multicast-send-hold")]
 fn open_holding(seed: u64) -> (Sim, EngineHold<MemberEngine>) {
@@ -1190,20 +1363,6 @@ fn open_on_program_socket_under(
     select: impl FnOnce(&mut wz_session_core::limits::SessionLimits, &mut SessionPolicy),
 ) -> OnProgramSocket {
     open_on_program_socket_stating(sim, holds, |_| {}, select)
-}
-
-/// [`open_on_program_socket_under`], of a member of `config`.
-#[cfg(all(
-    feature = "app-transport",
-    any(feature = "transport-stats", feature = "liveliness")
-))]
-fn open_on_program_socket_of(
-    sim: &Sim,
-    holds: bool,
-    config: crate::tests::Stated,
-    select: impl FnOnce(&mut wz_session_core::limits::SessionLimits, &mut SessionPolicy),
-) -> OnProgramSocket {
-    open_on_program_socket_from(sim, holds, config, |_| {}, select)
 }
 
 /// [`open_on_program_socket_under`], its config changed by `state` first.

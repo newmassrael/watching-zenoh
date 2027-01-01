@@ -124,6 +124,12 @@ impl PublisherSlot {
     }
 }
 
+/// The store of held live samples that keeps `count` of up to `cell` bytes each: the `held` of a
+/// [`ReplaySubscriber::new`] with that `held_cell`. `None` for one past the address space.
+pub fn held_bytes(count: usize, cell: usize) -> Option<usize> {
+    HELD_HEADER.checked_add(cell)?.checked_mul(count)
+}
+
 /// The row holds no publisher.
 const FREE: u8 = 0;
 /// The publisher appeared and waits for room in the quota.
@@ -733,30 +739,21 @@ impl<'a> ReplaySubscriber<'a> {
         LiveFate::Held
     }
 
-    /// Once the first round is over: copy the oldest held sample into `out` and give its length;
-    /// `None` while the round holds them, and once none is left. `out` has room for the cell
-    /// size the subscriber was made with; a sample longer than `out` is skipped.
-    pub fn pop_released(&mut self, out: &mut [u8]) -> Option<usize> {
-        if !self.released {
+    /// Once the first round is over: the oldest held sample, let go of where it lies in the store, for
+    /// as long as the subscriber is lent; `None` while the round holds them, and once none is left.
+    pub fn pop_released(&mut self) -> Option<&[u8]> {
+        if !self.released || self.held_count == 0 {
             return None;
         }
-        while self.held_count > 0 {
-            let head = self.held_head;
-            self.held_head = head
-                .saturating_add(1)
-                .checked_rem(self.held_cells)
-                .unwrap_or(0);
-            self.held_count = self.held_count.saturating_sub(1);
-            let Some((length, body)) = self.held_cell_mut(head) else {
-                continue;
-            };
-            let len = u32::from_le_bytes(*length) as usize;
-            if let (Some(sample), Some(into)) = (body.get(..len), out.get_mut(..len)) {
-                into.copy_from_slice(sample);
-                return Some(len);
-            }
-        }
-        None
+        let head = self.held_head;
+        self.held_head = head
+            .saturating_add(1)
+            .checked_rem(self.held_cells)
+            .unwrap_or(0);
+        self.held_count = self.held_count.saturating_sub(1);
+        // `live` wrote the cell, whose length is within it.
+        let (length, body) = self.held_cell_mut(head)?;
+        body.get(..u32::from_le_bytes(*length) as usize)
     }
 
     /// The length word and the body of held cell `cell`; `None` for a cell past the store.
@@ -817,7 +814,7 @@ mod tests {
         fn new(rows: usize, held_cells: usize, cell: usize) -> Self {
             Self {
                 slots: vec![PublisherSlot::EMPTY; rows],
-                held: vec![0; held_cells * (HELD_HEADER + cell)],
+                held: vec![0; held_bytes(held_cells, cell).expect("a store of the test's")],
             }
         }
 
@@ -841,10 +838,9 @@ mod tests {
     }
 
     fn released(sub: &mut ReplaySubscriber<'_>) -> Vec<Vec<u8>> {
-        let mut out = [0u8; 8];
         let mut got = Vec::new();
-        while let Some(len) = sub.pop_released(&mut out) {
-            got.push(out[..len].to_vec());
+        while let Some(sample) = sub.pop_released() {
+            got.push(sample.to_vec());
         }
         got
     }
@@ -1441,12 +1437,7 @@ mod tests {
         assert_eq!(sub.live(b"l1"), LiveFate::Held);
         assert_eq!(sub.reply(0, Some(2)), ReplyFate::Judge);
         assert_eq!(sub.live(b"l2"), LiveFate::Held);
-        let mut out = [0u8; 8];
-        assert_eq!(
-            sub.pop_released(&mut out),
-            None,
-            "the round still holds them"
-        );
+        assert_eq!(sub.pop_released(), None, "the round still holds them");
         sub.query_ended(0, Some(3));
         assert_eq!(sub.phase(), Phase::Live);
         assert!(!sub.holding());
@@ -1504,6 +1495,24 @@ mod tests {
             released(&mut sub),
             vec![b"abcd".to_vec(), b"e".to_vec(), b"fghi".to_vec()]
         );
+    }
+
+    /// A released sample is handed on from its cell of the store, the ring's first cell after its last,
+    /// with no copy made. Turned red by one copied out of the store, which takes a cell's room beside it.
+    #[test]
+    fn a_released_sample_is_lent_where_it_lies() {
+        let mut store = Store::new(1, 2, 4);
+        let within = store.held.as_ptr_range();
+        let mut sub = store.subscriber(4, Quota::at_most(1), LiveBeforeAnswer::HoldBack);
+        assert_eq!(sub.live(b"ab"), LiveFate::Held);
+        assert_eq!(sub.live(b"cd"), LiveFate::Held);
+        assert!(sub.poll(Some(400)));
+        for (cell, sample) in [b"ab", b"cd"].into_iter().enumerate() {
+            let lent = sub.pop_released().expect("a sample is held");
+            assert_eq!(lent, sample);
+            assert_eq!(lent.as_ptr(), within.start.wrapping_add(cell * 8 + 4));
+        }
+        assert_eq!(sub.pop_released(), None);
     }
 
     /// The hold is bounded by the round deadline even when no publisher ever appears.

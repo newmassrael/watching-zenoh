@@ -901,7 +901,7 @@ fn a_windows_batch_the_stream_takes_in_part_is_finished_before_the_next_batch() 
 /// before any flush, and the one after them only once the window stops. CONTROL: the two puts
 /// before the express one were held. Turned red by a build of one conduit whose place keeps an
 /// express message for a drain its sender does not make (`TxRoute::push`,
-/// `SessionLinkActions::flush_express`).
+/// `SessionLinkActions::sent_ahead`).
 #[test]
 fn an_express_put_takes_its_windows_frame_with_it() {
     each_seed(|seed| {
@@ -1650,6 +1650,166 @@ fn a_cut_stream_to_one_peer_tears_no_frame_on_it_and_holds_no_put_from_the_other
             "a peer's session ended"
         );
         assert_eq!(publisher.faces_up(), 2, "a face is down");
+    });
+}
+
+/// A publisher with a face to each of two peers that read nothing from here on, both its links filled
+/// by droppable puts.
+#[cfg(feature = "listen")]
+struct TwoFullLinks {
+    peers: [StandIn; 2],
+    publisher: EngineHold<IpEngine>,
+    /// The puts its links took, each of which waited for nothing.
+    taken: Vec<Vec<u8>>,
+    /// Whether the first they had no room for was answered as sent, and how long it waited.
+    refused: Option<(bool, u64)>,
+}
+
+#[cfg(feature = "listen")]
+fn two_full_links(sim: &Sim) -> TwoFullLinks {
+    let peers = [
+        stand_in(sim, STAND_IN_AT, ROUTER_ZID),
+        stand_in(sim, SECOND_AT, 0xc8),
+    ];
+    let publisher = publisher(sim);
+    publisher
+        .attach_face(&format!("tcp/{SECOND_AT}"))
+        .expect("the second peer is dialled");
+    sim.steps_until(&publisher, 0, "both faces to be up", || {
+        publisher.faces_up() == 2
+    });
+    sim.rest(&publisher);
+    sim.withhold_room(STAND_IN_AT);
+    sim.withhold_room(SECOND_AT);
+    let mut taken = Vec::new();
+    let refused = (0..FILL_AT_MOST).find_map(|n| {
+        let payload = payload(2, n, PAYLOAD);
+        let answer = timed_put(sim, &publisher, &payload, CongestionControl::Drop);
+        if answer.1 > 0 {
+            return Some(answer);
+        }
+        taken.push(payload);
+        None
+    });
+    TwoFullLinks {
+        peers,
+        publisher,
+        taken,
+        refused,
+    }
+}
+
+/// Whether a put of `payload` under `congestion` is answered as sent, and how long it took on the
+/// session's clock.
+#[cfg(feature = "listen")]
+fn timed_put(
+    sim: &Sim,
+    publisher: &EngineHold<IpEngine>,
+    payload: &[u8],
+    congestion: CongestionControl,
+) -> (bool, u64) {
+    let started = sim.clock().now_us();
+    let answer = publisher.publish_on_wire_all(KEY, &WireKey::literal(), payload, &put(congestion));
+    (answer.is_ok(), sim.clock().now_us() - started)
+}
+
+/// A droppable put two peers have no room for waits `wait_before_drop` once over them both, whichever
+/// way its sends wait, and is told. Turned red by a send that gives each link the put's whole wait
+/// (`Session::write_lane`, `Session::send_on_links`).
+#[cfg(feature = "listen")]
+#[test]
+fn a_droppable_put_to_two_full_links_waits_once_in_all() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let full = two_full_links(&sim);
+        assert!(!full.taken.is_empty(), "the links take puts until full");
+        assert_eq!(full.refused, Some((false, DROP_WAIT_US)), "one wait, told");
+        assert!(
+            !full.peers.iter().any(StandIn::ended),
+            "a peer's session ended"
+        );
+        assert_eq!(full.publisher.faces_up(), 2, "a drop ends no link");
+    });
+}
+
+/// Where each link's room is waited for in its own send, a droppable put whose first peer reads again
+/// within the wait has for the second what the first left of it: the first hears the put, the second
+/// where it reads again in time, and the put returns as it does or as its one wait ends. Turned red by
+/// a second link asked for the whole wait, or for none of it once the first waited.
+#[cfg(all(feature = "listen", wz_in_place))]
+#[test]
+fn a_droppable_put_has_for_its_next_link_what_the_one_before_left_of_its_wait() {
+    const FIRST_US: u64 = DROP_WAIT_US / 4;
+    each_seed(|seed| {
+        for second_us in [Some(DROP_WAIT_US / 2), None] {
+            let sim = Sim::new(seed);
+            let TwoFullLinks {
+                peers: [first, second],
+                publisher,
+                taken,
+                ..
+            } = two_full_links(&sim);
+            let now_us = sim.clock().now_us();
+            sim.room_again_at(STAND_IN_AT, now_us + FIRST_US);
+            if let Some(second_us) = second_us {
+                sim.room_again_at(SECOND_AT, now_us + second_us);
+            }
+            let short = payload(4, 0, PAYLOAD);
+            assert_eq!(
+                timed_put(&sim, &publisher, &short, CongestionControl::Drop),
+                (true, second_us.unwrap_or(DROP_WAIT_US)),
+                "the second peer reads again at {second_us:?}"
+            );
+            room_again(SECOND_AT);
+            sim.rest(&publisher);
+            let in_time = taken.len() + usize::from(second_us.is_some());
+            let mut expected = taken;
+            expected.push(short);
+            assert_heard(&heard(&first), &expected, "the first peer hears the put");
+            assert_heard(
+                &heard(&second),
+                &expected[..in_time],
+                "the second peer hears it where it read again in time",
+            );
+        }
+    });
+}
+
+/// What one droppable put left of its wait bounds no put after it: where each link's room is waited for
+/// in its own send, a droppable put the second link alone has no room for waits its whole wait there,
+/// and a blocking one, whose wait is each peer's, the whole of its own on the second however long it
+/// waited on the first. CONTROL: a put before it waited on both links. Turned red by a bound the walk
+/// of a put's links leaves on one (`SessionLinkActions::with_wait_left`), or by a blocking put
+/// bounded as a droppable one is.
+#[cfg(all(feature = "listen", wz_in_place))]
+#[test]
+fn what_a_droppable_put_left_of_its_wait_bounds_no_put_after_it() {
+    each_seed(|seed| {
+        for (congestion, first_us, took_us) in [
+            (CongestionControl::Drop, None, DROP_WAIT_US),
+            (
+                CongestionControl::Block,
+                Some(CLOSE_WAIT_US / 2),
+                CLOSE_WAIT_US,
+            ),
+        ] {
+            let sim = Sim::new(seed);
+            let full = two_full_links(&sim);
+            assert!(full.refused.is_some(), "CONTROL: a put waited on both");
+            let now_us = sim.clock().now_us();
+            match first_us {
+                Some(first_us) => sim.room_again_at(STAND_IN_AT, now_us + first_us),
+                None => room_again(STAND_IN_AT),
+            }
+            sim.room_again_at(SECOND_AT, now_us + CLOSE_WAIT_US);
+            let behind = payload(4, 0, PAYLOAD);
+            assert_eq!(
+                timed_put(&sim, &full.publisher, &behind, congestion),
+                (true, took_us),
+                "{congestion:?}: the second link is waited for its whole wait"
+            );
+            assert_eq!(full.publisher.faces_up(), 2, "{congestion:?}: both stand");
+        }
     });
 }
 

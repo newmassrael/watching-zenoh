@@ -36,6 +36,10 @@ use crate::dues::deadline_after;
 /// The id of one periodic job, given by the engine that starts it.
 pub type JobId = u64;
 
+/// The due of a job a link it owes has room for: before every due of a period, which is counted from the
+/// end of a millisecond ([`deadline_after`]) and so is two or more.
+const READY_MS: u64 = 1;
+
 /// How the relation counts the changes of the jobs' dues: what an engine that reads the session's
 /// due off such a count reads ([`MoveCount`]), or nothing ([`NoMoves`]).
 pub trait DueMoves: Default {
@@ -74,7 +78,7 @@ pub struct JobRow<J, H, const N: usize = 0> {
     job: Held<J, N>,
     /// Stopped while it ran, or ended by its run: its row stands until its runner has let it go.
     stopped: bool,
-    /// A link the job owes its word has room for it: it is due from `PeriodicJobs::room_ms` on.
+    /// A link the job owes its word has room for it: it is due at once ([`READY_MS`]).
     ready: bool,
     /// The links the job owes its word. While it runs, a link still in its run's own set
     /// ([`Held::Runs`]) and in this one is none the run goes to.
@@ -198,8 +202,6 @@ pub enum Stopped<J, H> {
 /// memory.
 pub struct PeriodicJobs<J, H, M: DueMoves = NoMoves, P: SeqsGrow = Static, const N: usize = 0> {
     entries: BoundedVec<JobRow<J, H, N>, MAX_TICKERS, P>,
-    /// When a link last had room for what a job owes it: the due of the jobs ready to pay.
-    room_ms: u64,
     /// The jobs the table holds at once, at most the build's.
     rows: usize,
     /// The changes of the jobs' dues, as the engine counts them.
@@ -220,7 +222,6 @@ impl<J, H, M: DueMoves, P: SeqsGrow, const N: usize> PeriodicJobs<J, H, M, P, N>
     pub fn over(entries: BoundedVec<JobRow<J, H, N>, MAX_TICKERS, P>, rows: usize) -> Self {
         Self {
             entries,
-            room_ms: 0,
             rows: rows.min(MAX_TICKERS),
             moves: M::default(),
         }
@@ -357,18 +358,18 @@ impl<J, H, M: DueMoves, P: SeqsGrow, const N: usize> PeriodicJobs<J, H, M, P, N>
         let earliest = self
             .entries
             .iter()
-            .map(|entry| self.due_of(entry))
+            .map(Self::due_of)
             .filter(|&due_ms| counts(due_ms))
             .fold(u64::MAX, u64::min);
         (earliest != u64::MAX).then_some(earliest)
     }
 
-    /// When the job of `row` is due: its period's due, or before it once a link it owes has room.
+    /// When the job of `row` is due: its period's due, or at once where a link it owes has room.
     /// `u64::MAX` of one that runs.
     #[inline(always)]
-    fn due_of(&self, row: &JobRow<J, H, N>) -> u64 {
+    fn due_of(row: &JobRow<J, H, N>) -> u64 {
         if N != 0 && row.ready && row.due_ms != u64::MAX {
-            row.due_ms.min(self.room_ms)
+            READY_MS
         } else {
             row.due_ms
         }
@@ -380,12 +381,19 @@ impl<J, H, M: DueMoves, P: SeqsGrow, const N: usize> PeriodicJobs<J, H, M, P, N>
         self.moves.moved();
     }
 
-    /// The job that has been due the longest at `now_ms` ([`Self::next_due_ms`]), moved out of its
-    /// row for its run on the thread of the word `runner`. One at a time and not all that are due: a
+    /// The job whose period has been due the longest at `now_ms`, else one a link it owes has room for
+    /// ([`Self::next_due_ms`]), moved out of its row for its run on the thread of the word `runner`: a
+    /// link that has room again and again holds no period back. One at a time and not all that are due: a
     /// job that stops another must find it not yet started.
     pub fn take_next_due(&mut self, now_ms: u64, runner: usize) -> Option<(JobId, J)> {
-        let due_ms = self.next_due_ms().filter(|due_ms| *due_ms <= now_ms)?;
-        let at = (self.entries.iter()).position(|entry| self.due_of(entry) == due_ms)?;
+        let mut due_ms = self.next_due_ms().filter(|due_ms| *due_ms <= now_ms)?;
+        if N != 0 && due_ms == READY_MS {
+            let of_period = self.entries.iter().map(|entry| entry.due_ms).min();
+            due_ms = of_period.filter(|of| *of <= now_ms).unwrap_or(due_ms);
+        }
+        let is_it =
+            |entry: &JobRow<J, H, N>| entry.due_ms == due_ms || Self::due_of(entry) == due_ms;
+        let at = self.entries.iter().position(is_it)?;
         let entry = self.entries.get_mut(at)?;
         // Due by its period, it goes to every link, whatever it owes; else to those it owes alone.
         let pays = entry.due_ms > now_ms;
@@ -484,7 +492,27 @@ impl<J, H, M: DueMoves, P: SeqsGrow, const N: usize> PeriodicJobs<J, H, M, P, N>
         Some(ToLink::Goes(row.id as u32))
     }
 
-    /// Whether the run under way on the thread of the word `runner` passed a link over.
+    /// The put the thread of the word `runner` makes for the job it runs did not go on the link at place
+    /// `at`, though it was given it: another send took the room first. The job owes the link its word as
+    /// if it was passed over, and whether it does: not one its run was never given ([`Self::to_link`]), as
+    /// no group is, nor one past those a job keeps.
+    pub fn fell_short(&self, runner: usize, at: usize) -> bool {
+        let Some(row) = self.run_by(runner) else {
+            return false;
+        };
+        let Held::Runs { ahead, .. } = &row.job else {
+            return false;
+        };
+        if ahead.get().has(at) {
+            return false;
+        }
+        let owed = row.owed.get().with(at, true);
+        row.owed.set(owed);
+        owed.has(at)
+    }
+
+    /// Whether the run under way on the thread of the word `runner` passed a link over, or fell short
+    /// on one.
     pub fn passed_over(&self, runner: usize) -> bool {
         (self.run_by(runner)).is_some_and(|entry| !entry.owes().is_none())
     }
@@ -494,15 +522,14 @@ impl<J, H, M: DueMoves, P: SeqsGrow, const N: usize> PeriodicJobs<J, H, M, P, N>
         self.entries.iter().any(|entry| entry.owes().has(at))
     }
 
-    /// The link at place `at`, whose last turn was the job's of the word `after`, has room at `now_ms`:
-    /// the job whose turn it is of those that owe it is due now, or as its run ends. Whether any was.
-    pub fn come_due(&mut self, at: usize, after: u32, now_ms: u64) -> bool {
+    /// The link at place `at`, whose last turn was the job's of the word `after`, has room: the job whose
+    /// turn it is of those that owe it is due now, or as its run ends. Whether any was.
+    pub fn come_due(&mut self, at: usize, after: u32) -> bool {
         let turn = self.turn_of(at, after, None);
         let Some(entry) = (self.entries.iter_mut()).find(|entry| Some(entry.id) == turn) else {
             return false;
         };
         entry.ready = true;
-        self.room_ms = now_ms;
         self.moves.moved();
         true
     }
@@ -1079,10 +1106,10 @@ mod tests {
         Some((id, went))
     }
 
-    /// The link at place `at` wrote what it held at `now_ms`: whether a job was owed it.
-    fn drain(tickers: &mut Owing, links: &mut [Line], at: usize, now_ms: u64) -> bool {
+    /// The link at place `at` wrote what it held: whether a job was owed it.
+    fn drain(tickers: &mut Owing, links: &mut [Line], at: usize) -> bool {
         links[at].behind = false;
-        tickers.come_due(at, links[at].turn, now_ms)
+        tickers.come_due(at, links[at].turn)
     }
 
     /// Jobs of one period with room for one put at a time are each told in the period: a link's room
@@ -1097,13 +1124,18 @@ mod tests {
         assert_eq!(links[0].told, [1], "it held one still to write");
         assert_eq!(tickers.next_due_ms(), Some(22), "no clock asks again");
         for now_ms in 12..15 {
-            assert!(drain(&mut tickers, &mut links, 0, now_ms));
-            assert_eq!(tickers.next_due_ms(), Some(now_ms));
+            assert!(drain(&mut tickers, &mut links, 0));
+            assert_eq!(tickers.next_due_ms(), Some(READY_MS), "at once");
+            assert_eq!(
+                tickers.next_due_after(now_ms),
+                Some(22),
+                "handed on, it bounds no wait"
+            );
             assert!(run_one(&mut tickers, &mut links, now_ms).is_some());
             assert!(run_one(&mut tickers, &mut links, now_ms).is_none());
         }
         assert_eq!(links[0].told, [1, 2, 3, 4]);
-        assert!(!drain(&mut tickers, &mut links, 0, 15), "none is owed it");
+        assert!(!drain(&mut tickers, &mut links, 0), "none is owed it");
 
         let mut tickers = beats(4);
         let mut links = [Line::default()];
@@ -1135,22 +1167,65 @@ mod tests {
             (&[1][..], &[1, 2, 3][..])
         );
         for (now_ms, id) in [(12, 2), (13, 3)] {
-            assert!(drain(&mut tickers, &mut links, 1, now_ms));
+            assert!(drain(&mut tickers, &mut links, 1));
             let (ran, went) = run_one(&mut tickers, &mut links, now_ms).expect("due");
             assert_eq!(ran, id);
             assert_eq!((went[0], went[2]), (ToLink::Owed, ToLink::NotItsRun));
             assert!(run_one(&mut tickers, &mut links, now_ms).is_none());
         }
-        assert!(
-            !drain(&mut tickers, &mut links, 1, 14),
-            "each was told once"
-        );
+        assert!(!drain(&mut tickers, &mut links, 1), "each was told once");
         assert_eq!(tickers.next_due_ms(), Some(22), "the period stands");
         assert!(links[0].told.is_empty() && tickers.owes_link(0));
 
         tickers.forget_link(0);
         assert!(!tickers.owes_link(0), "a link that ended is owed nothing");
-        assert!(!drain(&mut tickers, &mut links, 0, 15));
+        assert!(!drain(&mut tickers, &mut links, 0));
+    }
+
+    /// A link a run was given and did not take the put is owed it as one passed over is, and the run says
+    /// so; the link's room brings the run that pays, to that link alone. Turned red by a run counted as
+    /// told by the look before its send.
+    #[test]
+    fn a_link_that_did_not_take_the_put_is_owed_it() {
+        let mut tickers = beats(1);
+        assert!(!tickers.fell_short(ME, 0), "no run is under way");
+        let (id, tick) = tickers.take_next_due(11, ME).expect("due");
+        for at in 0..2 {
+            assert_eq!(tickers.to_link(ME, at, false, 0), Some(ToLink::Goes(1)));
+        }
+        assert!(!tickers.passed_over(ME), "CONTROL: given both");
+        assert!(!tickers.fell_short(ME + 1, 1), "not its thread");
+        assert!(!tickers.fell_short(ME, 2), "not given to the run");
+        let past = 16 * 16;
+        assert_eq!(tickers.to_link(ME, past, false, 0), Some(ToLink::Goes(1)));
+        assert!(!tickers.fell_short(ME, past), "past those a job keeps");
+        assert!(!tickers.passed_over(ME), "CONTROL: owes none yet");
+        assert!(tickers.fell_short(ME, 1) && tickers.passed_over(ME));
+        assert!(tickers.rearm(id, tick, true, 11).is_none());
+        assert!(!tickers.owes_link(0) && tickers.owes_link(1));
+        assert!(tickers.come_due(1, 1));
+        let _run = tickers.take_next_due(12, ME).expect("due at once");
+        assert_eq!(tickers.to_link(ME, 0, false, 1), Some(ToLink::NotItsRun));
+        assert_eq!(tickers.to_link(ME, 1, false, 1), Some(ToLink::Goes(1)));
+        assert!(!tickers.passed_over(ME));
+    }
+
+    /// A job due by its period runs before one a link's room made due, whichever row is first, and a job
+    /// that is both runs once, as its period's run does: to every link. Turned red by a link with room for
+    /// a put at a time, whose jobs then hold back the period of one that owes nothing.
+    #[test]
+    fn a_period_is_not_held_back_by_what_is_owed() {
+        let mut tickers = beats(2);
+        let mut links = [Line::default()];
+        while run_one(&mut tickers, &mut links, 11).is_some() {}
+        assert_eq!(links[0].told, [1]);
+        assert!(drain(&mut tickers, &mut links, 0), "job 2 is owed it");
+        let (id, went) = run_one(&mut tickers, &mut links, 22).expect("due");
+        assert_eq!((id, &*went), (1, &[ToLink::Owed][..]), "its period first");
+        let (id, went) = run_one(&mut tickers, &mut links, 22).expect("due");
+        assert_eq!((id, &*went), (2, &[ToLink::Goes(2)][..]));
+        assert!(run_one(&mut tickers, &mut links, 22).is_none(), "both once");
+        assert_eq!(tickers.next_due_ms(), Some(33));
     }
 
     /// A run's puts on one link go as its first did, so a job of several puts pays what it owes in one
@@ -1165,7 +1240,7 @@ mod tests {
         assert_eq!(tickers.to_link(ME, 0, true, 0), Some(ToLink::Owed));
         assert_eq!(tickers.to_link(ME, 0, false, 0), Some(ToLink::Owed));
         assert!(tickers.passed_over(ME) && !tickers.passed_over(ME + 1));
-        assert!(tickers.come_due(0, 0, 12), "room came while it ran");
+        assert!(tickers.come_due(0, 0), "room came while it ran");
         assert!(tickers.rearm(id, tick, true, 13).is_none());
 
         let (id, tick) = tickers.take_next_due(13, ME).expect("due as it ended");
@@ -1178,6 +1253,6 @@ mod tests {
             Some(24),
             "the period it was put back for"
         );
-        assert!(!tickers.come_due(0, 1, 15), "it owes nothing");
+        assert!(!tickers.come_due(0, 1), "it owes nothing");
     }
 }

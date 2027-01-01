@@ -9269,7 +9269,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         at: usize,
         reply: &crate::reply_sink::ReplyRef<'_>,
     ) -> ReplyAdmitted<RowCall<PendingGet<F, P>>> {
-        self.admit_reply_placed(handle, answers, at, None, reply, &mut None)
+        self.admit_reply_placed(handle, answers, at, (None, 0), reply, &mut None)
     }
 
     /// Take what an answer of the kind `answers` names that comes from the face at place `at` to the get
@@ -9371,18 +9371,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// [`Self::admit_reply`] of a reply that came from `member`, the member of the group whose
     /// face is at place `at` that sent it, by the id its JOIN gave; `None` where the engine
-    /// names none. A get narrowed to one node ([`Self::admit_answers_only_of`]) takes only that
-    /// member's replies.
-    #[cfg(all(feature = "storage-profile", feature = "addressed-gets"))]
+    /// names none, and the tag its records are handed under, 0 for a link's peer. A get narrowed to one
+    /// node (`Self::admit_answers_only_of`) takes only that member's replies.
+    #[cfg(feature = "storage-profile")]
     pub fn admit_reply_from(
         &mut self,
         handle: PendingGetHandle,
         answers: GetKind,
         at: usize,
-        member: Option<&[u8]>,
+        from: (Option<&[u8]>, u64),
         reply: &crate::reply_sink::ReplyRef<'_>,
     ) -> ReplyAdmitted<RowCall<PendingGet<F, P>>> {
-        self.admit_reply_placed(handle, answers, at, member, reply, &mut None)
+        self.admit_reply_placed(handle, answers, at, from, reply, &mut None)
     }
 
     /// [`Self::admit_reply_from`] of a reply that holds `taken`, where it does
@@ -9394,7 +9394,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: PendingGetHandle,
         answers: GetKind,
         at: usize,
-        member: Option<&[u8]>,
+        (member, sender): (Option<&[u8]>, u64),
         reply: &crate::reply_sink::ReplyRef<'_>,
         taken: &mut Option<Reserved<RowCall<PendingGet<F, P>>>>,
     ) -> ReplyAdmitted<RowCall<PendingGet<F, P>>> {
@@ -9413,7 +9413,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         else {
             return match self.narrow_get_of(handle) {
                 Some(get) if answers == GetKind::Query => {
-                    self.admit_reply_placed(get, answers, at, member, reply, taken)
+                    self.admit_reply_placed(get, answers, at, (member, sender), reply, taken)
                 }
                 _ => ReplyAdmitted::Dropped,
             };
@@ -9444,7 +9444,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             | crate::reply_hold::Consolidated::Refused(_) => {
                 // The calls of one get never overlap: a reply let through beside one waits for its
                 // end, behind those that wait already ([`Self::take_waiting`]).
-                let after_loss = row.passes_loss();
+                let its = member
+                    .zip(reply.sample_node())
+                    .map(|(member, node)| crate::peer_target::names_node(node, member));
+                let after_loss = row.passes_loss(at, sender, its);
                 if <F::Latch as RowLatch>::OTHER_THREADS {
                     let mut place = match taken.take() {
                         Some(Reserved::Call(call)) => {
@@ -9586,11 +9589,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "storage-profile")]
     #[cold]
     #[inline(never)]
-    pub fn miss_replies(&self, at: usize, member: Option<&[u8]>, node: u64) {
+    pub fn miss_replies(&mut self, at: usize, member: Option<&[u8]>, node: u64, alone: bool) {
         let mut cursor = 0;
-        while let Some((_, row)) = self.next_kept_pending_get(&mut cursor) {
-            if row.owes_from(at, node) && row.answered_by(member) {
-                row.cut(GetFate::Holed);
+        while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
+            if !row.owes_from(at, node) || !row.answered_by(member) {
+                continue;
+            }
+            if let Some(row) = self.kept_pending_get_mut(handle) {
+                row.lose_reply(at, node, alone);
             }
         }
     }
@@ -9804,6 +9810,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
             return Some(LegEnded::Owed);
         }
+        #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+        row.joins_losses(None);
         row.give_fate(row.over());
         row.until = EndedGets::number(ending);
         let of = (row.asked, row.heard);
@@ -9844,6 +9852,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if let Some(row) = self.kept_pending_get_mut(handle).filter(|_| owed) {
             for node in members {
                 let _ = row.owed.set_member(at, node, true);
+            }
+            // A token that answers a snapshot is admitted under no member's tag.
+            #[cfg(feature = "reply-loss-marks")]
+            if row.is_query() {
+                row.owed.mark_losses(at);
             }
         }
         owed
@@ -10340,6 +10353,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if row.fate() != GetFate::Standing {
             return false;
         }
+        #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+        row.joins_losses(None);
         row.give_fate(over(row));
         row.until = EndedGets::number(ending);
         let of = (row.asked, row.heard);
@@ -10483,7 +10498,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let row = self.kept_pending_get(handle)?;
             row.held.set(chain);
             // Each reply that waited says so of itself.
-            row.hands_after_loss(false);
+            row.hands_after_loss(crate::reply_sink::LostBefore::Nothing);
             let call = row.begin()?;
             return Some(WaitingReplies { handle, held, call });
         }

@@ -25,19 +25,21 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use wz_capi_pico::app_transport::{
-    zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
-    zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_drop,
-    zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new,
-    zext_transport_received, zext_transport_storage_t, zext_transport_t, ZEXT_LINK_CLOSED,
-    ZEXT_LINK_DATAGRAM, ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CLOSED,
-    ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP, ZEXT_LINK_OK,
-    ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
+    zext_config_set_transport, zext_datagram_meta_t, zext_link_kind_t, zext_link_result_t,
+    zext_link_t, zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted,
+    zext_transport_closed, zext_transport_drop, zext_transport_event, zext_transport_loan,
+    zext_transport_move, zext_transport_new_in, zext_transport_received,
+    zext_transport_storage_size, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_DATAGRAM,
+    ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE,
+    ZEXT_LINK_GROUP, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN,
+    ZEXT_LINK_WOULD_BLOCK,
 };
 use wz_capi_pico::result::ZEXT_ERR_LINK_FULL;
 use wz_capi_pico::{
     z_config_loan_mut, z_owned_config_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
     Z_CONFIG_LISTEN_KEY, Z_OK,
 };
+use wz_host_test_support::program_storage::ProgramStorage;
 
 use crate::world::{Node, World};
 
@@ -330,7 +332,7 @@ struct Side {
     streams: Weak<Streams>,
     transport: usize,
     /// Where the transport lies, the streams' again once its `drop` runs.
-    storage: *mut zext_transport_storage_t,
+    storage: ProgramStorage,
 }
 
 impl Streams {
@@ -368,7 +370,8 @@ impl Streams {
             }
             index
         };
-        let storage = Box::into_raw(Box::new(zext_transport_storage_t::new()));
+        let storage = ProgramStorage::of(zext_transport_storage_size);
+        let (place, len) = (storage.at(), storage.bytes());
         let side = Box::new(Side {
             streams: Arc::downgrade(self),
             transport: index,
@@ -383,13 +386,13 @@ impl Streams {
             drained: Some(drained),
             drop: Some(dropped),
             datagram_facts: 0,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         // SAFETY: a zeroed owned transport is the gravestone, which the door overwrites; the
         // calls are copied; `config` is the caller's.
         unsafe {
             let owned: *mut zext_owned_transport_t = Box::into_raw(Box::new(core::mem::zeroed()));
-            assert_eq!(zext_transport_new(owned, storage, &calls), Z_OK);
+            assert_eq!(zext_transport_new_in(owned, place, len, &calls), Z_OK);
             self.carried().owned.push(owned as usize);
             assert_eq!(
                 zext_config_set_transport(z_config_loan_mut(config), zext_transport_loan(owned)),
@@ -574,11 +577,10 @@ impl Streams {
         };
         let late: Vec<(End, CString)> = late;
         for (end, at) in late {
-            let event = match self.answer(end, &at, answers) {
-                ZEXT_LINK_OK => ZEXT_LINK_EVENT_CONNECTED,
-                _ => ZEXT_LINK_EVENT_CLOSED,
-            };
-            self.tell(end, event);
+            match self.answer(end, &at, answers) {
+                ZEXT_LINK_OK => self.tell(end, ZEXT_LINK_EVENT_CONNECTED),
+                _ => self.tell_closed(end),
+            }
         }
     }
 
@@ -586,6 +588,13 @@ impl Streams {
     fn tell(&self, end: End, event: wz_capi_pico::app_transport::zext_link_event_t) {
         // SAFETY: a loan of a transport of the streams; a link it no longer holds is refused.
         let _ = unsafe { zext_transport_event(self.loan(end.transport), end.link, event) };
+    }
+
+    /// Tell the session at `end` that its peer closed its link.
+    fn tell_closed(&self, end: End) {
+        // SAFETY: a loan of a transport of the streams; a link it no longer holds is refused.
+        let _ =
+            unsafe { zext_transport_closed(self.loan(end.transport), end.link, core::ptr::null()) };
     }
 
     /// The session at `dial` dials `locator`, answered as the test stated.
@@ -758,7 +767,7 @@ impl Streams {
     pub(crate) fn end_bare(&self, link: zext_link_t) {
         let end = self.bare_end(link);
         self.carried().bare.retain(|bare| *bare != end);
-        self.tell(end, ZEXT_LINK_EVENT_CLOSED);
+        self.tell_closed(end);
     }
 
     /// Carry `bytes` from `from` to the other end of its stream: what the send answers.
@@ -784,7 +793,7 @@ impl Streams {
                 carried.unanswered.swap_remove(at);
                 carried.count(from, bytes.len());
                 drop(carried);
-                self.tell(from, ZEXT_LINK_EVENT_CLOSED);
+                self.tell_closed(from);
                 return ZEXT_LINK_OK;
             }
         }
@@ -840,8 +849,8 @@ impl Streams {
                     last.is_some()
                 };
                 if ended {
-                    self.tell(to, ZEXT_LINK_EVENT_CLOSED);
-                    self.tell(from, ZEXT_LINK_EVENT_CLOSED);
+                    self.tell_closed(to);
+                    self.tell_closed(from);
                 }
                 ZEXT_LINK_OK
             }
@@ -890,6 +899,12 @@ impl Streams {
     /// `zext_transport_received` answers.
     fn hand(&self, to: End, bytes: &[u8], source: Option<&CStr>) -> wz_capi_pico::ZResult {
         let loan = self.loan(to.transport);
+        let meta = source.map(|source| zext_datagram_meta_t {
+            struct_size: core::mem::size_of::<zext_datagram_meta_t>(),
+            source: source.as_ptr(),
+            destination: core::ptr::null(),
+            iface: core::ptr::null(),
+        });
         DELIVERING.with(|delivering| delivering.set(true));
         // SAFETY: a loan of a transport of the streams, and bytes and an address valid for the call.
         let taken = unsafe {
@@ -898,7 +913,7 @@ impl Streams {
                 to.link,
                 bytes.as_ptr(),
                 bytes.len(),
-                source.map_or(core::ptr::null(), CStr::as_ptr),
+                meta.as_ref().map_or(core::ptr::null(), core::ptr::from_ref),
             )
         };
         DELIVERING.with(|delivering| delivering.set(false));
@@ -956,7 +971,7 @@ impl Streams {
                     self.hand(to, &bytes, source.as_deref()) == ZEXT_ERR_LINK_FULL
                 }
                 Arrival::Closed => {
-                    self.tell(to, ZEXT_LINK_EVENT_CLOSED);
+                    self.tell_closed(to);
                     false
                 }
             };
@@ -1047,7 +1062,7 @@ impl Streams {
                     let taken = self.hand(to, &bytes, source.as_deref());
                     assert_ne!(taken, ZEXT_ERR_LINK_FULL, "room for what is under way");
                 }
-                Arrival::Closed => self.tell(to, ZEXT_LINK_EVENT_CLOSED),
+                Arrival::Closed => self.tell_closed(to),
             }
         }
     }
@@ -1095,7 +1110,7 @@ impl Streams {
             }
             // SAFETY: a loan of a transport of the streams; a link it no longer holds is refused.
             let _ = unsafe {
-                zext_transport_event(self.loan(peer.transport), peer.link, ZEXT_LINK_EVENT_CLOSED)
+                zext_transport_closed(self.loan(peer.transport), peer.link, core::ptr::null())
             };
         }
     }
@@ -1128,7 +1143,7 @@ impl Streams {
         for end in streams.iter().flatten() {
             // SAFETY: a loan of a transport of the streams; a link it no longer holds is refused.
             let _ = unsafe {
-                zext_transport_event(self.loan(end.transport), end.link, ZEXT_LINK_EVENT_CLOSED)
+                zext_transport_closed(self.loan(end.transport), end.link, core::ptr::null())
             };
         }
     }
@@ -1265,10 +1280,7 @@ unsafe extern "C" fn drained(context: *mut c_void, link: zext_link_t) {
 }
 
 unsafe extern "C" fn dropped(context: *mut c_void) {
-    // SAFETY: the context and the storage the streams made with `Box::into_raw`, each let go of
-    // once, by the transport's last reference, whose `drop` gives the storage back.
-    unsafe {
-        let side = Box::from_raw(context.cast::<Side>());
-        drop(Box::from_raw(side.storage));
-    }
+    // SAFETY: the context the streams made with `Box::into_raw`, let go of once, by the transport's
+    // last reference, whose `drop` gives the storage in it back.
+    drop(unsafe { Box::from_raw(context.cast::<Side>()) });
 }

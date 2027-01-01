@@ -502,8 +502,9 @@ pub(super) type Reserved<Abi> = wz_session_core::session_tables::Reserved<
     wz_session_core::row_callback::RowCall<super::CoopGet<Abi>>,
 >;
 
-/// Admit `reply`, come from the face at place `at` (and from `member` of the group there, where
-/// the engine names the member a group's reply came from), to the get `get` names, of the kind
+/// Admit `reply`, come from the face at place `at` (and `from` the member of the group there, where
+/// the engine names the member a group's reply came from, and the tag of its records, 0 for a link's
+/// peer), to the get `get` names, of the kind
 /// `answers`, under the tables' key gate where that is a query, the get's standing, that face's
 /// leg, its gate and its consolidation (`SessionTables::admit_reply`, the one admission): the call
 /// begun on its row for a reply let through, to make once the session is let go of; none for one
@@ -517,18 +518,18 @@ fn admit_to<Abi: EngineCallbacks>(
     get: PendingGetHandle,
     answers: GetKind,
     at: usize,
-    member: Option<&[u8]>,
+    from: (Option<&[u8]>, u64),
     reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     #[cfg(wz_leaves_answers)] taken: &mut Option<Reserved<Abi>>,
 ) -> wz_session_core::session_tables::ReplyAdmitted<GetCall<Abi>> {
     use wz_session_core::session_tables::ReplyAdmitted;
     #[cfg(wz_leaves_answers)]
-    let admitted = tables.admit_reply_placed(get, answers, at, member, reply, taken);
-    #[cfg(all(wz_group_senders, not(wz_leaves_answers)))]
-    let admitted = tables.admit_reply_from(get, answers, at, member, reply);
-    #[cfg(not(any(wz_group_senders, wz_leaves_answers)))]
+    let admitted = tables.admit_reply_placed(get, answers, at, from, reply, taken);
+    #[cfg(all(any(wz_group_senders, feature = "advanced"), not(wz_leaves_answers)))]
+    let admitted = tables.admit_reply_from(get, answers, at, from, reply);
+    #[cfg(not(any(wz_group_senders, feature = "advanced", wz_leaves_answers)))]
     let admitted = {
-        let _ = member;
+        let _ = from;
         tables.admit_reply(get, answers, at, reply)
     };
     match admitted {
@@ -620,6 +621,7 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
     pub(super) fn admit(
         &mut self,
         #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
+        tag: u64,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
         #[cfg(wz_leaves_answers)] taken: &mut Option<Reserved<Abi>>,
     ) -> wz_session_core::session_tables::ReplyAdmitted<GetCall<Abi>> {
@@ -638,7 +640,7 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
             get,
             GetKind::Query,
             self.at,
-            member,
+            (member, tag),
             reply,
             #[cfg(wz_leaves_answers)]
             taken,
@@ -4168,7 +4170,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             get,
             GetKind::Query,
             LOCAL_PLACE,
-            None,
+            (None, 0),
             reply,
             #[cfg(wz_leaves_answers)]
             &mut None,
@@ -4202,7 +4204,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             get,
             GetKind::Query,
             ROUTER_PLACE,
-            None,
+            (None, 0),
             reply,
             #[cfg(wz_leaves_answers)]
             &mut None,
@@ -4459,7 +4461,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             get,
             GetKind::Snapshot,
             at,
-            None,
+            (None, 0),
             reply,
             #[cfg(wz_leaves_answers)]
             taken,

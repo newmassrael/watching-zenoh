@@ -1,0 +1,8 @@
+summary = '''
+`zext_instance_keyer_from_descriptor_set_in` is the name of the door that was
+`zext_instance_keyer_from_descriptor_set`: its storage is the program's, as with every other door named so. Its
+arguments and answers are what they were.
+'''
+change = "break"
+reason = '''the owner approved this function on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

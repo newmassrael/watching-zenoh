@@ -247,7 +247,8 @@ pub(super) fn drawn_schedules_of_the_host(test: impl Fn() + Sync + Send + 'stati
 }
 
 /// [`in_one_order_of`] the first seed's world.
-/// Built where its users are (`close_told::calls::orders`, `local_query::searches`).
+/// Built where its users are (`close_told::calls::orders`, `local_query::searches`,
+/// `group_congested::laid`).
 #[cfg(all(
     feature = "listen",
     feature = "model",
@@ -256,6 +257,15 @@ pub(super) fn drawn_schedules_of_the_host(test: impl Fn() + Sync + Send + 'stati
     feature = "threads",
     any(
         feature = "local-queryable",
+        all(
+            wz_lays_on_groups,
+            not(wz_put_marks),
+            feature = "app-transport",
+            feature = "lease-beside-read",
+            feature = "link-facts",
+            feature = "liveliness",
+            feature = "push"
+        ),
         all(
             feature = "app-transport",
             feature = "declare",
@@ -280,6 +290,16 @@ pub(super) fn in_one_order<T: Send + 'static>(test: impl FnOnce(&Sim) -> T + Sen
     feature = "threads",
     any(
         all(feature = "query", feature = "local-queryable"),
+        all(
+            wz_lays_on_groups,
+            not(wz_put_marks),
+            feature = "app-transport",
+            feature = "lease-beside-read",
+            feature = "link-facts",
+            feature = "liveliness",
+            feature = "push",
+            feature = "query"
+        ),
         all(
             feature = "app-transport",
             feature = "declare",
@@ -2894,6 +2914,14 @@ pub(super) fn room_for_one_write(peer: SocketAddr) {
     WORLD.with(World::net).state().one_write.insert(peer);
 }
 
+/// Withhold the room of the streams to `peer` on this thread's world, as [`Sim::withhold_room`]
+/// does, where no borrow of the simulation reaches: inside what a test set beside a look of the
+/// session's (`Takes::after_bring_up`), as a link that is full as soon as it is up.
+#[cfg(all(feature = "push", wz_tokens_first))]
+pub(super) fn room_gone(peer: SocketAddr) {
+    WORLD.with(World::net).state().withheld.insert(peer);
+}
+
 /// Give back the room [`Sim::withhold_room`] withheld from the streams to `peer` on this thread's
 /// world, where no borrow of the simulation reaches: inside what a test set beside a wait
 /// (`Sim::beside_withheld_room`), as a peer that starts reading again while a sender waits.
@@ -2997,7 +3025,7 @@ pub(super) fn datagram_sockets_at(host: IpAddr) -> usize {
         not(wz_runtime_link_owes)
     ),
     all(
-        feature = "gossip",
+        any(feature = "gossip", all(wz_tokens_first, feature = "listen")),
         feature = "push",
         feature = "threads",
         feature = "model",
@@ -8136,7 +8164,7 @@ impl Sim {
             feature = "push",
             feature = "query",
             feature = "queryable",
-            feature = "threads",
+            any(feature = "threads", feature = "link-facts"),
             feature = "udp-listen"
         ),
         all(

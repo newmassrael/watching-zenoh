@@ -1,0 +1,8 @@
+summary = '''
+`zext_interface_after_answer` with `ZEXT_AFTER_ANSWER_LINK` stands for the link of a query in a session that
+routes for other nodes too. Before, it refused every such session's with `ZEXT_ERR_UNSUPPORTED`. It still
+answers that, with link zero, for a query no link brought, one that a session's router handed it among them.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a function serves a session of every role alike, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"

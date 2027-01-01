@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `wz_dissect_live_field_values_asked` and `wz_dissect_live_row_facts_limited`
+//! `wz_dissect_live_field_values_since` and `wz_dissect_live_row_facts_since`
 //! across the boundary.
 //!
 //! What a limit keeps of a value, and which message a question is of, is held in
 //! `wz-capture` (`value_limit_tests`). Here is what the boundary adds: the
-//! questions as raw memory, a caller's bug as a code, and the older doors as
-//! these ones with no limit.
+//! questions as raw memory, a caller's bug as a code, and a limit of 0 as none.
 
 use super::*;
 
@@ -47,7 +46,7 @@ fn asked(
     let declarations = CString::new(DECLARATIONS).expect("no NUL");
     let mut out: *mut c_char = core::ptr::null_mut();
     let rc = unsafe {
-        wz_dissect_live_field_values_asked(
+        wz_dissect_live_field_values_since(
             handle,
             declarations.as_ptr(),
             c"".as_ptr(),
@@ -81,7 +80,7 @@ fn limited(
     let mut doc = vec![0u8; 1 << 20];
     let mut needed = 0usize;
     let rc = unsafe {
-        wz_dissect_live_row_facts_limited(
+        wz_dissect_live_row_facts_since(
             handle,
             capture.as_ptr(),
             capture.len(),
@@ -132,22 +131,14 @@ fn the_value_question_layout_is_pinned() {
 }
 
 #[test]
-fn questions_with_no_key_and_no_limit_are_the_path_door() {
+fn a_question_reads_its_own_key_and_a_limit_cuts_its_value() {
     let handle = replayed(&capture());
-    // A handle of its own: asked second on one, the same question goes on from the
-    // first and its window says so.
-    let other = replayed(&capture());
-    assert_eq!(
-        asked(handle, &[("$.temp", None), ("$.name", None)], 0),
-        Ok(call_field_values(
-            other,
-            DECLARATIONS,
-            "",
-            "$.temp\n$.name",
-            0
-        ))
+    let whole = asked(handle, &[("$.temp", None), ("$.name", None)], 0).expect("a document");
+    assert_eq!(whole.matches("\"type\":\"number\"").count(), 2, "{whole}");
+    assert!(
+        whole.contains("\"abcdef\"") && !whole.contains("\"cut\""),
+        "{whole}"
     );
-    unsafe { wz_dissect_live_close(other) };
     let cut = asked(
         handle,
         &[("$.temp", Some("demo/other")), ("$.name", Some("demo/*"))],
@@ -183,7 +174,7 @@ fn a_question_list_that_is_the_callers_bug_is_refused() {
     let call = |questions: *const WzDissectValueQuestion, count: usize| {
         let mut out: *mut c_char = core::ptr::null_mut();
         let rc = unsafe {
-            wz_dissect_live_field_values_asked(
+            wz_dissect_live_field_values_since(
                 handle,
                 c"".as_ptr(),
                 c"".as_ptr(),
@@ -217,30 +208,10 @@ fn a_question_list_that_is_the_callers_bug_is_refused() {
 }
 
 #[test]
-fn row_facts_with_no_limit_are_the_flagged_door_and_one_cuts_the_values() {
+fn row_facts_with_no_limit_are_whole_and_one_cuts_the_values() {
     let pcap = capture();
-    let (flagged, handle) = (replayed(&pcap), replayed(&pcap));
-    let declarations = CString::new(DECLARATIONS).expect("no NUL");
-    let mut doc = vec![0u8; 1 << 20];
-    let mut needed = 0usize;
-    let rc = unsafe {
-        wz_dissect_live_row_facts_since_flagged(
-            flagged,
-            pcap.as_ptr(),
-            pcap.len(),
-            declarations.as_ptr(),
-            0,
-            0,
-            0,
-            doc.as_mut_ptr(),
-            doc.len(),
-            &mut needed,
-        )
-    };
-    assert_eq!(rc, WZ_DISSECT_OK);
-    doc.truncate(needed);
-    let whole = wz_capture::cbor_of_json::json_of_cbor(&doc).expect("one item");
-    assert_eq!(limited(handle, &pcap, 0), Ok(whole.clone()));
+    let handle = replayed(&pcap);
+    let whole = limited(handle, &pcap, 0).expect("a document");
     assert!(whole.contains("abcdef"), "{whole}");
     assert!(!whole.contains("\"cut\""), "{whole}");
 
@@ -251,8 +222,5 @@ fn row_facts_with_no_limit_are_the_flagged_door_and_one_cuts_the_values() {
         limited(core::ptr::null_mut(), &pcap, 3),
         Err(WZ_DISSECT_ERR_INVALID_ARG)
     );
-    unsafe {
-        wz_dissect_live_close(flagged);
-        wz_dissect_live_close(handle);
-    }
+    unsafe { wz_dissect_live_close(handle) };
 }

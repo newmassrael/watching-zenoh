@@ -51,11 +51,12 @@ use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use crate::abi::z_moved_config_t;
 use crate::app_transport::{
     transport_of, zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
-    zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_drop,
-    zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new,
-    zext_transport_received, zext_transport_storage_t, zext_transport_t, ZEXT_LINK_CLOSED,
-    ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK,
-    ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
+    zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted,
+    zext_transport_closed, zext_transport_drop, zext_transport_event, zext_transport_loan,
+    zext_transport_move, zext_transport_new_in, zext_transport_received,
+    zext_transport_storage_size, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_EVENT_CONNECTED,
+    ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN,
+    ZEXT_LINK_WOULD_BLOCK,
 };
 use crate::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
 use crate::result::{ZResult, ZEXT_ERR_LINK_FULL, Z_OK};
@@ -71,6 +72,7 @@ use crate::{
 };
 #[cfg(feature = "entropy-source")]
 use std::sync::atomic::{AtomicU64, Ordering};
+use wz_host_test_support::program_storage::ProgramStorage;
 use wz_host_test_support::still_clock::StillClock;
 
 /// What a world carries: the locator its listening session listens on and every other session
@@ -695,8 +697,7 @@ impl World {
     fn give_entropy(&self, config: *mut crate::z_loaned_config_t, seed: u64, index: usize) {
         use crate::entropy::{
             zext_config_set_entropy, zext_entropy_drop, zext_entropy_loan, zext_entropy_move,
-            zext_entropy_new, zext_entropy_storage_t, zext_entropy_t, zext_owned_entropy_t,
-            ZEXT_ENTROPY_STORAGE_SIZE,
+            zext_entropy_new_in, zext_entropy_storage_size, zext_entropy_t, zext_owned_entropy_t,
         };
         let source = Box::new(WorldEntropy {
             // A xorshift state is never zero.
@@ -711,14 +712,13 @@ impl World {
         };
         // The source lies past every session that draws from it, in a storage the world never
         // takes back.
-        let storage = Box::leak(Box::new(zext_entropy_storage_t {
-            _opaque: [0; ZEXT_ENTROPY_STORAGE_SIZE / 8],
-        }));
+        let storage = ProgramStorage::leaked(zext_entropy_storage_size);
         // SAFETY: a null handle of this frame, which the source is made in; the calls, which the
         // library copies; and the config the caller holds loaned.
         unsafe {
             let mut owned: zext_owned_entropy_t = core::mem::zeroed();
-            assert_eq!(zext_entropy_new(&mut owned, storage, &calls), Z_OK);
+            let made = zext_entropy_new_in(&mut owned, storage.at(), storage.bytes(), &calls);
+            assert_eq!(made, Z_OK);
             assert_eq!(
                 zext_config_set_entropy(config, zext_entropy_loan(&owned)),
                 Z_OK,
@@ -785,14 +785,16 @@ impl World {
     /// when on every dial of the world reaches it, or failed.
     pub(crate) fn report_listen(&self, up: bool) {
         let late = self.state().late.take().expect("a listener under way");
-        let event = if up {
-            ZEXT_LINK_EVENT_CONNECTED
-        } else {
-            ZEXT_LINK_EVENT_CLOSED
-        };
+        let loan = self.loan(late.transport);
         // SAFETY: a loan of the world's transport, made with the world's lock let go, as a report
         // may run the session's own code.
-        let told = unsafe { zext_transport_event(self.loan(late.transport), late.link, event) };
+        let told = unsafe {
+            if up {
+                zext_transport_event(loan, late.link, ZEXT_LINK_EVENT_CONNECTED)
+            } else {
+                zext_transport_closed(loan, late.link, core::ptr::null())
+            }
+        };
         assert_eq!(told, Z_OK, "the transport takes the report");
         if up {
             self.state().listener = Some(late);
@@ -917,7 +919,7 @@ impl World {
     }
 
     /// The program reports the dial it answered as under way refused, as a program whose connect
-    /// the network refused does (`zext_transport_failed`).
+    /// the network refused does (`zext_transport_closed`).
     pub(crate) fn report_dial_refused(&self) {
         use crate::link_cause::{zext_link_cause_t, ZEXT_LINK_CAUSE_REFUSED};
         let late = self.state().late_dial.take().expect("a dial under way");
@@ -929,13 +931,7 @@ impl World {
         };
         // SAFETY: a loan of the world's transport, made with the world's lock let go, and a whole
         // cause of this frame.
-        let told = unsafe {
-            crate::app_transport::zext_transport_failed(
-                self.loan(late.transport),
-                late.link,
-                &cause,
-            )
-        };
+        let told = unsafe { zext_transport_closed(self.loan(late.transport), late.link, &cause) };
         assert_eq!(told, Z_OK, "the transport takes the report");
     }
 
@@ -1186,22 +1182,15 @@ impl World {
                         reserved: [0; 3],
                         native: 104,
                     };
-                    crate::app_transport::zext_transport_failed(
-                        self.loan(end.transport),
-                        end.link,
-                        &cause,
-                    )
+                    zext_transport_closed(self.loan(end.transport), end.link, &cause)
                 }
                 Fault::Closed => {
-                    zext_transport_event(self.loan(end.transport), end.link, ZEXT_LINK_EVENT_CLOSED)
+                    zext_transport_closed(self.loan(end.transport), end.link, core::ptr::null())
                 }
             };
             if let Some(peer) = peer {
-                let _ = zext_transport_event(
-                    self.loan(peer.transport),
-                    peer.link,
-                    ZEXT_LINK_EVENT_CLOSED,
-                );
+                let _ =
+                    zext_transport_closed(self.loan(peer.transport), peer.link, core::ptr::null());
             }
         }
     }
@@ -1406,16 +1395,17 @@ impl World {
             drained: Some(drained),
             drop: Some(dropped),
             datagram_facts: 0,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         let owned = Box::into_raw(Box::new(zext_owned_transport_t {
             handle: core::ptr::null_mut(),
         }));
         // The world's transports stand until the process ends: their storages are let be.
-        let storage = Box::leak(Box::new(zext_transport_storage_t::new()));
+        let storage = ProgramStorage::leaked(zext_transport_storage_size);
         // SAFETY: a place of the world's own, a storage nothing else is given, and the calls,
         // which the transport copies.
-        assert_eq!(unsafe { zext_transport_new(owned, storage, &calls) }, Z_OK);
+        let made = unsafe { zext_transport_new_in(owned, storage.at(), storage.bytes(), &calls) };
+        assert_eq!(made, Z_OK);
         state.transports.push(ProgramRef(owned));
         (index, owned)
     }
@@ -1648,7 +1638,7 @@ impl World {
         if let Some(peer) = peer {
             // SAFETY: a loan of the world's transport; a link it no longer holds is refused.
             let _ = unsafe {
-                zext_transport_event(self.loan(peer.transport), peer.link, ZEXT_LINK_EVENT_CLOSED)
+                zext_transport_closed(self.loan(peer.transport), peer.link, core::ptr::null())
             };
         }
     }

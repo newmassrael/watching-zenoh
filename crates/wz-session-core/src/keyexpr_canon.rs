@@ -379,10 +379,10 @@ pub fn keyexpr_includes_as_canon(superset: &str, subset: &str) -> bool {
 #[cold]
 #[inline(never)]
 fn includes_by_form(superset: &str, subset: &str) -> bool {
-    let mut room = [0u8; caps::MAX_KEYEXPR_BYTES];
+    let mut room = core::mem::MaybeUninit::<[u8; caps::MAX_KEYEXPR_BYTES]>::uninit();
     match canonize_parts_as(
         &[superset.as_bytes()],
-        &mut room,
+        crate::bounded::zeroed_room(&mut room),
         KeyexprDialect::Pico,
         PartsForm::Canonized,
     ) {

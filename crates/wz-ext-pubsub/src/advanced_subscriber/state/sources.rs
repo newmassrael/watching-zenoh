@@ -33,11 +33,17 @@ type Generation = u32;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Generation;
 
+/// The most rows that lie in the subscriber's own part.
+const PART_ROWS: usize = 16;
+
+/// Whether a subscriber of the build may order more sources than its own part has rows.
+const MANY_SOURCES: bool = caps::MAX_ADVANCED_SOURCES > PART_ROWS;
+
 /// The rows that lie in the subscriber's own part: every one of a build that orders few sources.
-pub(crate) const OWN_ROWS: usize = if caps::MAX_ADVANCED_SOURCES < 16 {
-    caps::MAX_ADVANCED_SOURCES
+pub(crate) const OWN_ROWS: usize = if MANY_SOURCES {
+    PART_ROWS
 } else {
-    16
+    caps::MAX_ADVANCED_SOURCES
 };
 
 /// The most blocks the rows past [`OWN_ROWS`] lie in: none in a build that orders no more.

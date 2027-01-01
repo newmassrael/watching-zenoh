@@ -21,10 +21,10 @@ use wz_session_core::write_failure::{self, WriteFailure};
 use crate::link_cause::zext_cause_kind_t;
 use crate::result::{
     ZResult, ZEXT_ERR_CLOSE_PENDING, ZEXT_ERR_SESSION_CLOSING, ZEXT_ERR_SESSION_NOT_STARTED,
-    Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED,
+    Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED,
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// The parts of a record: its number, the links it failed on, the system's number, and the code, the kind
 /// and the slot in one.
@@ -174,8 +174,6 @@ pub struct zext_call_cause_t {
     /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
-    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
-    pub reserved_size: [u8; 8 - size_of::<usize>()],
     /// How many calls failed on the thread, wrapping.
     pub serial: u32,
     /// The system's own number for it, 0 for none.
@@ -194,28 +192,27 @@ pub struct zext_call_cause_t {
 
 // The layout `zext.h` declares, the same on every target.
 const _: () = {
-    use core::mem::offset_of;
-    assert!(offset_of!(zext_call_cause_t, serial) == 8);
-    assert!(offset_of!(zext_call_cause_t, native) == 12);
-    assert!(offset_of!(zext_call_cause_t, links_failed) == 16);
-    assert!(offset_of!(zext_call_cause_t, result) == 20);
-    assert!(offset_of!(zext_call_cause_t, kind) == 21);
-    assert!(offset_of!(zext_call_cause_t, slot) == 22);
-    assert!(size_of::<zext_call_cause_t>() == 24);
+    use core::mem::{offset_of, size_of};
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_call_cause_t, serial) == WORD);
+    assert!(offset_of!(zext_call_cause_t, native) == 4 + WORD);
+    assert!(offset_of!(zext_call_cause_t, links_failed) == 8 + WORD);
+    assert!(offset_of!(zext_call_cause_t, result) == 12 + WORD);
+    assert!(offset_of!(zext_call_cause_t, kind) == 13 + WORD);
+    assert!(offset_of!(zext_call_cause_t, slot) == 14 + WORD);
+    assert!(offset_of!(zext_call_cause_t, reserved) == 15 + WORD);
+    assert!(size_of::<zext_call_cause_t>() == 16 + WORD);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first. The base is the whole struct: no program was sized
 // before any of its fields.
-unsafe impl SizedOut for zext_call_cause_t {
-    const BASE: usize = size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_call_cause_t);
 
 impl zext_call_cause_t {
     /// `failure` in a struct of this build's size.
     fn of(failure: Failure) -> Self {
         Self {
             struct_size: size_of::<Self>(),
-            reserved_size: [0; 8 - size_of::<usize>()],
             serial: failure.serial,
             native: failure.why.native,
             links_failed: failure.why.links_failed,
@@ -231,7 +228,7 @@ impl zext_call_cause_t {
 /// Write why the last call that failed on the calling thread failed into `out`.
 ///
 /// `Z_OK`, `out` written no further than its `struct_size`, also where no call failed, which reads
-/// `result` 0; `Z_ERR_NULL` for a NULL `out`; `Z_EINVAL` for a `struct_size` short of the struct.
+/// `result` 0; `Z_ERR_NULL` for a NULL `out`; `Z_EINVAL` for a `struct_size` short of the base.
 /// None of its answers is written to the record.
 ///
 /// # Safety
@@ -273,6 +270,16 @@ pub(crate) fn because(code: ZResult, why: Why) -> ZResult {
         .to_words(),
     );
     code
+}
+
+/// `Z_EINVAL`, the answer of an export over `len` bytes of the program's of which it takes `need`: told
+/// as storage that many bytes short.
+#[cold]
+#[inline(never)]
+pub(crate) fn short_storage(need: usize, len: usize) -> ZResult {
+    let mut why = Why::of(LinkCauseKind::ShortStorage);
+    why.native = i32::try_from(need.saturating_sub(len)).unwrap_or(i32::MAX);
+    because(Z_EINVAL, why)
 }
 
 /// What an export that answers nothing came to: the reason noted of a refusal of it is no later
@@ -425,7 +432,7 @@ pub(crate) unsafe fn let_go_at_unload() {
 pub(crate) mod tests {
     use super::*;
     use crate::ffi::{guarded, InCallback};
-    use crate::result::{Z_EINVAL, Z_ERR_NULL};
+    use crate::result::Z_ERR_NULL;
     use crate::sized::a_short_struct_is_refused_untouched;
     use wz_session_core::write_failure::in_callback;
 
@@ -470,6 +477,32 @@ pub(crate) mod tests {
             assert_eq!(serial(Z_ERR_TRANSPORT_TX_FAILED), 3);
             assert_eq!(last().why, Why::of(LinkCauseKind::Other));
         });
+    }
+
+    /// Holds `answers` and `short` of a library, by which the body of its export runs and answers for
+    /// storage too short, to the record: one failure of the call, told as storage a byte short where a
+    /// byte is missing, and short of more bytes than the number holds as the most it does.
+    pub(crate) fn a_short_storage_is_told_by_its_bytes(
+        answers: Runs,
+        short: fn(usize, usize) -> ZResult,
+    ) {
+        in_callback(|| {
+            for (at, (need, len, told)) in
+                (1..).zip([(64, 63, 1), (64, 0, 64), (usize::MAX, 0, i32::MAX)])
+            {
+                assert_eq!(answers(&mut || short(need, len)), Z_EINVAL);
+                let failure = last();
+                assert_eq!((failure.result, failure.serial), (Z_EINVAL, at));
+                assert_eq!(failure.why.kind, LinkCauseKind::ShortStorage);
+                assert_eq!(failure.why.native, told, "{len} bytes of {need}");
+            }
+        });
+    }
+
+    /// Turned red by the bytes told being the storage's or the object's, or by a number that wraps.
+    #[test]
+    fn short_storage_is_told_with_how_many_bytes_it_lacks() {
+        a_short_storage_is_told_by_its_bytes(|body| guarded(body), short_storage);
     }
 
     /// The core's own calls count an export with the call it is called for. Turned red by a step

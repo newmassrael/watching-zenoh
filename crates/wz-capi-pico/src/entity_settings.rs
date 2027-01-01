@@ -21,7 +21,7 @@ use crate::result::{
     ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED,
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 use wz_capi_port::{ChangeRefusal, EntitySettings, SessionApi, SettingsChange};
 use wz_session_core::locality::Locality;
 
@@ -41,8 +41,7 @@ const SETTINGS_KNOWN: u32 = ZEXT_ENTITY_SETTINGS_COMPLETE | ZEXT_ENTITY_SETTINGS
 /// read them, in a struct the program sized (`crate::sized`, `crate::sized_in`). The members are
 /// bytes, as wide on every target, since a byte of a program's `bool` that is neither 0 nor 1 is no
 /// Rust `bool` and zenoh-pico's `z_locality_t` is as wide as the target's enums. `reserved` is
-/// zero; it keeps the struct free of padding on every target, so a member a later library adds
-/// lies past the bytes of this one.
+/// zero, and keeps the struct free of padding on every target.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct zext_entity_settings_t {
@@ -61,19 +60,12 @@ pub struct zext_entity_settings_t {
     pub reserved: [u8; 2],
 }
 
-/// The bytes every program's settings have: the whole of this struct.
-const SETTINGS_BASE: usize = core::mem::size_of::<zext_entity_settings_t>();
-
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_entity_settings_t {
-    const BASE: usize = SETTINGS_BASE;
-}
+crate::sized::sized_out!(unsafe zext_entity_settings_t as zext_entity_settings_written);
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values: nothing
 // stated.
-unsafe impl crate::sized_in::SizedIn for zext_entity_settings_t {
-    const BASE: usize = SETTINGS_BASE;
-}
+crate::sized_in::sized_in!(unsafe zext_entity_settings_t, reserved: [reserved]);
 
 /// What a kind of entity has of the settings, which its doors read and change it by.
 #[derive(Clone, Copy, Debug)]
@@ -231,7 +223,7 @@ unsafe fn set_settings(
 
 /// Write the settings of `subscriber` into `out`: its allowed origin, as a change last left it,
 /// stated alone. `Z_OK`; `Z_ERR_NULL` for a null `subscriber` or `out`; `Z_EINVAL` for a
-/// `struct_size` short of the struct and for a liveliness subscriber, which has no such settings;
+/// `struct_size` short of the base and for a liveliness subscriber, which has no such settings;
 /// `Z_ERR_ENTITY_UNKNOWN` for a subscriber whose declaration no longer stands;
 /// `Z_ERR_SESSION_CLOSED` for one of a closed session; `ZEXT_ERR_UNSUPPORTED` from an engine that
 /// reads no standing entity's settings. Nothing is written when refused.
@@ -253,7 +245,7 @@ pub unsafe extern "C" fn zext_subscriber_get_settings(
 /// subscriber from every peer it was declared to, under its id, and it hears its session alone; one
 /// that admits them again declares it to them under the same id. Refused, the subscriber left as
 /// it was: `Z_ERR_NULL` for a null `subscriber` or `settings`; `Z_EINVAL` for a `struct_size`
-/// short of the struct, a completeness stated, an origin `z_locality_t` does not name, and a
+/// short of the base, a completeness stated, an origin `z_locality_t` does not name, and a
 /// liveliness subscriber; `ZEXT_ERR_UNSUPPORTED` for a member this library does not have (a bit of
 /// `stated`, a reserved byte or a byte past its struct that is not zero), for an origin admitting
 /// the session's own samples alone in a build that delivers none (`local-subscriber`), which takes
@@ -321,6 +313,18 @@ mod tests {
             stated,
             ..zext_entity_settings_t::default()
         }
+    }
+
+    /// The doors read the settings no further than their size, and refuse a reserved byte set. Turned
+    /// red by a change made of a reserved byte.
+    #[test]
+    fn the_settings_are_read_no_further_than_their_size() {
+        crate::sized_in::the_size_rule_holds::<zext_entity_settings_t>(&stating(0), Z_OK, |at| {
+            // SAFETY: the rule's buffers hold their `struct_size` bytes.
+            unsafe { crate::sized_in::read_in(at) }
+                .and_then(|settings| change_of(&settings, kind(true, true)))
+                .map_or_else(|code| code, |_| Z_OK)
+        });
     }
 
     /// A kind with a completeness, or without, that hears the session's own traffic or not, as
@@ -434,7 +438,7 @@ mod tests {
         );
     }
 
-    /// Refused changes: a bit or a reserved byte this library does not have, a completeness of a
+    /// Refused changes: a bit this library does not have, a completeness of a
     /// kind without one, an origin no value of `z_locality_t` names, and one of the session's own
     /// traffic alone where the build hands the kind none, where the origin of everyone is taken as
     /// the peers' alone; each is taken as it is where the build does. Turned red by a change that
@@ -445,12 +449,6 @@ mod tests {
             change_of(&stating(1 << 31), kind(true, true)),
             Err(ZEXT_ERR_UNSUPPORTED),
             "a bit past the members"
-        );
-        let mut reserved = stating(0);
-        reserved.reserved[1] = 1;
-        assert_eq!(
-            change_of(&reserved, kind(true, true)),
-            Err(ZEXT_ERR_UNSUPPORTED)
         );
         assert_eq!(
             change_of(&stating(ZEXT_ENTITY_SETTINGS_COMPLETE), kind(false, true)),
@@ -693,7 +691,7 @@ mod tests {
                 Z_EINVAL
             );
             let mut short = remote;
-            short.struct_size = SETTINGS_BASE - 1;
+            short.struct_size = crate::struct_bases::zext_entity_settings_t - 1;
             assert_eq!(zext_subscriber_set_settings(sub, &short), Z_EINVAL);
 
             let mut read = stating(0);

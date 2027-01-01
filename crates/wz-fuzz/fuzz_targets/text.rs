@@ -52,7 +52,7 @@ fuzz_target!(|data: &[u8]| {
     NO_INPUT.call_once(no_input_doors);
     let mut r = Reader::new(data);
     let door = r.u8() % 7;
-    let framing = i32::from(r.u8() % 4);
+    let framing = r.u8() % 4;
     let first = r.c_field();
     let second_bytes = r.field().to_vec();
     let second = std::ffi::CString::new(second_bytes.clone()).unwrap();
@@ -70,7 +70,7 @@ fuzz_target!(|data: &[u8]| {
             wz_dissect_selector_diagnose(a, o)
         }),
         1 => string_door("selector_bind", |o| unsafe {
-            wz_dissect_selector_bind(a, b_or_null, o)
+            wz_dissect_selector_bind(a, b_or_null, core::ptr::null(), o)
         }),
         2 => string_door("keyexpr_diagnose", |o| unsafe {
             wz_dissect_keyexpr_diagnose(a, o)

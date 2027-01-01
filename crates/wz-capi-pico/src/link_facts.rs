@@ -16,7 +16,7 @@
 use crate::connectivity::{facts_of_link, z_loaned_link_t};
 use crate::result::{ZResult, ZEXT_ERR_LINK_UNKNOWN, Z_ERR_NULL, Z_OK};
 use crate::session::{engine_ref, session_handle, z_loaned_session_t, PicoSessionHandle};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 pub use wz_capi_port::SessionLinkCounts;
 use wz_capi_port::{LinkFacts, LinkRole};
 
@@ -47,13 +47,6 @@ pub struct zext_link_facts_t {
     pub struct_size: usize,
     /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// Which end opened the link: `ZEXT_LINK_ROLE_*`.
-    pub role: zext_link_role_t,
-    /// Whether both ends have told each other what they held when the link came up.
-    pub declarations_synced: bool,
-    /// Zero. It names the bytes a C compiler would pad the struct with, so a field a later build
-    /// appends lies past every byte this build's `struct_size` covers.
-    pub reserved: [u8; 6],
     /// The frames the session handed the link that it did not write, counted since the link
     /// came up; `ZEXT_COUNT_UNREAD` for a link whose count the session does not keep.
     pub frames_lost_this_life: u64,
@@ -74,6 +67,12 @@ pub struct zext_link_facts_t {
     /// its own life alone. `ZEXT_COUNT_UNREAD` for a count the session does not
     /// keep, a group's member's among them.
     pub messages_lost_every_life: u64,
+    /// Which end opened the link: `ZEXT_LINK_ROLE_*`.
+    pub role: zext_link_role_t,
+    /// Whether both ends have told each other what they held when the link came up.
+    pub declarations_synced: bool,
+    /// Zero.
+    pub reserved: [u8; 6],
 }
 
 impl zext_link_facts_t {
@@ -97,13 +96,13 @@ impl zext_link_facts_t {
 // pointer wide each.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    assert!(offset_of!(zext_link_facts_t, role) == 8);
-    assert!(offset_of!(zext_link_facts_t, declarations_synced) == 9);
-    assert!(offset_of!(zext_link_facts_t, reserved) == 10);
-    assert!(offset_of!(zext_link_facts_t, frames_lost_this_life) == 16);
-    assert!(offset_of!(zext_link_facts_t, messages_lost_this_life) == 24);
-    assert!(offset_of!(zext_link_facts_t, dispatch_dropped) == 32);
-    assert!(offset_of!(zext_link_facts_t, messages_lost_every_life) == 40);
+    assert!(offset_of!(zext_link_facts_t, frames_lost_this_life) == 8);
+    assert!(offset_of!(zext_link_facts_t, messages_lost_this_life) == 16);
+    assert!(offset_of!(zext_link_facts_t, dispatch_dropped) == 24);
+    assert!(offset_of!(zext_link_facts_t, messages_lost_every_life) == 32);
+    assert!(offset_of!(zext_link_facts_t, role) == 40);
+    assert!(offset_of!(zext_link_facts_t, declarations_synced) == 41);
+    assert!(offset_of!(zext_link_facts_t, reserved) == 42);
     assert!(size_of::<zext_link_facts_t>() == 48);
     assert!(offset_of!(zext_session_links_t, counts.dialled) == 8);
     #[cfg(target_pointer_width = "64")]
@@ -125,9 +124,7 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_link_facts_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_link_facts_t);
 
 /// The session's unicast links counted by the end that opened each and by whether its
 /// declarations are synced, with the frames they did not write summed, and the messages its links
@@ -168,9 +165,7 @@ impl zext_session_links_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_session_links_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_session_links_t);
 
 /// The session `session` names, while it is open: `Z_ERR_NULL` for a null one,
 /// `Z_ERR_SESSION_CLOSED` for one closed.
@@ -194,7 +189,7 @@ unsafe fn open_session<'a>(
 /// the session's links by its peer and its two ends.
 ///
 /// `Z_OK`, `out` written no further than its `struct_size`; `Z_ERR_NULL` for a NULL
-/// `session`, `link` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
+/// `session`, `link` or `out`; `Z_EINVAL` for a `struct_size` short of the base;
 /// `Z_ERR_SESSION_CLOSED` for a closed session; `ZEXT_ERR_LINK_UNKNOWN` when no link of the
 /// session is `link` (it went since, or its ends were taken out of the value);
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room to write a link's ends to compare
@@ -239,7 +234,7 @@ pub unsafe extern "C" fn zext_link_get_facts(
 /// that routes counts them one peer at a time.
 ///
 /// `Z_OK`, `out` written no further than its `struct_size`; `Z_ERR_NULL` for a NULL
-/// `session` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
+/// `session` or `out`; `Z_EINVAL` for a `struct_size` short of the base;
 /// `Z_ERR_SESSION_CLOSED` for a closed session. `out` is written only with `Z_OK`.
 ///
 /// # Safety
@@ -331,13 +326,16 @@ mod tests {
         assert_eq!(ZEXT_COUNT_UNREAD, u64::MAX);
     }
 
-    /// A struct that ends before any of its counts is refused untouched, a link's facts as the links'
-    /// counts, and one a later build grew is written this build's fields alone. Turned red by a base
-    /// short of the struct, or a write past this build's.
+    /// A struct that ends before any of its members is refused untouched, a link's facts as the
+    /// links' counts, and one a later build grew is written this build's fields alone. Turned red by
+    /// a base short of the struct, or a write past this build's.
     #[test]
     fn a_program_is_written_every_count_of_a_link_or_nothing() {
         assert_eq!(
-            [zext_link_facts_t::BASE, zext_session_links_t::BASE],
+            [
+                crate::struct_bases::zext_link_facts_t,
+                crate::struct_bases::zext_session_links_t
+            ],
             [
                 core::mem::size_of::<zext_link_facts_t>(),
                 core::mem::size_of::<zext_session_links_t>()

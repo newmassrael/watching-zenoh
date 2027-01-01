@@ -1739,6 +1739,90 @@ fn the_nodes_own_put_a_face_never_takes_is_answered_as_it_rides() {
     }
 }
 
+/// A heartbeat of the routing session's own goes to each face its router picks that has room, and is owed
+/// any other: C's link, filled by values put between the look that gave it to the beat and the beat's
+/// send (`Takes::beat_given`), is told it behind those values once it has room, D, which took it, no second
+/// time, and B, which asked for nothing, is owed nothing. So of a beat that may be dropped and of one that
+/// may not. Turned red by a beat left to the router's shared bytes (`OwnSends::apart`), whose drop at C
+/// the job never hears of.
+#[cfg(all(wz_beats_wait, wz_face_places))]
+#[test]
+fn the_nodes_own_heartbeat_is_owed_a_face_that_fills_before_its_send() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wz_capi_port::{FanoutError, Tick};
+    const PERIOD_MS: u64 = 200;
+    for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+        each_seed(|seed| {
+            let case = format!("{congestion:?}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let engine = sim.open_ip_on(hub_host(), hub_config());
+            let weak = crate::EngineHold::downgrade(&engine);
+            let (hub, hub_at) = handed_hub(&sim, engine);
+            let _b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            let d = client(&sim, 5, 0xd4, &hub_at);
+            sim.turns_until("the hub to hold B, C and D", || hub.faces_up() == 3);
+            assert_eq!(hub.route_faces(), 3, "the router holds each face");
+            let at_c = hearing(&c, KEY);
+            let at_d = hearing(&d, KEY);
+            sim.turns_to_rest();
+            let hub_addr: SocketAddr = hub_at
+                .trim_start_matches("tcp/")
+                .parse()
+                .expect("the hub's endpoint names its address");
+            let to_c = sim
+                .dialled_from(host(4), hub_addr)
+                .expect("CONTROL: C dialled the hub");
+            sim.withhold_room(to_c);
+            let values = Arc::new(AtomicUsize::new(0));
+            let fills = values.clone();
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let (slot, session) = (told.clone(), weak);
+            hub.start_ticker(
+                PERIOD_MS,
+                Tick::shared(move || {
+                    let hub = session.upgrade().expect("the session of its job");
+                    let mut beat = PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(congestion);
+                    beat.restates = true;
+                    let sent = hub.publish_on_wire_all(KEY, &WireKey::literal(), b"beat", &beat);
+                    slot.lock().push(sent.map(|_| ()));
+                    slot.lock().len() < 2
+                }),
+            )
+            .expect("the engine runs periodic jobs");
+            hub.takes.beat_given.set(Box::new(move || {
+                let hub = weak.upgrade().expect("the session that beats");
+                while (0..3).all(|at| hub.has_room(at)) {
+                    let put = put_riding(&hub, KEY, b"value", CongestionControl::Block);
+                    assert_eq!(
+                        put.map(|_| ()),
+                        Ok(()),
+                        "CONTROL: each face takes the value"
+                    );
+                    fills.fetch_add(1, Ordering::Relaxed);
+                }
+            }));
+            sim.advance_ms(PERIOD_MS + 1);
+            let values = || values.load(Ordering::Relaxed);
+            sim.turns_until("D to hear the beat", || at_d.lock().len() == values() + 1);
+            assert!(values() > 0, "CONTROL: C's link had room at the look");
+            assert!(heard(&at_c).is_empty(), "CONTROL: C's link had no room");
+            assert_eq!(*told.lock(), [Err(FanoutError::NoRoom)], "{case}");
+            sim.give_room(to_c);
+            sim.turns_until("C to hear the beat", || at_c.lock().len() == values() + 1);
+            sim.turns_to_rest();
+            assert_eq!(*told.lock(), [Err(FanoutError::NoRoom), Ok(())], "{case}");
+            let mut each = vec![b"value".to_vec(); values()];
+            each.push(b"beat".to_vec());
+            for at in [&at_c, &at_d] {
+                assert_eq!(heard(at), each, "{case}");
+            }
+        });
+    }
+}
+
 /// A put of the hub's own that asks what became of its sends names each face its router picked, by
 /// the node there and what the face's link made of it, whether the put may be dropped or not: C and
 /// D, which declared the key, once each, taken while both have room and C's dropped once its link

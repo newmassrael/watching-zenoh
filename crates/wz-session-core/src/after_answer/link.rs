@@ -65,17 +65,17 @@ pub struct AfterLink {
     publisher: *const c_void,
     /// The generation of the link's session, which the program compares by. Zero for none.
     link: Cell<u64>,
+    /// The thread its run is on, zero for none: read with nothing held by who may be that thread. Of
+    /// the node of a run, whether the program let go of its own in the run.
+    on: AtomicUsize,
+    /// The node of its run under way; of the node of a run, the program's.
+    peer: Cell<*const AfterLink>,
     /// The write filter of the publisher, whose id no other filter is given after it.
     filter: Cell<u32>,
     /// The link's place among the session's.
     place: Cell<u32>,
     state: Cell<u32>,
     rid: Cell<RequestId>,
-    /// The thread its run is on, zero for none: read with nothing held by who may be that thread. Of
-    /// the node of a run, whether the program let go of its own in the run.
-    on: AtomicUsize,
-    /// The node of its run under way; of the node of a run, the program's.
-    peer: Cell<*const AfterLink>,
     /// The number of the first put that passes the link over ([`LeftPut`]), zero for none. Its program
     /// alone writes it, before the first run of the node.
     passes_from: AtomicU32,
@@ -132,6 +132,20 @@ pub struct LinkAsk<'a> {
 }
 
 impl AfterLink {
+    /// Where each field past the first lies, for the C struct a program lends to hold its members to.
+    pub const OFFSETS: [usize; 10] = [
+        core::mem::offset_of!(Self, publisher),
+        core::mem::offset_of!(Self, link),
+        core::mem::offset_of!(Self, on),
+        core::mem::offset_of!(Self, peer),
+        core::mem::offset_of!(Self, filter),
+        core::mem::offset_of!(Self, place),
+        core::mem::offset_of!(Self, state),
+        core::mem::offset_of!(Self, rid),
+        core::mem::offset_of!(Self, passes_from),
+        core::mem::offset_of!(Self, gives_up),
+    ];
+
     /// A node that stands for a link and waits for nothing yet, of the numbers `awaited` and a run
     /// that puts.
     pub fn new(

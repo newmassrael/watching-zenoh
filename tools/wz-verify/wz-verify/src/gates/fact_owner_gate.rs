@@ -18,7 +18,8 @@
 //!   the sentence of the design that says so (`basis`: a file, a line and words that line holds).
 //! - `primitives`: the row stores a type names to keep rows (`SlotMap`, `BoundedVec`, ...),
 //!   each with the file that defines it. A store's own storage is no holder: what it holds is
-//!   its user's.
+//!   its user's. Storage an object lays its rows in is bytes by its shape, as a payload is, so it is
+//!   kept in a type listed here (`RowStorage`).
 //! - `repay`: the holders that keep a fact another layer owns, each group with the fact and the
 //!   section of the design (or the debt) that moves it. A holder that is not listed is a finding.
 //!   How many are listed is a count of [`Gate::counts`]: a landing that raises main's is refused.
@@ -2567,6 +2568,20 @@ fn cases() -> Vec<Case> {
             Some("repay: wz-capi-demo::engine::Engine.subscribers keeps no rows there now"),
         ),
         case(
+            "a listed holder whose rows went into bytes no type names",
+            |f| edit(f, ENGINE, "Vec<\n        Sub,\n    >", "core::ptr::NonNull<[u8]>"),
+            Some("repay: wz-capi-demo::engine::Engine.subscribers keeps no rows there now"),
+        ),
+        case(
+            "a listed holder whose rows went into storage of a type the register lists",
+            |f| {
+                edit(f, ENGINE, "Vec<\n        Sub,\n    >", "Lent");
+                append(f, ENGINE, "struct Lent(core::ptr::NonNull<[u8]>);\n");
+                edit(f, REGISTER, "wz-core-demo/src/rows.rs\"}", "wz-core-demo/src/rows.rs\"},\n    {\"name\": \"Lent\", \"at\": \"crates/wz-capi-demo/src/engine.rs\"}");
+            },
+            None,
+        ),
+        case(
             "a new entry of repay, which a landing counts and this tree does not refuse",
             |f| {
                 append(f, ENGINE, "pub struct Extra {\n    queue: Vec<Sub>,\n}\n");
@@ -2949,7 +2964,7 @@ mod tests {
         for (name, change, want) in cases() {
             assert_eq!(case_failure(name, change, want), None, "{name}");
         }
-        assert_eq!(cases().len(), 47);
+        assert_eq!(cases().len(), 49);
     }
 
     #[test]

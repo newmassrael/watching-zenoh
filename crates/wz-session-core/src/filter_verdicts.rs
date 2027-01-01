@@ -31,7 +31,8 @@ use core::ptr::{addr_of_mut, NonNull};
 
 use crate::atomic::{AtomicU32, Ordering};
 
-use crate::bounded::{KeyBacking, ZeroEmpty};
+use crate::bounded::{room, rows_of, KeyBacking, ZeroEmpty};
+use crate::caps;
 use crate::locality::Locality;
 use crate::placed::PlacedRef;
 use crate::session_tables::{WriteFilterHandle, WriteFilterRow, FILTER_ROWS};
@@ -115,11 +116,19 @@ fn generation_of(filter: WriteFilterHandle) -> u32 {
 /// in a build of few, and the first of a build of many, whose others' lie apart
 /// ([`FarWords`], `FilterRows`), where a filter past the first ones takes their pages and an open
 /// takes none. Whole words of marks, so that a mark's word is on one side.
-const NEAR_ROWS: usize = if FILTER_ROWS > 256 { 64 } else { FILTER_ROWS };
+const NEAR_ROWS: usize = if HAS_FAR { 64 } else { FILTER_ROWS };
 /// How many have theirs apart.
 const FAR_ROWS: usize = FILTER_ROWS - NEAR_ROWS;
-/// Whether the build has any such filter.
-const HAS_FAR: bool = FILTER_ROWS != NEAR_ROWS;
+/// The most filters a build of few has.
+const FEW_ROWS: usize = 256;
+/// Whether the build has any filter whose words lie apart: one of more filters than a few, each
+/// limit that gives a filter its row counted.
+const HAS_FAR: bool =
+    caps::MAX_PUBLISHERS + caps::MAX_QUERIERS + caps::MAX_MATCHING_LISTENERS > FEW_ROWS;
+const _: () = assert!(
+    HAS_FAR == (FILTER_ROWS > FEW_ROWS),
+    "the limits counted are not the ones the filters' rows are of"
+);
 
 /// The words of a set of the filters' places, a bit a place: of the near ones, and of the far.
 const NEAR_SET: usize = NEAR_ROWS.div_ceil(32);
@@ -294,7 +303,7 @@ impl<F: FarPlaces> RowWords<F> {
 
     /// Word `on` of the places written.
     fn set(&self, on: usize) -> Option<&AtomicU32> {
-        word_in(&self.written, |past| self.far.written(past), on)
+        word_in(rows_of(&self.written), |past| self.far.written(past), on)
     }
 
     /// The word of each row of `rows` at its place, which `place` reads of it, a later one than the
@@ -312,10 +321,11 @@ impl<F: FarPlaces> RowWords<F> {
         mut write: impl FnMut(R) -> u32,
     ) {
         let (mut on, mut now, mut past) = (0usize, 0u32, false);
+        let near = rows_of(&self.words);
         for row in rows {
             let at = place(&row);
             let (of, bit) = place_bit(at);
-            let Some(word) = self.word(at) else {
+            let Some(word) = word_in(near, |past| self.far.word(past), at) else {
                 continue;
             };
             let value = write(row);
@@ -333,9 +343,9 @@ impl<F: FarPlaces> RowWords<F> {
         // The far places are walked where a row stands past the near ones, or a walk before named
         // one there.
         let most = if HAS_FAR && on < NEAR_SET && !names_past(&self.past) {
-            NEAR_SET
+            room::<NEAR_SET>()
         } else {
-            PLACE_WORDS
+            room::<PLACE_WORDS>()
         };
         while on < most {
             past |= self.keep(on, now);
@@ -368,7 +378,7 @@ impl<F: FarPlaces> RowWords<F> {
                 .wrapping_add(gone.trailing_zeros() as usize);
             // The lowest bit set, cleared.
             gone &= gone.wrapping_sub(1);
-            if let Some(word) = self.word(at) {
+            if let Some(word) = word_in(rows_of(&self.words), |past| self.far.word(past), at) {
                 word.store(0, Ordering::Release);
             }
         }

@@ -10,4 +10,5 @@ mod key_form;
 mod listener_auth;
 mod open_refusals;
 mod segment_sender_roundtrip;
+mod storage_of_the_programs;
 mod subscriber_offload;

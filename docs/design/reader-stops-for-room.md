@@ -232,9 +232,9 @@ not close loses none of it, as a held reply and a Final go on waiting past their
 The lease of a link whose read stopped is judged by the peer's bytes. What the peer sends meanwhile, its
 KeepAlives among it, lies unread in the stream, so nothing the session reads says that it lives; and
 that something lies there says it of no one, as a peer that stopped leaves its last bytes there for
-good. Where the lease ends, and only there, the stack is asked what it counts of the peer
-(`StreamSocket::peer_counts`): the bytes that came, read or not, and those it acknowledged. The peer is
-heard where they moved since a lease of the link last ended, so a peer that lives keeps its link for as
+good. Nor does what a reply that waited read of the link and the session keeps. Where the lease ends, and
+only there, the stack is asked what it counts of the peer (`StreamSocket::peer_counts`): the bytes that
+came, read or not, and those it acknowledged. The peer is heard where they moved since a lease of the link last ended, so a peer that lives keeps its link for as
 long as the read stands still, and one that stopped has at most one lease more. A peer whose stream is
 full both ways moves neither, and the lease ends its link: two sessions that stop each other's read
 have that end or the spent wait above, whichever comes first.
@@ -823,8 +823,9 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
    program's link and connectivity events tell it; a message refused or dropped is answered to its
    sender and counted.
 4. A droppable message waits for the transmit lock and for its link's room no longer than
-   `wait_before_drop`, and is dropped and counted. That is one wait for all of its fragments, made
-   where each asks for room: its frame waits for nothing in its write, and what the stream does not
+   `wait_before_drop`, and is dropped and counted. That is one wait for all of its links and all of its
+   fragments, a link after the first asked for what those before it left of the wait
+   (`SendWait::left_in_turn`), made where each asks for room: its frame waits for nothing in its write, and what the stream does not
    take of it is the rest clause 2 speaks of. A get's request that waits with nothing held
    (`wz_request_waits`, `wz-capi-coop`'s `build.rs`) waits no longer than the get's own deadline
    either, in every build: one no link took by then is refused by its call, and its callback is let go

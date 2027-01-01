@@ -1620,10 +1620,11 @@ unsafe fn key_make(
         };
         (b"".as_slice(), tail, form)
     };
-    let mut room = [0u8; wz_session_core::caps::MAX_KEYEXPR_BYTES];
+    let mut room =
+        core::mem::MaybeUninit::<[u8; wz_session_core::caps::MAX_KEYEXPR_BYTES]>::uninit();
     let canon = match canonize_parts_as(
         &[head.as_bytes(), seam, tail.as_bytes()],
-        &mut room,
+        wz_session_core::bounded::zeroed_room(&mut room),
         KeyexprDialect::Pico,
         form,
     ) {
