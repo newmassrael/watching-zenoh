@@ -7884,7 +7884,8 @@ impl Sim {
         feature = "push",
         feature = "query",
         feature = "queryable",
-        feature = "threads"
+        feature = "threads",
+        wz_close_hands_on
     ))]
     pub(super) fn takes_a_write_past_an_end(&self) {
         self.net.state().takes_past_an_end = true;
