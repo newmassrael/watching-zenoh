@@ -106,6 +106,9 @@
 (*     lost, or its answer is, or a number missing before it spoils it.    *)
 (*   A node answers each ask of one form alike, as long as it lives.       *)
 (*   An answer comes in the order it is given in, by whichever address.    *)
+(*   Every ask of the first part has an id the asker knows for one of its  *)
+(*     last ask: a token in the answer to any of them is a mark, and the   *)
+(*     end of each is counted.                                             *)
 (*   A node is not heard by one address alone while its JOINs come late.   *)
 (*   The loss of a word by one address is found by the next word or by the *)
 (*     end of that address, whichever address the member came back by.     *)
@@ -127,6 +130,7 @@ EXTENDS Integers, Sequences
 CONSTANTS
     Tokens,         \* the tokens a life may declare, each once
     Hidden,         \* those of them the key of an ask does not cover
+    Apart,          \* those on a key no wildcard of it meets, which a datagram of its own asks for
     Classes,        \* what kinds of member there may be
     Beat,           \* the asks of one beat
     Ids,            \* the ids the asker gives its asks, one after another and round again
@@ -164,6 +168,7 @@ CONSTANTS
     LateCounts,     \* a whole Final that comes after its window ended counts
     AsksAgain,      \* the second part is asked and answered
     CoveredOnly,    \* a whole answer ends only what its key covers
+    PartWhole,      \* the first part of it ends as every ask of that part was answered to its end
     PutAgain,       \* the same life back has its tokens told again at once
     BackAsks,       \* and is asked, unless its copy was right
     PassedAsked,    \* a life that begins past its first number is asked
@@ -554,10 +559,11 @@ Declare(i) ==
     /\ UNCHANGED <<alive, class, opening, answer, link, asks, unheard, Known, Session, dropped,
                    unowed>>
 
+\* An answer with no end of its own that is heard as one is over as its tokens are said.
+OrOver(a) == IF a.part \in {"again", "apart"} /\ a.left = {} THEN NoAnswer ELSE a
+
 \* What is left to say, without the token i.
-Without(i) ==
-    LET left == answer.left \ {i}
-    IN IF answer.part = "again" /\ left = {} THEN NoAnswer ELSE [answer EXCEPT !.left = left]
+Without(i) == OrOver([answer EXCEPT !.left = @ \ {i}])
 
 End(i) ==
     /\ alive /\ i \in up
@@ -571,16 +577,29 @@ End(i) ==
 \* a subscriber's, its own.
 Covers(id) == IF SubKeys /\ id > Ids THEN {id - Ids} ELSE Tokens
 
+\* An ask whose first part two datagrams carry may come as one of them alone: without the keys apart,
+\* or for those and no others.
+WithoutApart(id) == Ids + Subscribers + id
+ApartAlone(id) == Ids + WithoutApart(id)
+PartOf(asked) == IF asked < WithoutApart(1) THEN "first"
+                 ELSE IF asked < ApartAlone(1) THEN "some" ELSE "apart"
+AskOf(asked) == IF PartOf(asked) = "first" THEN asked ELSE ((asked - WithoutApart(1)) % Ids) + 1
+
 \* An ask for no token has its id below none.
 Hear ==
     /\ alive /\ answer = NoAnswer /\ asks # <<>>
     /\ asks' = Tail(asks)
-    /\ LET id == Head(asks)
+    /\ LET asked == Head(asks)
+           part == PartOf(asked)
+           id == AskOf(asked)
+           covered == (up \ Hidden) \cap Covers(id)
        IN answer' = IF class = "mute" THEN NoAnswer
-                    ELSE IF id < 0 THEN [part |-> "rest", id |-> -id, left |-> {}]
-                    ELSE [part |-> "first", id |-> id,
-                          left |-> IF class = "final" /\ id # 0 THEN {}
-                                   ELSE (up \ Hidden) \cap Covers(id)]
+                    ELSE IF asked < 0 THEN [part |-> "rest", id |-> -asked, left |-> {}]
+                    ELSE OrOver([part |-> part, id |-> id,
+                                 left |-> IF class = "final" /\ id # 0 THEN {}
+                                          ELSE IF part = "some" THEN covered \ Apart
+                                          ELSE IF part = "apart" THEN covered \cap Apart
+                                          ELSE covered])
     /\ UNCHANGED <<Life, Path, Known, Beside, spent>>
 
 Answer ==
@@ -594,7 +613,13 @@ Answer ==
           /\ answer' = IF class = "both" /\ AsksAgain THEN [answer EXCEPT !.part = "second"]
                        ELSE NoAnswer
           /\ Say("final of first", 0, answer.id)
-       \/ /\ answer.part = "second"
+       \/ \* The second part says every token again, on whatever key: here, what the first left out.
+          /\ answer.part = "some" /\ answer.left = {}
+          /\ answer' = IF class \in {"both", "named"} /\ AsksAgain
+                       THEN [answer EXCEPT !.part = "second", !.left = up \cap Apart]
+                       ELSE NoAnswer
+          /\ Say("final of some", 0, answer.id)
+       \/ /\ answer.part = "second" /\ answer.left = {}
           /\ answer' = NoAnswer
           /\ Say("final of second", 0, answer.id)
     /\ UNCHANGED <<alive, class, fresh, up, ever, opening, link, asks, unheard, Known, Session,
@@ -690,6 +715,7 @@ Made(r) == CASE Front.kind \in {"token", "again"} -> Says(r, Front.what, FALSE)
              [] Front.kind = "end" -> Ends(r, Front.what)
              [] Front.kind = "final of rest" -> FinalOfRest(r, Front.id)
              [] Front.kind = "final of first" -> FinalOfFirst(r, Front.id)
+             [] Front.kind = "final of some" -> IF PartWhole THEN r ELSE FinalOfFirst(r, Front.id)
              [] OTHER -> FinalOfSecond(r, Front.id)
 
 \* The word is one no line can be made of: the number of its key was not heard.
@@ -1052,7 +1078,9 @@ Ask ==
                 /\ UNCHANGED spent
              \/ /\ alive /\ link /\ spent.losses < Losses
                 /\ Spend("losses")
-                /\ UNCHANGED asks
+                /\ \/ UNCHANGED asks
+                   \/ /\ tokens /\ Apart # {}
+                      /\ asks' \in {Append(asks, WithoutApart(id)), Append(asks, ApartAlone(id))}
              \/ /\ ~alive \/ ~link
                 /\ UNCHANGED <<asks, spent>>
     /\ unheard' = IF link \/ unheard = Beat THEN unheard ELSE unheard + 1
