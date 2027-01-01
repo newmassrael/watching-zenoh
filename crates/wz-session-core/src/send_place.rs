@@ -200,7 +200,7 @@ impl BatchWait {
     }
 
     /// What is left of the wait of a batch that holds a message that may not be dropped.
-    #[cfg(wz_link_parks)]
+    #[cfg(all(feature = "transport-batching", wz_link_parks))]
     pub(crate) const fn left_blocking_us(&self) -> u64 {
         self.blocks_us.saturating_sub(self.spent_us)
     }
