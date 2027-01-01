@@ -186,7 +186,9 @@ fn a_node_that_opened_just_now_takes_every_ask_for_what_stands() {
                 "{} of {asks}, {case}: {wrong:#?}",
                 wrong.len()
             );
-            assert_eq!(numbered != 0, listed, "{case}");
+            // A group whose form vouches that its nodes share the list has each number read.
+            let unread = listed && names == GroupKeyForm::Whole;
+            assert_eq!(numbered != 0, unread, "{case}");
             close(&[&session]);
         }
     });
