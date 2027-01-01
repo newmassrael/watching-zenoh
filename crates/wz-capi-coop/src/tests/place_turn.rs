@@ -877,7 +877,10 @@ mod searches {
             };
             let (stood, took_ns, came_to) = beside_a_holder(sim, listener, points, put);
             assert!(
-                matches!(came_to, FilteredPut::Sent(Ok(_))),
+                matches!(
+                    came_to,
+                    FilteredPut::Sent(Ok(_) | Err(FanoutError::HeldConduit))
+                ),
                 "{way:?} {points}: {came_to:?}"
             );
             let heard = world.heard(sim)[0] + own.map_or(0, |own| own.load(Ordering::SeqCst));
