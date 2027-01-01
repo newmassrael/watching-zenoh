@@ -1863,6 +1863,20 @@ impl PlaceState {
             self.frame_sent(io);
             return false;
         }
+        self.done_with(io, offered, own)
+    }
+
+    /// A batch its wire answered `offered`, `own` of its messages those of the push that sent it, is
+    /// done with: whether it was given up for want of room.
+    // Out of line where a frame that went out is settled apart: what the rest are settled by lies in
+    // no frame a batch is offered from.
+    #[cfg_attr(wz_place_loss, inline(never))]
+    fn done_with<L: BatchLend<W>, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W, S>,
+        offered: PlaceOffer,
+        own: u32,
+    ) -> bool {
         let given_up = offered != PlaceOffer::Sent && self.gives_up(io, offered, own);
         self.settle(io, offered, if given_up { 0 } else { own });
         given_up
