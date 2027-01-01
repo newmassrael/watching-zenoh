@@ -2120,11 +2120,9 @@ impl PlaceState {
     ) -> bool {
         let mut until = wait.until(self.blocks(), io.wire.waits_for_room());
         #[cfg(wz_place_keeps)]
-        if self.held() {
-            if !until.comes_back {
-                let _ = self.offer_held(io);
-                return false;
-            }
+        if self.held() && !until.comes_back {
+            let _ = self.offer_held(io);
+            return false;
         }
         // Its caller's to wait for and give up from here on.
         #[cfg(wz_place_keeps)]
