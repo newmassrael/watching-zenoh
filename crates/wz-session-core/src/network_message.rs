@@ -2321,6 +2321,22 @@ pub fn answered_by(head: &[u8]) -> Option<(Answered, bool)> {
     Some((Answered::Interest(interest), true))
 }
 
+/// What the network message `record`, whole or its first bytes, is a reply to. `None` of one that only
+/// ends the answers to an Interest: who asked misses nothing where it is lost.
+#[cfg(wz_group_frames)]
+pub(crate) fn reply_to(record: &[u8]) -> Option<Answered> {
+    let (answered, _) = answered_by(record)?;
+    #[cfg(feature = "codec-declare")]
+    if matches!(answered, Answered::Interest(_))
+        && declared_body(record)
+            .and_then(|body| body.peek_u8().ok())
+            .is_some_and(|header| header & 0x1F == wz_codecs::wire_const::D_MID_FINAL)
+    {
+        return None;
+    }
+    Some(answered)
+}
+
 /// What a message that is rejoined answers, read off `staged`, the bytes of it that came so far, or
 /// before it was given up past the longest the session rejoins. `None` in a build whose gets are never
 /// told that they were cut short, which reads nothing of it.
@@ -6411,6 +6427,26 @@ mod record_walk_tests {
                 &[],
             ] {
                 assert_eq!(answered_by(none), None, "{none:?}");
+            }
+        }
+
+        /// A message read by nobody is a reply of what it answers, a token declared for an Interest
+        /// among them, whether its body came or its first bytes alone, and the end of an Interest's
+        /// answers is none. Turned red by such an end taken for a token lost.
+        #[cfg(all(wz_group_frames, feature = "codec-push", feature = "codec-response"))]
+        #[test]
+        fn the_end_of_an_interests_answers_is_a_reply_to_none() {
+            use wire_const::{D_MID_FINAL, FLAG_N_DECLARE_I, N_MID_DECLARE, N_MID_RESPONSE};
+            const DECLARES: u8 = N_MID_DECLARE | FLAG_N_DECLARE_I;
+            let of = Some;
+            for (wire, answers) in [
+                (&[N_MID_RESPONSE, 7, 0][..], of(Answered::Request(7))),
+                (&[DECLARES, 9, 0x06, 1, 0], of(Answered::Interest(9))),
+                (&[DECLARES, 9], of(Answered::Interest(9))),
+                (&[DECLARES, 9, D_MID_FINAL], None),
+                (&[N_MID_DECLARE, 0x06, 1, 0], None),
+            ] {
+                assert_eq!(reply_to(wire), answers, "{wire:?}");
             }
         }
 
