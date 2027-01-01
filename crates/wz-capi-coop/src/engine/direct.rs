@@ -4115,17 +4115,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     if unasked {
                         drop(held);
                     } else {
-                        #[cfg(all(feature = "group", feature = "advanced"))]
-                        let node = self.node_of(record.sender());
-                        self.engine.hand_reply(
-                            held,
-                            face,
+                        let from = super::replies::ReplyFrom {
                             #[cfg(wz_group_senders)]
                             sender,
                             #[cfg(all(feature = "group", feature = "advanced"))]
-                            node,
+                            node: self.node_of(record.sender()),
                             #[cfg(feature = "group")]
                             names,
+                        };
+                        self.engine.hand_reply(
+                            held,
+                            face,
+                            from,
                             #[cfg(wz_leaves_answers)]
                             &mut self.records.answers.taken,
                             record,

@@ -24,6 +24,21 @@ use wz_capi_port::EngineCallbacks;
 #[cfg(feature = "liveliness-get")]
 use wz_session_core::declare::liveliness_get::token_reply;
 
+/// Who sent a reply over the face it came by, as its group tells its members apart, and how the
+/// reply names the get it answers: nothing in a build of no group.
+#[derive(Clone, Copy)]
+pub(super) struct ReplyFrom {
+    /// The member of the group that sent it, `None` for a link's peer.
+    #[cfg(wz_group_senders)]
+    pub(super) sender: Option<wz_session_core::session_zid::SessionZid>,
+    /// The member's node (`DirectSink::node_of`), by which what is lost of it is told apart.
+    #[cfg(all(feature = "group", feature = "advanced"))]
+    pub(super) node: u64,
+    /// How the numbers of the requests asked of it are drawn.
+    #[cfg(feature = "group")]
+    pub(super) names: wz_session_core::wire_id::RequestNames,
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
@@ -42,9 +57,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
-        #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
-        #[cfg(all(feature = "group", feature = "advanced"))] node: u64,
-        #[cfg(feature = "group")] names: wz_session_core::wire_id::RequestNames,
+        from: ReplyFrom,
         #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
@@ -85,12 +98,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return self.reply_past(
                 held,
                 face,
-                #[cfg(wz_group_senders)]
-                sender,
-                #[cfg(all(feature = "group", feature = "advanced"))]
-                node,
-                #[cfg(feature = "group")]
-                names,
+                from,
                 #[cfg(wz_leaves_answers)]
                 taken,
                 record,
@@ -99,7 +107,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Named as the session drew it from here on: every look at its get reads the id.
         #[cfg(feature = "group")]
         {
-            reply.rid = names.turned(reply.rid);
+            reply.rid = from.names.turned(reply.rid);
         }
         #[cfg(feature = "link-peer")]
         {
@@ -114,11 +122,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             reply.ts_stack = arrived.as_ref().or(reply.ts_stack);
         }
         // What is lost of a node is told apart in an extension's build alone.
+        #[cfg(all(feature = "group", feature = "advanced"))]
+        let node = from.node;
         #[cfg(not(all(feature = "group", feature = "advanced")))]
         let node = 0;
         let admitted = found.admit(
             #[cfg(wz_group_senders)]
-            sender,
+            from.sender,
             node,
             reply,
             #[cfg(wz_leaves_answers)]
@@ -133,7 +143,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &mut held.0,
                 face,
                 #[cfg(wz_group_senders)]
-                sender,
+                from.sender,
                 wz_session_core::dropped::Dropped::ReplyKey(reply.rid),
             );
         }
@@ -164,9 +174,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
-        #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
-        #[cfg(all(feature = "group", feature = "advanced"))] node: u64,
-        #[cfg(feature = "group")] names: wz_session_core::wire_id::RequestNames,
+        from: ReplyFrom,
         #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
@@ -186,12 +194,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     self.hand_reply(
                         held,
                         face,
-                        #[cfg(wz_group_senders)]
-                        sender,
-                        #[cfg(all(feature = "group", feature = "advanced"))]
-                        node,
-                        #[cfg(feature = "group")]
-                        names,
+                        from,
                         #[cfg(wz_leaves_answers)]
                         &mut *taken,
                         named,
@@ -212,7 +215,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &mut held.0,
                 face,
                 #[cfg(wz_group_senders)]
-                sender,
+                from.sender,
                 why,
             );
         }
@@ -220,9 +223,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             held,
             face,
             #[cfg(wz_group_senders)]
-            sender,
+            from.sender,
             #[cfg(feature = "group")]
-            names,
+            from.names,
             record,
         );
     }
