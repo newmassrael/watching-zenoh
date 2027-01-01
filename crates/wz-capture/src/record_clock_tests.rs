@@ -34,6 +34,7 @@ use alloc::vec::Vec;
 
 use wz_session_core::inbound::InboundFrame;
 use wz_session_core::passive::{Direction, NANOS_PER_MILLI};
+use wz_session_core::serial_link::encode_frame;
 
 use crate::datagram_tests::{
     framed_frame, framed_keepalive, tcp_packet, tcp_packet_reverse, udp_packet,
@@ -1290,6 +1291,178 @@ fn ws_binary(payload: &[u8], key: Option<[u8; 4]>) -> Vec<u8> {
         }
     }
     out
+}
+
+/// A datagram of some other conversation: it moves the capture's clock and
+/// nothing else.
+fn other_traffic(wire: &mut Wire) {
+    let index = wire.instants.len();
+    let ns = at(index);
+    wire.instants.push(Some(ns));
+    let packet = udp_packet([10, 0, 0, 3], 4000, [10, 0, 0, 4], 4001, b"elsewhere");
+    wire.d
+        .push_packet_at_nanos(LINKTYPE_ETHERNET, index, Some(ns), &packet);
+    wire.packets.push(packet);
+}
+
+/// A low-to-high segment of `wire`'s connection with the flags `flags`.
+fn flagged(wire: &mut Wire, seq: u32, flags: u8, payload: &[u8]) {
+    let index = wire.instants.len();
+    let ns = at(index);
+    wire.instants.push(Some(ns));
+    let mut packet = tcp_packet(seq, payload);
+    // The flags byte of the TCP header, past the Ethernet and IPv4 headers.
+    packet[14 + 20 + 13] = flags;
+    wire.d
+        .push_packet_at_nanos(LINKTYPE_ETHERNET, index, Some(ns), &packet);
+    wire.packets.push(packet);
+}
+
+/// Forty bytes that are nothing zenoh wrote: their first two read as a length
+/// of 32767, so the reader waits for a unit that never comes.
+fn junk() -> Vec<u8> {
+    let mut out = alloc::vec![0xFFu8, 0x7F];
+    out.resize(40, 0x5A);
+    out
+}
+
+/// A flow that never read a unit does not hold the settled instant.
+#[test]
+fn a_flow_never_read_as_zenoh_does_not_hold_the_settled_instant() {
+    let mut wire = Wire::new();
+    wire.send(&junk()); // packet 0
+    other_traffic(&mut wire); // packet 1
+    assert_eq!(wire.d.settled_ns(), Some(at(1)));
+}
+
+/// THE PROMISE, for a flow the settled instant was let past: what it reads
+/// after all is stamped no earlier than an instant already answered.
+#[test]
+fn a_unit_the_settled_instant_passed_is_stamped_no_earlier_than_it() {
+    let unit = framed_keepalive();
+    let mut wire = Wire::new();
+    wire.send(&unit[..2]); // packet 0: the first unit of the flow begins
+    other_traffic(&mut wire); // packet 1
+    let answered = wire.d.settled_ns().expect("two packets with instants");
+    assert_eq!(answered, at(1));
+    wire.send(&unit[2..]); // packet 2: it completes
+    let stamps: Vec<Option<u64>> = wire.d.flows()[0]
+        .frames()
+        .iter()
+        .map(|f| f.observed_at_ns)
+        .collect();
+    assert_eq!(stamps, [Some(answered)]);
+}
+
+/// A direction that lost its framing does not hold the settled instant.
+#[test]
+fn a_flow_that_lost_its_framing_does_not_hold_the_settled_instant() {
+    let mut wire = Wire::new();
+    wire.send(&framed_keepalive()); // packet 0
+    wire.send(&[3, 0, 0x1F, 0x1F, 0x1F]); // packet 1: no zenoh message
+    other_traffic(&mut wire); // packet 2
+    assert!(
+        wire.d.flows()[0]
+            .session
+            .resync_accounting(Direction::A)
+            .desyncs
+            > 0
+    );
+    assert_eq!(wire.d.settled_ns(), Some(at(2)));
+}
+
+/// A direction closed by a FIN, or a connection by an RST, reads nothing more,
+/// so the unit it left unfinished does not hold the settled instant.
+#[test]
+fn an_ended_direction_does_not_hold_the_settled_instant() {
+    for flags in [0x11u8, 0x14] {
+        let unit = framed_keepalive();
+        let mut wire = Wire::new();
+        wire.send(&unit); // packet 0
+        let seq = wire.seq();
+        wire.send(&unit[..2]); // packet 1: a unit begins
+        assert_eq!(wire.d.settled_ns(), Some(at(1)));
+        flagged(&mut wire, seq + 2, flags, &[]); // packet 2
+        other_traffic(&mut wire); // packet 3
+        assert_eq!(wire.d.settled_ns(), Some(at(3)), "flags {flags:#x}");
+    }
+}
+
+/// A FIN with a hole before it ends nothing yet: the segment that fills the
+/// hole is still read, at the instant it was held at.
+#[test]
+fn a_fin_ahead_of_a_hole_leaves_the_settled_instant_held() {
+    let unit = framed_keepalive();
+    let mut wire = Wire::new();
+    wire.send(&unit); // packet 0
+    let hole = wire.seq();
+    wire.put(hole + unit.len() as u32, &unit, false, true); // packet 1: held
+    flagged(&mut wire, hole + 2 * unit.len() as u32, 0x11, &[]); // packet 2
+    assert_eq!(wire.d.settled_ns(), Some(at(1)));
+}
+
+/// A capture that has ended reads nothing more.
+#[test]
+fn a_finished_capture_settles_at_its_latest_instant() {
+    let unit = framed_keepalive();
+    let mut wire = Wire::new();
+    wire.send(&unit); // packet 0
+    wire.send(&unit[..2]); // packet 1: a unit begins
+    other_traffic(&mut wire); // packet 2
+    assert_eq!(wire.d.settled_ns(), Some(at(1)));
+    wire.d.finish();
+    assert_eq!(wire.d.settled_ns(), Some(at(2)));
+}
+
+/// A serial line's link type in these tests.
+const SERIAL_LINKTYPE: u32 = 250;
+
+/// A dissection of a declared serial line, fed one read per packet.
+fn serial_reads(reads: &[&[u8]]) -> Dissection {
+    let mut d = Dissection::new();
+    d.declare_serial_linktypes(&[SERIAL_LINKTYPE]);
+    for (index, read) in reads.iter().enumerate() {
+        d.push_packet_at_nanos(SERIAL_LINKTYPE, index, Some(at(index)), read);
+    }
+    d
+}
+
+/// One serial frame carrying a keepalive.
+fn serial_keepalive() -> Vec<u8> {
+    encode_frame(0, &framed_keepalive()[2..]).expect("a keepalive fits a frame")
+}
+
+fn serial_stamps(d: &Dissection) -> Vec<Option<u64>> {
+    d.serial_frames().iter().map(|f| f.observed_at_ns).collect()
+}
+
+/// A serial message's time is that of the packet its frame began in, whether
+/// it was decoded as it arrived or held for the direction mapping.
+#[test]
+fn a_serial_message_is_stamped_by_the_packet_its_frame_began_in() {
+    let frame = serial_keepalive();
+    let mut d = serial_reads(&[&frame[..2], &frame[2..], &frame]);
+    d.finish();
+    assert_eq!(serial_stamps(&d), [Some(at(0)), Some(at(2))]);
+}
+
+/// A serial line holds the settled instant only for a frame it has not yet
+/// decoded.
+#[test]
+fn a_serial_line_holds_the_settled_instant_while_a_frame_is_undecoded() {
+    let frame = serial_keepalive();
+    let mut d = serial_reads(&[&frame]);
+    assert_eq!(
+        d.settled_ns(),
+        Some(at(0)),
+        "held for the direction mapping"
+    );
+    d.finish();
+    assert_eq!(d.settled_ns(), Some(at(0)));
+    let mut d = serial_reads(&[&frame, &frame[..2]]);
+    assert_eq!(d.settled_ns(), Some(at(0)));
+    d.finish();
+    assert_eq!(d.settled_ns(), Some(at(1)), "the capture ended");
 }
 
 /// THE SETTLED INSTANT waits on a unit still arriving: its first byte came in
