@@ -62,7 +62,7 @@ called_while_held!(FrameEnds);
 
 /// A walk's ender of a test: it notes how each get it marks stood.
 #[derive(Default)]
-struct Ender {
+pub(super) struct Ender {
     marks: Vec<GetFate>,
     /// What the answer of each was short of, in the order of the marks.
     short: Vec<ShortOf>,
@@ -101,7 +101,7 @@ fn gets_of(tables: &Tables, owner: u32) -> Vec<(PendingGetHandle, GetFate)> {
 
 /// A standing query asked for the owner `owner` names, its row filled as an engine fills one
 /// (`GetSlot::fill`), its callback `owner` too.
-fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
+pub(super) fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
     tables
         .reserve_get(&PendingGetAsk {
             kind: GetKind::Query,
@@ -7062,29 +7062,6 @@ fn a_loss_is_told_by_the_legs_a_get_ends_with() {
     }
 }
 
-/// A get is taken where its taker lent the place, and nothing is written there where none is left to
-/// take. Turned red by a take that makes the get elsewhere and moves it (`SessionTables::take_get`).
-#[cfg(feature = "storage-profile")]
-#[test]
-fn a_get_is_taken_at_the_place_its_taker_lent() {
-    let mut tables = keys_open(of_build::<Calls>());
-    let get = begin_owned(&mut tables, 7);
-    let mut ender = Ender::default();
-    let (mut cursor, mut place) = (0, MaybeUninit::uninit());
-    let lent = NonNull::from(&mut place).cast();
-    let into = ValuePlace::new(&mut place);
-    let mut taken = (tables.take_get(GetsPicked::Each, &mut cursor, &mut ender, into))
-        .expect("the one that stands");
-    assert_eq!((taken.lies_at(), taken.handle), (lent, get));
-    assert_eq!(taken.end, GetFate::Closed);
-    assert!(!taken.more, "no other stands");
-    assert!(taken.callback.take().is_some(), "no call of it runs");
-    drop(taken);
-    let into = ValuePlace::new(&mut place);
-    let none = tables.take_get(GetsPicked::Each, &mut cursor, &mut ender, into);
-    assert!(none.is_none(), "taken once");
-}
-
 /// A link that had no room for a get's request keeps no narrow id back at the end of that get, as no
 /// Final of it is to come, and one that took it before it filled up keeps it as any other does. Turned red
 /// by the leg of a link never asked counted (`SessionTables::retire_entry`), or by one that was asked
@@ -8315,7 +8292,11 @@ const ASKED_AT: usize = 0;
 /// `tables` under a gate that takes every key: what the admission tests read a Response through, so
 /// a build whose key set is closed admits their keys all the same.
 #[cfg(feature = "storage-profile")]
-fn keys_open<F: RowCallbacks, P: Storage, T: core::borrow::BorrowMut<SessionTables<F, P>>>(
+pub(super) fn keys_open<
+    F: RowCallbacks,
+    P: Storage,
+    T: core::borrow::BorrowMut<SessionTables<F, P>>,
+>(
     mut tables: T,
 ) -> T {
     tables.borrow_mut().set_key_gate(KeyGate::open());

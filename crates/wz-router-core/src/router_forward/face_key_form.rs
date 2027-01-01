@@ -57,7 +57,7 @@ impl FaceKeyForm {
     pub(super) fn of(keys: Option<LinkKeys>, peer_is_router: bool) -> Self {
         let shared = keys
             .as_ref()
-            .is_some_and(|keys| keys.naming() == KeyNaming::Shared);
+            .is_some_and(|keys| keys.naming() == KeyNaming(KeyWireForm::Shared));
         let may_hold = keys.as_ref().is_some_and(LinkKeys::may_hold);
         // A peer no one vouches for is read on what it was heard to declare: all of it where the link
         // loses nothing (`LinkKeys::reads_by_ids`).
