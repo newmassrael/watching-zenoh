@@ -17278,7 +17278,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             }
         }
         // None on a group no member asks for them, whose dialect answers no Interest.
-        #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+        #[cfg(feature = "liveliness")]
         if let Some(group) =
             group_at(&self.faces, at).filter(|group| group.declarations().answers_interests())
         {
