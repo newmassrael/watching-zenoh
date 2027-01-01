@@ -2931,10 +2931,11 @@ fn pass_over_records<F: crate::driver_loop::EventSink + ?Sized>(
         .map_or(payload.len(), |(read, _)| read)
 }
 
-/// The first answer in the unit a link holds `part` of, as far as it came: one of the records of a
-/// `Frame` or of a lean batch, or the message a `Fragment` begins or goes on with in `router`. `None`
-/// of a part that answers nothing one by one, and of one that ends before it says so: a batch sent
-/// compressed says nothing until it is whole.
+/// What the unit a link holds `part` of says as far as it came: the first answer in it
+/// ([`IterationEvent::AnswerComes`]), one of the records of a `Frame` or of a lean batch, or the message a
+/// `Fragment` begins or goes on with in `router`; of a part that answers nothing one by one, and of one
+/// that ends before it says so, as every one of a batch sent compressed, that something comes
+/// ([`IterationEvent::PartComes`]); and nothing of a link's own control message.
 ///
 /// Read at most once in a millisecond the link received in, as a get counts its time in those: a
 /// stream that runs brings many parts in one, and each part of a long batch is read from its front.
@@ -2944,22 +2945,26 @@ pub(crate) fn part_answers<R, T, Router, F>(
     actions: &SessionLinkActions<R, T>,
     router: &mut Router,
     on_event: &mut F,
-) -> Option<crate::network_message::Answered>
+) -> Option<crate::driver_loop::IterationEvent<'static, 'static>>
 where
     R: SessionRuntime,
     T: TimeSource,
     Router: RxReassembly,
     F: crate::driver_loop::EventSink + ?Sized,
 {
+    use crate::driver_loop::IterationEvent;
     let now_ms = actions.clock.now_monotonic_ms();
     if (actions.link).fact_last_inbound_at(|heard| *heard == Some(now_ms)) {
         return None;
     }
     #[cfg(feature = "transport-compression")]
     let part = if actions.compresses_batches() {
-        crate::compression::sent_plain(part)?
+        crate::compression::sent_plain(part).unwrap_or_default()
     } else {
         part
+    };
+    let said = |answered: Option<_>| {
+        Some(answered.map_or(IterationEvent::PartComes, IterationEvent::AnswerComes))
     };
     #[cfg(not(feature = "reassembly"))]
     let _ = router;
@@ -2970,7 +2975,8 @@ where
             #[cfg(feature = "reassembly")]
             Unit::Fragment(head, payload_at) => {
                 let first = units.get(payload_at..).unwrap_or_default();
-                return router.answer_under_way((head.reliable, head.priority()), first, actions);
+                let channel = (head.reliable, head.priority());
+                return said(router.answer_under_way(channel, first, actions));
             }
             #[cfg(feature = "transport-lowlatency")]
             Unit::Lean => 0,
@@ -2992,14 +2998,13 @@ where
         )
         .up_to_answer(&first);
         let walked = on_event.walk_lent(&mut walk);
-        if let Some(answered) = first.get() {
-            return Some(answered);
-        }
         // A record that does not read is one the part ends in.
-        let (read, _) = walked.ok()?;
+        let (None, Ok((read, _))) = (first.get(), walked) else {
+            return said(first.get());
+        };
         units = payload.get(read..).unwrap_or_default();
     }
-    None
+    said(None)
 }
 
 /// What `reasm` holds of the message the fragments of `channel` go on with, in the session of

@@ -598,8 +598,8 @@ impl<Router: RxReassembly> UnicastRx<Router> {
     }
 
     /// Tell `on_event` what the unit answers that the link holds `part` of, the batch's own bytes as
-    /// far as they came ([`IterationEvent::AnswerComes`](crate::driver_loop::IterationEvent)). Nothing
-    /// of the part is dispatched: the unit is, whole.
+    /// far as they came ([`IterationEvent::AnswerComes`](crate::driver_loop::IterationEvent)), or that it
+    /// answers nothing so far. Nothing of the part is dispatched: the unit is, whole.
     #[cfg(wz_hears_parts)]
     #[cold]
     #[inline(never)]
@@ -609,10 +609,9 @@ impl<Router: RxReassembly> UnicastRx<Router> {
         actions: &SessionLinkActions<R, T>,
         on_event: &mut F,
     ) {
-        if let Some(answered) =
-            crate::drive::part_answers(part, actions, &mut self.router, &mut *on_event)
-        {
-            on_event.event(crate::driver_loop::IterationEvent::AnswerComes(answered));
+        let said = crate::drive::part_answers(part, actions, &mut self.router, &mut *on_event);
+        if let Some(said) = said {
+            on_event.event(said);
         }
     }
 

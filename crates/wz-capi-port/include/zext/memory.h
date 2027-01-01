@@ -1101,13 +1101,14 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * query_timeout_ms: a history or a recovery that goes on coming is heard whole,
  * however long it takes, one answer of it that takes longer than that among
  * them, but for one that keeps live samples waiting. What came of an answer is
- * read before the rest of it on a stream: over TLS a record at a time, and not
- * at all over a WebSocket or a serial line, nor of a batch sent compressed. What
- * the peer sent ahead of its first answer, a long live sample say, is none of
- * it. Where the one or the other takes a link longer than query_timeout_ms, that
- * is to be set longer. That a part of an answer counts is since revision
- * @abi-revision(part-of-an-answer-counts). Where the history
- * of a source that is not sequenced takes longer than ten times
+ * read before the rest of it on a stream. An answer may come behind what its
+ * peer sent before it, a long live sample say: while a stream goes on bringing
+ * parts of that, a query waits up to ten times query_timeout_ms from its last
+ * answer. So a cache that never answers, beside live samples a slow link takes
+ * long over, keeps those samples that long and no longer. Over TLS what came is
+ * seen a record at a time, and over a serial line a frame at a time. That a part
+ * counts is since revision @abi-revision(part-of-an-answer-counts). Where the
+ * history of a source that is not sequenced takes longer than ten times
  * query_timeout_ms, the live samples are delivered first. The history of a
  * sequenced source is waited for as long as its samples come, each new one
  * beginning that time anew; where none comes for ten times query_timeout_ms
