@@ -40,7 +40,7 @@ fn main() {
     // shared files' `cfg`s read as off. The segment sender is also a door of the core's own that
     // `refusal_slot.rs` names.
     println!(
-        "cargo:rustc-check-cfg=cfg(feature, values(\"peer\", \"config-policy\", \"config-limits\", \"app-transport\", \"session-step\", \"config-drive\", \"segment-sender\", \"link-facts\"))"
+        "cargo:rustc-check-cfg=cfg(feature, values(\"peer\", \"config-policy\", \"config-limits\", \"app-transport\", \"session-step\", \"config-drive\", \"segment-sender\", \"link-facts\", \"open-named\"))"
     );
     // The `cfg` of a core whose additional doors are this library: `door_reads.rs`, which both
     // compile, leaves out under it what only a door of the core's own calls.

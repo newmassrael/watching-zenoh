@@ -92,6 +92,10 @@ pub unsafe extern "C" fn zext_session_get_counts(
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
+        #[cfg(feature = "open-named")]
+        if crate::behaviours::withheld(session, crate::behaviours::RECORDS) {
+            return crate::result::ZEXT_ERR_BEHAVIOUR_UNNAMED;
+        }
         // The engine of this build keeps the counts, so it answers none only for a session
         // closed, before this call or during it.
         match wz_capi_port::SessionApi::session_counts(engine_ref(handle)) {
