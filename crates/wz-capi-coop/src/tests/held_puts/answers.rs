@@ -32,6 +32,8 @@ struct Answers {
     node: Cell<*const AfterAnswer>,
     /// The node for a link that is asked to run behind each refusal, null for none.
     link: Cell<*const wz_capi_port::AfterLink>,
+    /// How many of its runs are under way, one in another, and the most that ever were.
+    runs: Cell<(usize, usize)>,
 }
 
 impl Answers {
@@ -45,6 +47,7 @@ impl Answers {
             puts: Cell::new(false),
             node: Cell::new(core::ptr::null()),
             link: Cell::new(core::ptr::null()),
+            runs: Cell::new((0, 0)),
         }
     }
 
@@ -96,7 +99,10 @@ impl Answers {
                     // A run that brings itself without an end is told by its count, not by its stack.
                     if let Some(link) = NonNull::new(this.link.get().cast_mut()) {
                         if this.refused.get() < RUNS_TOLD {
+                            let (within, most) = this.runs.get();
+                            this.runs.set((within + 1, most.max(within + 1)));
                             assert_eq!(engine.link_again(link), Ok(()));
+                            this.runs.set((within, this.runs.get().1));
                         }
                     }
                     return;
@@ -342,12 +348,12 @@ fn what_waits_behind_a_part_of_a_reply_goes_once_that_went() {
 }
 
 /// A run that goes on with an answer and finds no room asks, as the last of it, for the run of a node that
-/// stands for the link, which is due: one look at the link brings one run of the answer, and the next look
-/// the next. The CONTROL is that the other run was made. Turned red by an ask that looks at the links
+/// stands for the link, which is due: that is made, and no run of the answer inside the one that asked. The
+/// CONTROLS are that the other run was made and a reply was refused. Turned red by an ask that looks at the links
 /// again inside the run a look brought (`Session::link_again`): each brings the other, on one stack, for
 /// as long as the link is full.
 #[test]
-fn a_run_of_an_answer_that_asks_for_another_is_brought_by_looks_alone() {
+fn a_run_of_an_answer_that_asks_for_another_brings_none_of_its_own() {
     unsafe extern "C" fn counts(context: *mut c_void) {
         // SAFETY: the counter of the test, which outlives the session.
         let ran = unsafe { &*context.cast::<Cell<usize>>() };
@@ -383,16 +389,12 @@ fn a_run_of_an_answer_that_asks_for_another_is_brought_by_looks_alone() {
         sim.bound_streams(WINDOW);
         // SAFETY: both stand until the session is closed.
         unsafe { program.answers(engine, row, &node) };
-        sim.steps_until(engine, 0, "a reply to be refused", || {
-            program.refused.get() >= 1
-        });
-        assert_eq!(program.refused.get(), 1, "seed {seed:#x}: one look");
-        assert_eq!(ran.get(), 1, "CONTROL: the other run");
-        sim.steps_until(engine, 0, "every reply to go", || {
-            program.is_over() || program.refused.get() >= RUNS_TOLD
-        });
+        sim.steps_until(engine, 0, "every reply to go", || program.is_over());
         sim.rest(engine);
         assert_told(&world, 5, &values, &format!("seed {seed:#x}"));
+        assert!(program.refused.get() >= 1, "CONTROL: the link filled");
+        assert!(ran.get() >= 1, "CONTROL: the other run");
+        assert_eq!(program.runs.get(), (0, 1), "seed {seed:#x}: one in another");
     });
 }
 
