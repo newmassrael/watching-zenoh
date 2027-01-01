@@ -35593,13 +35593,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Sit in the reader's seat on the calling thread for `f`, then stand up as a read does
-    /// (`Self::hand_over_close`): the reader a test of a close made while the seat is taken holds.
+    /// (`Self::hand_over_close`): the reader a test of a close or a step made while the seat is taken holds.
     #[cfg(all(
         test,
         feature = "std",
         feature = "threads",
         feature = "listen",
-        feature = "connectivity"
+        any(
+            feature = "connectivity",
+            all(
+                wz_leaders,
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                feature = "lease-beside-read",
+                feature = "model",
+                feature = "read-team"
+            )
+        )
     ))]
     pub(crate) fn sit_as_reader<T>(&self, f: impl FnOnce() -> T) -> T {
         let seat = self.seat.sit(self).expect("the seat is free");
