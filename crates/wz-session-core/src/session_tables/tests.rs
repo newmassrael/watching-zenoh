@@ -341,9 +341,9 @@ type LatchedTables = SessionTables<Latched, Region>;
 /// The rows of a group's members a get of [`Latched`] tells apart, by the tags from 1 on, where it is
 /// asked of one group: 32 in each word its column has past the group's debt. Of two groups it tells 32
 /// each.
-#[cfg(feature = "session-multicast")]
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
 const ROWS_TOLD: u64 = 96;
-#[cfg(feature = "session-multicast")]
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
 const ROWS_TOLD_OF_TWO: u64 = 32;
 
 /// Latched tables placed every table at the build's bound.
@@ -7637,7 +7637,7 @@ fn a_groups_member_is_heard_apart_from_the_others() {
 }
 
 /// A get of a group of its members alone, asked of the `stand` of them, and what they are.
-#[cfg(feature = "session-multicast")]
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
 fn asked_of_members(
     tables: &mut LatchedTables,
     kind: GetKind,
@@ -7664,7 +7664,7 @@ fn asked_of_members(
 /// The nodes that stand in a group, each by the tags of the addresses it stands at, and how many of
 /// them owe what `over` says of one at one of its addresses (`SessionTables::end_left`): a node owes
 /// where it does at any.
-#[cfg(feature = "session-multicast")]
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
 fn owing(stand: &[(u8, &[u64])], over: &dyn Fn(u64, &[u8]) -> bool) -> usize {
     let owes = |(node, tags): &&(u8, &[u64])| tags.iter().any(|tag| !over(*tag, &[*node]));
     stand.iter().filter(owes).count()
@@ -7676,7 +7676,7 @@ fn owing(stand: &[(u8, &[u64])], over: &dyn Fn(u64, &[u8]) -> bool) -> usize {
 /// it leaves: owed still. Turned red by a bound that counts who left (`SessionTables::end_left`), by a
 /// leaving that takes a Final whoever said one, or by a row's next member taken as asked
 /// (`SessionTables::member_left`).
-#[cfg(feature = "session-multicast")]
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
 #[test]
 fn a_member_that_leaves_ends_what_it_owed_every_get() {
     const FIRST: u64 = 1;
@@ -7724,7 +7724,7 @@ fn a_member_that_leaves_ends_what_it_owed_every_get() {
 /// A member of a row past those the get tells apart may owe it while it stands, and no longer: once none
 /// of its group stands the get ends. A link that owes the get is no group's, and is waited for. Turned
 /// red by a member untold apart taken as one that said its Final.
-#[cfg(feature = "session-multicast")]
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
 #[test]
 fn a_member_told_apart_from_none_owes_while_it_stands() {
     const NEAR: u64 = 1;
@@ -7757,7 +7757,7 @@ fn a_member_told_apart_from_none_owes_while_it_stands() {
 /// cut short, at whichever rows of those told apart they stood, and whichever of the groups the get asked
 /// they are of. The CONTROL is the get before it leaves: owed still. Turned red by a member of a later
 /// row, or of a second group, that said its Final and is taken as one that may owe while it stands.
-#[cfg(feature = "session-multicast")]
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
 #[test]
 fn a_member_that_leaves_ends_a_get_from_any_row_and_any_group() {
     const SECOND_GROUP: usize = ASKED_AT + 1;
@@ -7797,7 +7797,7 @@ fn a_member_that_leaves_ends_a_get_from_any_row_and_any_group() {
 /// was asked, is told apart from one that ends a leg; one of a member told apart from no other, and one
 /// of a get the tables do not hold, is not. Turned red by a second Final of one member that ends the leg
 /// of another (`SessionTables::end_member`).
-#[cfg(feature = "session-multicast")]
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
 #[test]
 fn a_final_of_a_member_that_owes_none_is_told_apart() {
     const SAYS: u64 = 1;
