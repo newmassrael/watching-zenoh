@@ -68,7 +68,7 @@ pub fn widened(key: &str, room: usize) -> Option<alloc::string::String> {
 }
 
 #[cfg(all(feature = "alloc", feature = "codec-declare", wz_data_send))]
-pub use written::{multicast_tx_ask, GroupAsk, KeyedAsk};
+pub use written::{multicast_tx_ask, AsksBeside, GroupAsk, KeyedAsk};
 
 #[cfg(all(feature = "alloc", feature = "codec-declare", wz_data_send))]
 mod written {
@@ -122,19 +122,37 @@ mod written {
         pub key: &'a str,
         /// The number it is declared under ([`super::ask_number`]).
         pub number: NonZero<ExprId>,
-        /// The id of the ask for the members to say their tokens again
-        /// ([`TOKENS_AGAIN`]) beside it, where one is made.
-        pub again: Option<u64>,
-        /// The id of the ask ahead of it for each key its members number, those no wildcard matches among
-        /// them, where they are asked for those. A node that numbers its keys has said each by the end of
-        /// either answer, as it answers in the order it is asked and hears both or neither, and one that
-        /// names them by a list may end one of the two alone.
-        pub keys: Option<u64>,
+        /// The asks beside it.
+        pub beside: AsksBeside,
         /// The form the session writes its declarations in.
         pub form: crate::policy::DeclareQosExt,
         /// The namespace of the session, which the key is written under.
         #[cfg(feature = "routing-namespace")]
         pub namespace: Option<&'a str>,
+    }
+
+    /// The asks that go with one on a key in one message, by their ids: a member hears all of them or none.
+    #[derive(Clone, Copy, Debug)]
+    pub struct AsksBeside {
+        /// For each key the members number, those no wildcard matches among them, ahead of it. A node that
+        /// numbers its keys has said each by the end of either answer, as it answers in the order it is
+        /// asked, and one that names them by a list may end one of the two alone.
+        pub keys: Option<u64>,
+        /// For the subscribers and queryables the members hold on the same key, ahead of it: one that
+        /// ended its answer to what it was asked of its tokens ended that to this one too, where it ends
+        /// any to such an ask.
+        pub rest: Option<u64>,
+        /// For the members to say their tokens again ([`TOKENS_AGAIN`]), behind it.
+        pub again: Option<u64>,
+    }
+
+    impl AsksBeside {
+        /// None at all.
+        pub const NONE: Self = Self {
+            keys: None,
+            rest: None,
+            again: None,
+        };
     }
 
     /// The ask `id` for each member to say its own tokens again.
@@ -146,12 +164,16 @@ mod written {
     impl KeyedAsk<'_> {
         /// Write it whole.
         fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
-            if let Some(id) = self.keys {
+            let AsksBeside { keys, rest, again } = self.beside;
+            if let Some(id) = keys {
                 GroupAsk::Keyexprs { id }.write_wire(out)?;
             }
             let number = self.number.get();
-            let ask = interest_exact(self.id, self.kinds, true, false, Some((number, None)))?;
-            let again = self.again.map(tokens_again).transpose()?;
+            let on_key = |id, kinds| interest_exact(id, kinds, true, false, Some((number, None)));
+            let entities = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
+            let rest = rest.map(|id| on_key(id, entities)).transpose()?;
+            let ask = on_key(self.id, self.kinds)?;
+            let again = again.map(tokens_again).transpose()?;
             let named = LentDeclaration::Keyexpr {
                 mapping_id: self.number,
                 suffix: self.key,
@@ -160,9 +182,11 @@ mod written {
             #[cfg(feature = "routing-namespace")]
             let named = named.under_namespace(self.namespace);
             named.write_wire(out)?;
-            InterestOf(&ask).write_wire(out)?;
-            if let Some(again) = &again {
-                InterestOf(again).write_wire(out)?;
+            for ask in [rest.as_ref(), Some(&ask), again.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                InterestOf(ask).write_wire(out)?;
             }
             let over = LentDeclaration::UndeclareKeyexpr { mapping_id: number };
             over.written_as(self.form).write_wire(out)
@@ -199,13 +223,15 @@ mod written {
         #[cfg(feature = "link-loss-count")]
         const fn rides(&self) -> crate::send_place::Rides {
             use crate::send_place::Rides;
-            let Self::Keyed(KeyedAsk { again, keys, .. }) = self else {
+            let Self::Keyed(KeyedAsk { beside, .. }) = self else {
                 return Rides::Alone;
             };
-            match (again, keys) {
-                (None, None) => Rides::Three,
-                (Some(_), Some(_)) => Rides::Five,
-                _ => Rides::Four,
+            let AsksBeside { keys, rest, again } = beside;
+            match keys.is_some() as u8 + rest.is_some() as u8 + again.is_some() as u8 {
+                0 => Rides::Three,
+                1 => Rides::Four,
+                2 => Rides::Five,
+                _ => Rides::Six,
             }
         }
     }
@@ -303,6 +329,7 @@ mod tests {
         feature = "session-multicast"
     ))]
     mod written {
+        use super::super::written::AsksBeside;
         use super::super::*;
         use crate::declare_form::GroupKey;
         use crate::interest_build::InterestKinds;
@@ -336,8 +363,10 @@ mod tests {
                 kinds: InterestKinds::TOKENS,
                 key,
                 number: ask_number(|_| false).expect("a number"),
-                again,
-                keys: None,
+                beside: AsksBeside {
+                    again,
+                    ..AsksBeside::NONE
+                },
                 form: DeclareQosExt::Implied,
                 #[cfg(feature = "routing-namespace")]
                 namespace: None,
@@ -414,12 +443,49 @@ mod tests {
             for again in [None, Some(6)] {
                 let without = tokens("**", again);
                 let with = KeyedAsk {
-                    keys: Some(4),
+                    beside: AsksBeside {
+                        keys: Some(4),
+                        ..without.beside
+                    },
                     ..without
                 };
                 let (rest, alone) = laid(&GroupAsk::Keyed(without));
                 let (bytes, rides) = laid(&GroupAsk::Keyed(with));
                 assert_eq!(bytes, [&keys[..], &rest].concat(), "{again:?}");
+                assert_eq!(rides, alone + u32::from(cfg!(feature = "link-loss-count")));
+            }
+        }
+
+        /// What the members declare beside their tokens is asked for in the message that asks for those, ahead
+        /// of them and by the number the key is declared under once: a member hears both asks or neither, and
+        /// one that ended its answer to the second was asked the first. Turned red by the two the other way
+        /// round, by a key declared for each, by the rest asked for with the tokens as one, or by a frame that
+        /// counts fewer messages than it holds (`KeyedAsk::write_wire`, `GroupAsk::rides`).
+        #[test]
+        fn the_rest_is_asked_for_ahead_of_the_tokens_in_one_message() {
+            let rest = [0x39, 0x07, 0x56, 0xff, 0xff, 0x03];
+            for (keys, again) in [(None, None), (None, Some(6)), (Some(4), Some(6))] {
+                let without = tokens("**", again);
+                let without = KeyedAsk {
+                    beside: AsksBeside {
+                        keys,
+                        ..without.beside
+                    },
+                    ..without
+                };
+                let with = KeyedAsk {
+                    beside: AsksBeside {
+                        rest: Some(7),
+                        ..without.beside
+                    },
+                    ..without
+                };
+                let (mut bytes, alone) = laid(&GroupAsk::Keyed(without));
+                // Behind the ask for the keys, where there is one, and the key declared.
+                let at = 9 + 3 * usize::from(keys.is_some());
+                bytes.splice(at..at, rest);
+                let (whole, rides) = laid(&GroupAsk::Keyed(with));
+                assert_eq!(whole, bytes, "{keys:?}, {again:?}");
                 assert_eq!(rides, alone + u32::from(cfg!(feature = "link-loss-count")));
             }
         }
@@ -488,8 +554,11 @@ mod tests {
             let key = "k".repeat(20_000);
             let ask = KeyedAsk {
                 id: u64::MAX,
-                again: Some(u64::MAX),
-                keys: Some(u64::MAX),
+                beside: AsksBeside {
+                    keys: Some(u64::MAX),
+                    rest: Some(u64::MAX),
+                    again: Some(u64::MAX),
+                },
                 form: DeclareQosExt::Stamped,
                 ..tokens(&key, None)
             };

@@ -14,10 +14,19 @@ use super::*;
 const APART: &str = "demo/@one/held";
 const FRESH: &str = "demo/@one/fresh";
 
-/// The key each of the session's Interests since the last time they were read names its tokens by, with
-/// its id.
-fn asked_on(world: &Hears) -> Vec<(u64, String)> {
-    let (mut named, mut on) = (Vec::new(), Vec::new());
+/// An Interest of the session's on a key.
+struct On {
+    id: u64,
+    key: String,
+    /// The message it is in asks for what the members hold but tokens too: the group loses both or neither.
+    beside_rest: bool,
+}
+
+/// Those since the last time they were read, in turn.
+fn asked_on(world: &Hears) -> Vec<On> {
+    let (mut named, mut on) = (Vec::new(), Vec::<On>::new());
+    // The first of the message, which the key it declares begins.
+    let mut first = 0;
     let said = world.network.datagrams.lock().unwrap();
     for (_, datagram) in &said[world.read..] {
         walk_datagram(datagram, |message| match message {
@@ -25,6 +34,7 @@ fn asked_on(world: &Hears) -> Vec<(u64, String)> {
                 if let DeclareVariantIn::CodecZenohDeclKexpr(of) = &declare.body {
                     if let (0, Some(key)) = id_and_suffix(&of.keyexpr.body) {
                         named.push((of.id, key.to_owned()));
+                        first = on.len();
                     }
                 }
             }
@@ -38,7 +48,14 @@ fn asked_on(world: &Hears) -> Vec<(u64, String)> {
                 };
                 let key = named.iter().rfind(|(id, _)| *id == number);
                 let (_, key) = key.expect("a number the datagram declared ahead");
-                on.push((asked.interest_id, key.clone()));
+                on.push(On {
+                    id: asked.interest_id,
+                    key: key.clone(),
+                    beside_rest: body.is_some_and(|body| !body.to()),
+                });
+                let message = &mut on[first..];
+                let rest = message.iter().any(|on| on.beside_rest);
+                message.iter_mut().for_each(|on| on.beside_rest = rest);
             }
             _ => {}
         });
@@ -49,20 +66,24 @@ fn asked_on(world: &Hears) -> Vec<(u64, String)> {
 /// The node goes on for `ms`, and answers what it is asked but for the next `lost` of the asks on a key
 /// apart, whose datagrams the group loses: how many were made.
 fn goes_on_as_pico(world: &mut Hears, node: &mut Living, ms: u64, lost: &mut usize) -> usize {
-    goes_on_losing(world, node, ms, |_, apart| {
-        let loses = apart && *lost > 0;
+    goes_on_losing(world, node, (ms, &[]), |_, on| {
+        let loses = is_apart(on) && *lost > 0;
         *lost -= usize::from(loses);
         loses
     })
 }
 
-/// The same, where the group loses each ask that `loses` is true of, which is told whether it is on a key
-/// apart.
+fn is_apart(on: Option<&On>) -> bool {
+    on.is_some_and(|on| on.key.contains('@'))
+}
+
+/// The same, where the node holds `more` than its tokens, and the group loses each ask that `loses` is true
+/// of.
 fn goes_on_losing(
     world: &mut Hears,
     node: &mut Living,
-    ms: u64,
-    mut loses: impl FnMut(Ask, bool) -> bool,
+    (ms, more): (u64, &[(Kind, (u64, &'static str))]),
+    mut loses: impl FnMut(Ask, Option<&On>) -> bool,
 ) -> usize {
     let mut apart = 0;
     for ms in 1..=ms {
@@ -72,21 +93,23 @@ fn goes_on_losing(
         }
         let on = asked_on(world);
         for ask in world.takes_asked() {
-            let key = on.iter().find(|on| on.0 == ask.id).map(|on| on.1.as_str());
-            let of_apart = key.is_some_and(|key| key.contains('@'));
+            let on = on.iter().find(|on| on.id == ask.id);
+            let of_apart = is_apart(on);
             apart += usize::from(of_apart);
-            if loses(ask, of_apart) {
+            if loses(ask, on) {
                 continue;
             }
             if ask.again {
                 continue;
             }
-            let holds = node.holds.clone().into_iter().filter(|_| ask.tokens);
-            for held in holds.filter(|(_, held)| match key {
-                Some(key) if of_apart => key == *held,
+            let tokens = node.holds.clone().into_iter().filter(|_| ask.tokens);
+            let tokens = tokens.map(|held| (Kind::Token, held));
+            let more = more.iter().copied().filter(|_| !ask.tokens);
+            for (kind, held) in tokens.chain(more).filter(|(_, (_, held))| match on {
+                Some(on) if of_apart => on.key == *held,
                 _ => !held.contains('@'),
             }) {
-                node.says(world, true, |sn| token(sn, held, Some(ask.id)));
+                node.says(world, true, |sn| says(sn, kind, held, Some(ask.id)));
             }
             node.says(world, true, |sn| ends(sn, ask.id));
         }
@@ -198,8 +221,8 @@ fn a_subscriber_is_told_gone_by_the_asks_for_it_alone() {
         // What it says next goes unheard: the end of its subscriber, where that no longer stands.
         node.next += 1;
         let mut lost = 0;
-        goes_on_losing(&mut world, &mut node, 3 * LEASE_MS, |ask, apart| {
-            let loses = apart && ask.tokens != stands;
+        goes_on_losing(&mut world, &mut node, (3 * LEASE_MS, &[]), |ask, on| {
+            let loses = is_apart(on) && ask.tokens != stands;
             lost += usize::from(loses);
             loses
         });
@@ -209,6 +232,57 @@ fn a_subscriber_is_told_gone_by_the_asks_for_it_alone() {
         let expected: &[_] = if stands { &[] } else { &gone };
         assert_eq!(kinds(&told), expected, "{case}");
         SessionDrive::close(&*world.session);
+    }
+}
+
+/// A subscriber its node declared, or took back, unheard is told of in the end though the group loses the
+/// message that asks for it, on its own key or on `**`, once or twice, and none that asks for tokens alone: the
+/// answers to those are not the end of the turn. The CONTROL is the same where none is lost. Turned red by
+/// a message on `**` that asks for the tokens alone (`KeyedAsk::write_wire`), or by the end of their answer
+/// read where the node missed an ask for the rest (`TurnEnds::rest`).
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push"
+))]
+#[test]
+fn a_subscriber_whose_ask_is_lost_is_told_of_in_the_end() {
+    const PLAIN: &str = "demo/plain/held";
+    for ((key, asked), stood) in [(PLAIN, "**"), (APART, APART)]
+        .into_iter()
+        .flat_map(|on| [(on, false), (on, true)])
+    {
+        for loses in [0, 1, 2] {
+            let case = format!("{key}, stood {stood}, loses {loses}");
+            let (mut world, mut node) = settled_apart(&[(1, APART), (2, OLD)]);
+            world.watches_subscribers(key);
+            let held = (Kind::Subscriber, (3, key));
+            if stood {
+                node.says(&world, true, |sn| says(sn, held.0, held.1, None));
+                let told = world.takes_told();
+                assert_eq!(kinds(&told), [(Put, key)], "CONTROL: {case}");
+            }
+            // What it says next goes unheard: that it holds it, or no longer does.
+            node.next += 1;
+            let holds: &[_] = if stood { &[] } else { &[held] };
+            let (mut left, mut lost) = (loses, false);
+            let for_it = (3 * LEASE_MS, holds);
+            goes_on_losing(&mut world, &mut node, for_it, |ask, on| {
+                if !on.is_some_and(|on| on.beside_rest && on.key == asked) {
+                    return false;
+                }
+                // The ask for the rest is the first of its message.
+                if !ask.tokens {
+                    lost = left > 0;
+                    left -= usize::from(lost);
+                }
+                lost
+            });
+            let kind = if stood { Delete } else { Put };
+            assert_eq!(kinds(&world.takes_told()), [(kind, key)], "{case}");
+            assert_eq!(left, 0, "CONTROL: {case}: the asks were made");
+            SessionDrive::close(&*world.session);
+        }
     }
 }
 

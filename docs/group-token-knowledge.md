@@ -135,6 +135,12 @@ what it declared alive again as the member is heard (row 2).
     over. The end of the ask on `**` is the end of a part of them only where the member ended its answer to
     each of those on a key apart too, as it is for the tokens. Each of the two parts ends by its own asks
     alone: one of the tokens' that was missed holds back what is told of tokens, and nothing of the rest.
+    - The two asks on `**` are one message, that for the rest ahead of that for the tokens: the group loses
+      both or neither. Apart, a member that missed the first alone would end the second, and with it the turn,
+      and what it declared or took back unheard of the rest would be asked for no more.
+    - A member that ends its answer to the rest and did not to one on a key apart missed that one. No end
+      of its answer for the tokens is read in that turn either, so the turn is made again, as row 10 has it.
+      A node that names its keys by a list ends no ask for the rest, so one it missed shows by nothing.
 14. **The asks of one turn leave behind a JOIN in its datagram.** A zenoh-pico that opened anew lost the
     JOINs it heard before with the keys it was told, and answers no node it heard no JOIN of.
 15. **The id of each of them says whose it is.** The group hears every answer under the id of its ask
