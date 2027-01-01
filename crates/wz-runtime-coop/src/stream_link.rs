@@ -13612,11 +13612,7 @@ mod tests {
         /// A batch left in the ring that takes the room past what the link promised is waited for as its
         /// asker may wait. CONTROL: the ring without it has that room. Turned red by an ask told there is
         /// no room at once, or by one that waits the link's own wait for the batch.
-        #[cfg(all(
-            wz_room_promises,
-            wz_many_records,
-            not(any(feature = "quic", feature = "posted-writes"))
-        ))]
+        #[cfg(all(wz_room_promises, wz_many_records, not(feature = "quic")))]
         #[test]
         fn a_batch_that_takes_the_room_past_a_promise_is_waited_for_as_its_asker_may() {
             const DROP_US: u64 = 5 * SERVICE_WAIT_US;

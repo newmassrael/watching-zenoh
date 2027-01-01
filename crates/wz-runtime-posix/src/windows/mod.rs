@@ -553,8 +553,7 @@ fn poll(fds: &mut [winsock::WSAPOLLFD], timeout_ms: i32) {
 /// The end of the peer's half alone is neither, as this half still sends: the poll tells it as it
 /// tells a connection that is gone, which the connection's state tells apart.
 fn room_told(socket: winsock::SOCKET, told: i16) -> bool {
-    told & (winsock::POLLWRNORM | winsock::POLLERR | winsock::POLLNVAL) != 0
-        || (told & winsock::POLLHUP != 0 && stream::is_gone(socket))
+    told & ROOM != 0 || (told & winsock::POLLHUP != 0 && stream::is_gone(socket))
 }
 
 /// The `WSAPoll`s for input [`poll_readable`] made on this thread, which the tests of a read
@@ -608,38 +607,36 @@ pub(crate) fn loopback_v4() -> Option<Ipv4Addr> {
     found
 }
 
-/// What the stack tells of `socket` within `timeout_us`, one of `events` or, where `ends`, its peer's
-/// end: beside the port of the session that holds it (`Standing::wait_stack`), else in a poll, which
-/// the peer's end always ends. Out of line: a stream's waits and a session's are this one body.
+/// Wait up to `timeout_us` for room on `socket`: whether it has room. Beside the port of the session
+/// that holds it (`Standing::wait_stack`), else in [`poll_writable`]. Out of line: a stream's waits
+/// and a session's are this one body.
 #[inline(never)]
-fn told_within(socket: winsock::SOCKET, events: i16, ends: bool, timeout_us: u64) -> i16 {
-    Standing::wait_stack(socket, events, ends, timeout_us).unwrap_or_else(|| {
-        polled(
-            socket,
-            events,
-            i32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(i32::MAX),
-        )
-    })
-}
-
-/// Wait up to `timeout_us` for room on `socket`: whether it has room.
 pub(crate) fn wait_for_room(socket: winsock::SOCKET, timeout_us: u64) -> bool {
     if timeout_us == 0 {
         return poll_writable(socket, 0);
     }
-    let told = told_within(socket, winsock::POLLWRNORM, false, timeout_us);
-    room_told(socket, told)
+    match Standing::wait_stack(socket, winsock::POLLWRNORM, false, timeout_us) {
+        Some(told) => room_told(socket, told),
+        None => poll_writable(socket, whole_ms(timeout_us)),
+    }
 }
 
 /// Wait up to `timeout_us` for room on `socket`, for its peer to end the stream or, where `input`,
-/// for input (`StreamSocket::wait_to_write`).
+/// for input (`StreamSocket::wait_to_write`): as [`wait_for_room`] waits, but that the peer's end ends
+/// it, as it ends a poll.
 pub(crate) fn wait_to_write(socket: winsock::SOCKET, timeout_us: u64, input: bool) -> WriteWake {
-    let asked = if input { winsock::POLLRDNORM } else { 0 };
-    let told = told_within(socket, winsock::POLLWRNORM | asked, true, timeout_us);
+    let events = winsock::POLLWRNORM | if input { winsock::POLLRDNORM } else { 0 };
+    let told = Standing::wait_stack(socket, events, true, timeout_us)
+        .unwrap_or_else(|| polled(socket, events, whole_ms(timeout_us)));
     if room_told(socket, told) {
         return WriteWake::Room;
     }
     windows_arith::woke_to_write(told, ROOM, winsock::POLLRDNORM)
+}
+
+/// `timeout_us` in the milliseconds a poll takes, none of it lost.
+fn whole_ms(timeout_us: u64) -> i32 {
+    i32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(i32::MAX)
 }
 
 /// Whether `socket` takes more bytes (or has failed, which the write that follows reports) within
