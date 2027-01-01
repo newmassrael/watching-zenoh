@@ -845,7 +845,7 @@ mod searches {
 
     /// A droppable put whose link keeps the rest of its fragments, and that comes back from the wait for
     /// room to a link whose place a thread holds that runs no more, is told the close of a session that
-    /// closes meanwhile, before that thread lets go. CONTROL: it waited for the room, and found the place
+    /// closes as it waits for that place, before that thread lets go. CONTROL: it waited for the room, and found the place
     /// held. Turned red by a put that waits for its chain's place with no bound beside a close as it does
     /// else (`FaceLeg::has_begun`), which leaves the two threads waiting for each other.
     #[cfg(wz_lays_puts)]
@@ -882,11 +882,12 @@ mod searches {
                 let holder = threads.spawn(|| {
                     waits.park();
                     holding(listener, || {
-                        closes.unpark();
-                        while !listener.lays_over() {
-                            Parker::new().park_timeout_ns(1_000_000);
-                        }
                         held.unpark();
+                        // The put waits for this place by now, as it finds it held before the close.
+                        while found_held(listener) == 0 {
+                            Parker::new().park_timeout_ns(1_000);
+                        }
+                        closes.unpark();
                         answered.park();
                     });
                 });
