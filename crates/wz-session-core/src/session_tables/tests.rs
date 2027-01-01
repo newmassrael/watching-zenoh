@@ -7970,25 +7970,6 @@ fn a_final_of_a_member_that_owes_none_is_told_apart() {
     assert!(without.end_member(get, ASKED_AT, SAYS));
 }
 
-/// A member of a list of its own, beside whose tag a mark stands, is noted by its tag as any is: what
-/// is lost of it once it said its Final is none of the get's. Turned red by the mark read as part of
-/// the tag (`get_legs::member_nth`).
-#[cfg(all(feature = "session-multicast", feature = "group-key-form"))]
-#[test]
-fn a_member_of_another_list_owes_no_more_past_its_final() {
-    use crate::get_legs::LegColumn;
-    use crate::wire_id::HOLDS_NO_LIST;
-    for said in [2, 2 | HOLDS_NO_LIST] {
-        let mut tables = keys_open(latched_tables());
-        let get = asked_of_members(&mut tables, GetKind::Query, ASKED_AT, &[1, 2, 3]);
-        tables.end_member(get, ASKED_AT, said);
-        let row = tables.kept_pending_get(get).expect("the get stands");
-        let owes =
-            [1, 2, 3, 2 | HOLDS_NO_LIST].map(|member| row.owed().member_owes(ASKED_AT, member));
-        assert_eq!(owes, [true, false, true, false].map(Some), "{said:#x}");
-    }
-}
-
 /// A get of a claim a call of which runs is not taken but left to that call: its row stands, what it
 /// held with it, the call's end answers that it is owed more, and a take of what was left then
 /// hands its callback back, what it held lent whole and its timeout told. The lent rows stay out of

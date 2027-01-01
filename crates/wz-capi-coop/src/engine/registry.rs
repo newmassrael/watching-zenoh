@@ -1124,6 +1124,17 @@ pub(super) trait FaceGroups {
             .filter(|held| held == node)
             .map(|_| 0)
     }
+
+    /// The tag a get's debt is kept by of the node that says a record of the face at place `at` of `faces`
+    /// under the tag `sender`, where it stands.
+    #[cfg(all(feature = "group", feature = "query"))]
+    fn node_tagged(faces: &FaceTable<Self>, at: usize, sender: u64) -> Option<u64>
+    where
+        Self: RowParts + Sized,
+    {
+        let _ = (faces, at, sender);
+        None
+    }
 }
 
 /// One place of the session's face table: the face's row, what its watchers are still to be told
@@ -1392,6 +1403,11 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         }
     }
 
+    #[cfg(all(feature = "group", feature = "query"))]
+    fn node_tagged(&self, at: usize, sender: u64) -> Option<u64> {
+        Rec::node_tagged(self, at, sender)
+    }
+
     // Out of line: asked of a token whose key another row of the session holds, which few are.
     #[cfg(all(feature = "liveliness", wz_counts_others))]
     #[inline(never)]
@@ -1537,6 +1553,10 @@ pub(super) trait FaceSets {
     /// token's own place.
     #[cfg(all(feature = "liveliness", wz_counts_others))]
     fn token_beside(&self, said: &SaidToken, at: usize) -> Option<u64>;
+
+    /// [`FaceGroups::node_tagged`] of the face at place `at`.
+    #[cfg(all(feature = "group", feature = "query"))]
+    fn node_tagged(&self, at: usize, sender: u64) -> Option<u64>;
 
     /// The first place at or after `from` that holds a face, with the face's set: the step of a walk
     /// that goes on from a place in a later hold ([`next_known_token`]).
@@ -2418,7 +2438,9 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         if tag == 0 {
             return true;
         }
-        self.app.tables.end_member(handle, face.at(), tag)
+        let at = face.at();
+        (self.faces.node_tagged(at, tag))
+            .is_some_and(|node| self.app.tables.end_member(handle, at, node))
     }
 
     /// What a lost link of face `id` takes with it: what its peer declared, what was under way over it
@@ -5518,6 +5540,11 @@ pub(super) mod test_faces {
         #[cfg(all(feature = "liveliness", wz_counts_others))]
         fn token_beside(&self, _: &super::SaidToken, _: usize) -> Option<u64> {
             None
+        }
+
+        #[cfg(all(feature = "group", feature = "query"))]
+        fn node_tagged(&self, _: usize, sender: u64) -> Option<u64> {
+            Some(sender)
         }
 
         #[cfg(feature = "liveliness")]

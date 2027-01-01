@@ -418,7 +418,7 @@ const _: () = assert!(
 );
 
 /// Whether the node `node` of the group at place `at`, tagged `tag`
-/// (`crate::multicast_dispatch::MulticastDispatcher::sender_at`), owes a get its Final, by its column `owed` and the `answerer` it is narrowed to: `None` for
+/// (`crate::multicast_dispatch::MulticastDispatcher::node_tag`), owes a get its Final, by its column `owed` and the `answerer` it is narrowed to: `None` for
 /// one the column tells apart from no other. What a get's row and one taken out of it
 /// ([`super::TakenGet::owes_member`]) are read by.
 #[cfg(feature = "session-multicast")]

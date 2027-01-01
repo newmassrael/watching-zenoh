@@ -4570,7 +4570,7 @@ mod tests {
 
     pub(super) const ZID_A: SessionZid = SessionZid::from_array([0xAA; 16]);
     pub(super) const ZID_B: SessionZid = SessionZid::from_array([0xBB; 16]);
-    const ZID_C: SessionZid = SessionZid::from_array([0xCC; 16]);
+    pub(super) const ZID_C: SessionZid = SessionZid::from_array([0xCC; 16]);
 
     // Distinct peer source addresses (the addr-keyed peer table's primary
     // key); the port distinguishes them on a shared loopback host.

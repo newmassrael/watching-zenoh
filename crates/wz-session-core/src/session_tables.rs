@@ -9843,7 +9843,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// [`Self::owe_leg`] of the group at place `at`, whose `members` that stand, by the tags of
-    /// their nodes (`crate::multicast_dispatch::MulticastDispatcher::sender_at`), owe the get `finals` Finals between them. One that comes later was
+    /// their nodes (`crate::multicast_dispatch::MulticastDispatcher::node_tag`), owe the get `finals` Finals between them. One that comes later was
     /// asked nothing and owes nothing.
     #[cfg(feature = "session-multicast")]
     pub fn owe_members(

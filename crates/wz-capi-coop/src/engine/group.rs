@@ -3692,6 +3692,25 @@ impl<
         self.table().map_or(0, MemberTable::rows)
     }
 
+    /// The tag of the node that stands at row `row`, which a get's debt is kept by
+    /// (`MulticastDispatcher::node_tag`).
+    #[cfg(feature = "query")]
+    pub(super) fn node_tag(&self, row: usize) -> Option<u64> {
+        self.table()?.node_tag(row)
+    }
+
+    /// The same of the node whose records are handed under the tag `sender`.
+    #[cfg(feature = "query")]
+    pub(super) fn node_tagged(&self, sender: u64) -> Option<u64> {
+        self.table()?.node_tagged(sender)
+    }
+
+    /// The tag of each node that stands in the group (`Self::node_tag`), once for each address it stands at.
+    #[cfg(feature = "query")]
+    pub(super) fn nodes(&self) -> impl Iterator<Item = u64> + '_ {
+        (0..self.member_rows()).filter_map(|row| self.node_tag(row))
+    }
+
     /// The member that stands at row `row` of the group's member table.
     pub(super) fn member(&self, row: usize) -> Option<wz_session_core::face_table::PeerFacts> {
         self.table()?.member_at(row)
@@ -3707,8 +3726,8 @@ impl<
         table.member_at(table.row_tagged(sender)?)
     }
 
-    /// The tag of the node that stands at row `row`: what the rows of what it declared name it by.
-    #[cfg(any(feature = "query", feature = "liveliness"))]
+    /// The tag of the node at row `row`: what the rows of what it declared name it by.
+    #[cfg(all(feature = "liveliness", wz_counts_others))]
     pub(super) fn tag_at(&self, row: usize) -> Option<u64> {
         Some(self.table()?.sender_at(row))
     }
@@ -7419,10 +7438,9 @@ impl<
         };
         let owes = |row: usize| {
             let node = table.member_at(row)?;
-            let sender = table.sender_at(row);
-            let mut ahead = (0..row).filter(|at| table.member_at(*at).is_some());
-            let first = ahead.all(|at| table.sender_at(at) != sender);
-            (first && !over(sender, node.zid.as_slice_apart())).then_some(())
+            let tag = table.node_tag(row)?;
+            let first = (0..row).all(|at| table.node_tag(at) != Some(tag));
+            (first && !over(tag, node.zid.as_slice_apart())).then_some(())
         };
         (0..table.rows()).filter_map(owes).count()
     }
@@ -7434,10 +7452,11 @@ impl<
     pub(super) fn owes_no_more(&self, event: &IterationEvent<'_, '_>) -> Option<u64> {
         match event {
             IterationEvent::MulticastPeerLost(lost) => {
-                (!self.stands(lost.sender)).then_some(lost.sender)
+                (lost.node != 0).then_some(u64::from(lost.node))
             }
             IterationEvent::MulticastNodeDuties(of) => {
-                (of.duties.has(wz_session_core::member_duty::Duty::EndLife)).then_some(of.sender)
+                let ends = of.duties.has(wz_session_core::member_duty::Duty::EndLife);
+                self.node_tagged(of.sender).filter(|_| ends)
             }
             _ => None,
         }
@@ -7451,22 +7470,22 @@ impl<
     pub(super) fn came_anew(&self, event: &IterationEvent<'_, '_>) -> Option<(u64, bool)> {
         match event {
             IterationEvent::MulticastPeerArrived(arrived) => {
-                Some((self.tag_at(arrived.addr)?, true))
+                let table = self.member_table()?;
+                Some((table.node_tag(table.row_of(arrived.addr)?)?, true))
             }
             IterationEvent::MulticastNodeDuties(of) => {
-                Some((of.sender, super::direct::another_life(of)?))
+                let may_go_on = super::direct::another_life(of)?;
+                Some((self.node_tagged(of.sender)?, may_go_on))
             }
             _ => None,
         }
     }
 
-    /// Whether the node tagged `sender` stands at any address. Under the session's lock.
+    /// The tag a get's debt is kept by of the node whose records are handed under the tag `sender`, where it
+    /// stands (`MulticastDispatcher::node_tag`). Under the session's lock.
     #[cfg(feature = "query")]
-    pub(super) fn stands(&self, sender: u64) -> bool {
-        self.member_table().is_some_and(|table| {
-            (0..table.rows())
-                .any(|row| table.member_at(row).is_some() && table.sender_at(row) == sender)
-        })
+    pub(super) fn node_tagged(&self, sender: u64) -> Option<u64> {
+        self.member_table()?.node_tagged(sender)
     }
 
     /// The tag of the member that sends from `addr`. Under the session's lock.

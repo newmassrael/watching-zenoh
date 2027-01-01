@@ -46,7 +46,38 @@ pub(super) struct NodeSeat {
     /// How many of the asks the group was made last on a key apart it answered to their ends, from the first
     /// on ([`MulticastDispatcher::apart_ended`]).
     apart: Cell<u16>,
+    standing: Standing,
     node: MemberNode,
+}
+
+/// The number the node of a seat has while it stands ([`MulticastDispatcher::node_tag`]), 0 of one that
+/// stands nowhere, and beside it whether the number one past the row of the seat is some node's.
+struct Standing(Cell<u16>);
+
+impl Standing {
+    /// Past every row's number ([`short`]).
+    const LENT: u16 = 1 << 15;
+
+    fn none() -> Self {
+        Self(Cell::new(0))
+    }
+
+    fn nth(&self) -> u16 {
+        self.0.get() & !Self::LENT
+    }
+
+    fn takes(&self, nth: u16) {
+        self.0
+            .set((self.0.get() & Self::LENT) | (nth & !Self::LENT));
+    }
+
+    fn is_lent(&self) -> bool {
+        self.0.get() & Self::LENT != 0
+    }
+
+    fn lends(&self, lent: bool) {
+        self.0.set(self.nth() | if lent { Self::LENT } else { 0 });
+    }
 }
 
 impl NodeSeat {
@@ -60,6 +91,7 @@ impl NodeSeat {
             }),
             holds_was: Cell::new(false),
             apart: Cell::new(0),
+            standing: Standing::none(),
             node: MemberNode::new(),
         }
     }
@@ -374,19 +406,72 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         Some(duties)
     }
 
-    /// A free seat for a node about to be met in row `own`: the first of no node. There is one: each node has
-    /// one row's, and no address of one lies in `own`. So it is a row no further than the nodes that are
-    /// held, however many rows their addresses took, and so is the node's tag ([`Self::sender_at`]), which a
-    /// get has few bits for (`crate::get_legs::OwedLegs`).
+    /// A free seat for a node about to be met in row `own`: that row's, or the first of no node. There is
+    /// one: each node has one row's, and no address of one lies in `own`.
     fn seats(&mut self, own: usize) -> usize {
-        let free = self.peers.iter().position(|slot| !slot.seat.taken);
-        let home = free.unwrap_or(own);
+        let free = |row: &usize| self.peers.get(*row).is_some_and(|slot| !slot.seat.taken);
+        let mut rows = core::iter::once(own).chain(0..self.peers.len());
+        let home = rows.find(free).unwrap_or(own);
         if let Some(slot) = self.peers.get_mut(home) {
+            let lent = slot.seat.standing.is_lent();
             slot.seat = NodeSeat::free();
+            slot.seat.standing.lends(lent);
             slot.seat.taken = true;
             slot.seat.last.set(short(own));
         }
         home
+    }
+
+    /// A member stands at one more address, of the node of seat `home`, which has a number from the first on
+    /// ([`Self::node_tag`]): the lowest no other that stands has.
+    fn counts_in(&mut self, home: usize) {
+        self.members = self.members.saturating_add(1);
+        if self.seat(home).is_none_or(|seat| seat.standing.nth() != 0) {
+            return;
+        }
+        let free = (self.peers.iter()).position(|slot| !slot.seat.standing.is_lent());
+        // Past the numbers there are it has none, as a node past the bits of a get is told apart from none.
+        let free = free.filter(|row| *row < usize::from(Standing::LENT - 1));
+        if let Some((row, slot)) = free.and_then(|row| Some((row, self.peers.get(row)?))) {
+            slot.seat.standing.lends(true);
+            if let Some(seat) = self.seat(home) {
+                seat.standing.takes(short(row).saturating_add(1));
+            }
+        }
+    }
+
+    /// The node of seat `home`, which stands nowhere any more, has no number: the one it had, or 0.
+    fn gives_back(&self, home: usize) -> u16 {
+        let Some(seat) = self.seat(home) else {
+            return 0;
+        };
+        let nth = seat.standing.nth();
+        let row = usize::from(nth).checked_sub(1);
+        if let Some(slot) = row.and_then(|row| self.peers.get(row)) {
+            slot.seat.standing.lends(false);
+        }
+        seat.standing.takes(0);
+        nth
+    }
+
+    /// The tag of the node that stands at row `row`, which no other that stands has: one for all the
+    /// addresses it stands at, for as long as it stands at any, and no more than the nodes that stood with
+    /// it, however many are remembered. What a node owes whichever address it speaks from is kept by it
+    /// (`crate::get_legs::OwedLegs`), which has few bits. What it declared goes by the tag that outlives its
+    /// standing ([`Self::sender_at`]).
+    pub fn node_tag(&self, row: usize) -> Option<u64> {
+        self.standing_at(row)?;
+        self.standing_tag(self.home_at(row)?)
+    }
+
+    /// The same of the node whose records are handed under the tag `sender`, where it stands.
+    pub fn node_tagged(&self, sender: u64) -> Option<u64> {
+        self.standing_tag(self.home_tagged(sender)?)
+    }
+
+    fn standing_tag(&self, home: usize) -> Option<u64> {
+        let nth = self.seat(home)?.standing.nth();
+        (nth != 0).then(|| u64::from(nth))
     }
 
     /// Nothing is held any more of the node of seat `home`, at any of its addresses.
@@ -422,6 +507,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.empties(row);
             if let Some(slot) = self.peers.get_mut(row) {
                 slot.seat.taken = false;
+                slot.seat.standing = Standing::none();
             }
         }
         self.by_src.cleared();
@@ -691,9 +777,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 slot.src = Some(src);
                 slot.ear = Ear::Stands;
                 self.by_src.admitted(src, row);
-                self.members = self.members.saturating_add(1);
                 self.peers.relink(|slot| slot.src.map(source_hash));
             }
+        }
+        if met.outcome == JoinOutcome::Admitted {
+            self.counts_in(home);
         }
         if let Some(slot) = self.peers.get_mut(row) {
             slot.rx
@@ -985,7 +1073,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         slot.ear = Ear::Stands;
         let facts = slot.as_member();
         let lease_ms = slot.rx.lease_ms().unwrap_or_default();
-        self.members = self.members.saturating_add(1);
+        let home = usize::from(slot.home);
+        self.counts_in(home);
         #[cfg(feature = "group-key-form")]
         self.naming.moved();
         self.hold_lapse(lease_ms, now_ms);
@@ -1013,11 +1102,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let Some(slot) = self.peers.get_mut(row) else {
             return none;
         };
-        let lost = slot.member_zid().map(|peer| MulticastPeerLost {
+        let mut lost = slot.member_zid().map(|peer| MulticastPeerLost {
             peer: *peer,
             reason,
             sender,
             row: short(row),
+            node: 0,
         });
         if slot.stands() {
             on_evict.call(row, &mut slot.chains);
@@ -1034,6 +1124,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         slot.falls(if unshared { Ear::Unshared } else { Ear::Fell });
         let here = self.is_met_last(row);
         let beside = self.moves_from(row, true);
+        if let Some(lost) = (lost.as_mut()).filter(|_| !beside && how != Departs::Moves) {
+            lost.node = self.gives_back(home);
+        }
         let mut over = false;
         let event = if beside || how == Departs::Moves {
             if let Some(seat) = self.seat(home) {
@@ -1396,7 +1489,7 @@ mod said_life_tests;
 mod tests {
     use super::super::tests::{
         frame_head, heard, running_with, sn0, NO_LINK_DUTY, OPEN_LINK, SRC_A, SRC_B, SRC_C, ZID_A,
-        ZID_B,
+        ZID_B, ZID_C,
     };
     use super::*;
     use crate::sn::RxAdmit;
@@ -2256,9 +2349,9 @@ mod tests {
 
     /// A node that opens its transport anew again and again within a lease, at a port of its own each time,
     /// holds so many rows of its group and no more: the address it was heard at least lately goes, one it
-    /// speaks at all along stands, and a node met past them is tagged as the second that is held. Turned red
+    /// speaks at all along stands, and a node met past them is tagged as the second that stands. Turned red
     /// by each address held to its lease's end (`MulticastDispatcher::meet_join_seated`), or by a node
-    /// tagged by the row of its address (`MulticastDispatcher::seats`).
+    /// tagged by the row of its address (`MulticastDispatcher::node_tag`).
     #[test]
     fn a_node_that_opens_anew_again_and_again_holds_a_few_rows() {
         const ROWS: usize = 4 * ADDRESSES_OF_A_NODE;
@@ -2281,12 +2374,43 @@ mod tests {
         assert!((0..ROWS).all(|nth| d.row_of(at(nth)).is_some() == (nth >= last)));
         let met = joins(&mut d, (ZID_B, SRC_B), None, 0, 1_100);
         assert_eq!(met.outcome, JoinOutcome::Admitted);
-        let tags = [SRC_A, at(last), SRC_B].map(|src| d.row_of(src).map(|row| d.sender_at(row)));
-        assert_eq!(
-            tags,
-            [1, 1, 2].map(Some),
-            "heard all along, and as the nodes stand"
-        );
+        let tags =
+            [SRC_A, at(last), SRC_B].map(|src| d.row_of(src).and_then(|row| d.node_tag(row)));
+        assert_eq!(tags, [1, 1, 2].map(Some));
+    }
+
+    /// The nodes that fell silent are remembered and counted no longer among those that stand: one met past
+    /// them has the first number, one of them that is heard again the next that is free, and a node that
+    /// moves in a full table keeps its own. Who leaves says which number it had, once. Turned red by a
+    /// number kept while its node stands nowhere (`MulticastDispatcher::gives_back`), or by one given back
+    /// of a node that moves.
+    #[test]
+    fn a_node_is_numbered_among_those_that_stand() {
+        let mut d = stands::<4>();
+        let tag_at = |d: &Table<4>, src| d.row_of(src).and_then(|row| d.node_tag(row));
+        let met = joins(&mut d, (ZID_B, SRC_B), None, 0, 1_000);
+        assert_eq!(met.outcome, JoinOutcome::Admitted);
+        assert_eq!([SRC_A, SRC_B].map(|src| tag_at(&d, src)), [1, 2].map(Some));
+        let tag = d.sender_at(d.row_of(SRC_B).expect("it stands"));
+        assert_eq!(d.node_tagged(tag), Some(2));
+        let mut gone = Vec::new();
+        for at_ms in [60_000, 120_000] {
+            let fell = |fell: Lapsed| gone.extend(fell.lost.map(|lost| lost.node));
+            d.sweep_with(at_ms, |_| {}, fell);
+        }
+        gone.sort_unstable();
+        assert_eq!(gone, [1, 2], "each its own, once");
+        assert_eq!(d.node_tagged(tag), None, "it stands nowhere");
+        let met = joins(&mut d, (ZID_C, SRC_C), None, 0, 120_000);
+        assert_eq!(met.outcome, JoinOutcome::Admitted);
+        let back = joins(&mut d, (ZID_B, SRC_B), None, 0, 120_000);
+        assert_eq!(back.outcome, JoinOutcome::Admitted);
+        assert_eq!([SRC_C, SRC_B].map(|src| tag_at(&d, src)), [1, 2].map(Some));
+
+        let mut d = stands::<1>();
+        let moved = joins(&mut d, (ZID_A, SRC_B), None, 1, 2_000);
+        assert_eq!(moved.left.map(|lost| lost.node), Some(0), "it stands on");
+        assert_eq!(d.node_tag(0), Some(1));
     }
 
     /// The row of a node that is no member is another's once no row is free, and what was held of the

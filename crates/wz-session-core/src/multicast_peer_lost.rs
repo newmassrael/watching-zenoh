@@ -86,6 +86,10 @@ pub struct MulticastPeerLost {
     /// The row of the group's member table the address it left stood in, of which a node may have more
     /// than one: what the holder keeps beside that address is found by it.
     pub row: u16,
+    /// The number the peer's node had among those that stand
+    /// (`crate::multicast_dispatch::MulticastDispatcher::node_tag`), which it has no more: what it owed is
+    /// kept by it, and the next node met may have it. 0 where the node stands at another address still.
+    pub node: u16,
 }
 
 #[cfg(test)]
@@ -104,6 +108,7 @@ mod tests {
             reason: MulticastPeerLostReason::Closed,
             sender: 0,
             row: 0,
+            node: 0,
         };
         assert_eq!(lost.peer.as_slice(), &[0xAA, 0xBB, 0xCC]);
         assert_eq!(lost.reason, MulticastPeerLostReason::Closed);
