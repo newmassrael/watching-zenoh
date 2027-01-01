@@ -1175,11 +1175,12 @@ impl Stock {
     fn reads(&mut self, network: &Network) {
         let datagrams = network.datagrams.lock().unwrap();
         for (from, datagram) in &datagrams[self.at..] {
-            if let Some((join, _)) = read_join(datagram) {
+            let mut datagram = datagram.as_slice();
+            if let Some((join, len)) = read_join(datagram) {
                 if self.reseeds || !self.known.contains_key(from) {
                     self.known.insert(*from, join.body.next_sn_reliable);
                 }
-                continue;
+                datagram = &datagram[len..];
             }
             let Some(next) = self.known.get_mut(from) else {
                 continue;
@@ -4476,6 +4477,189 @@ fn a_node_that_opens_anew_all_the_while_hears_what_is_said_to_it() {
         for session in &members {
             SessionDrive::close(&**session);
         }
+    });
+}
+
+/// Member `member`, whose group names keys by a list where `lists` says so, and which says no JOIN of
+/// its own while the test runs.
+#[cfg(all(feature = "group-key-form", feature = "push"))]
+fn open_naming(
+    turns: &Turns,
+    network: &Arc<Network>,
+    member: u8,
+    lists: bool,
+) -> EngineHold<WorldMember> {
+    use wz_session_core::policy::GroupKeyForm;
+    use wz_session_core::shared_key_ids::KeyIds;
+    let mut config = member_config(member, GROUP);
+    config.groups[0].profile.join_interval_ms = 60_000;
+    config.groups[0].profile.lease_ms = 240_000;
+    let mut policy = crate::engine::resolve_policy(&config);
+    let (form, ids) = if lists {
+        let ids = KeyIds::new([(1, "demo/listed")]).expect("a valid list");
+        (GroupKeyForm::Shared, crate::OpenKeyIds::shared(ids))
+    } else {
+        (GroupKeyForm::Whole, crate::OpenKeyIds::none())
+    };
+    policy
+        .select_group_key_form(form)
+        .expect("the test build's domain holds both");
+    turns
+        .open_holding_under(network, member, config, policy, ids)
+        .expect("the member joins")
+}
+
+/// The datagrams `session` sends the group by a put of `payload` on `demo/said`.
+#[cfg(all(feature = "group-key-form", feature = "push"))]
+fn datagrams_of_a_put(network: &Network, session: &WorldMember, payload: &[u8]) -> Vec<Vec<u8>> {
+    let options = wz_session_core::publish_options::PublishOptions::put()
+        .with_locality(wz_session_core::locality::Locality::Remote);
+    let before = network.datagrams.lock().unwrap().len();
+    session
+        .publish_on_wire_all("demo/said", &WireKey::literal(), payload, &options)
+        .expect("a put the group carries");
+    let datagrams = network.datagrams.lock().unwrap();
+    (datagrams[before..].iter())
+        .map(|(_, datagram)| datagram.clone())
+        .collect()
+}
+
+/// Whether a node that hears `datagram` and nothing before it takes the value in it: behind a JOIN that
+/// states the number of its frame.
+#[cfg(all(feature = "group-key-form", feature = "push"))]
+fn is_heard_alone(datagram: &[u8]) -> bool {
+    let Some((join, len)) = read_join(datagram) else {
+        return false;
+    };
+    let frame = parse_inbound_consuming(&datagram[len..]);
+    let Ok((InboundFrame::Frame { sn, .. }, _)) = frame else {
+        return false;
+    };
+    let mut puts = 0;
+    walk_datagram(datagram, |message| {
+        puts += usize::from(matches!(message, Some(NetworkMessage::Push(_))));
+    });
+    join.body.next_sn_reliable == sn && puts == 1
+}
+
+/// A node beside one that holds the group's list, which opens its transport anew over and over, hears
+/// each value a session that names keys by that list puts within [`JOIN_APART_MS`] of the JOIN that
+/// answered it, wherever between two of them its socket opened: each leaves in one datagram with a JOIN
+/// that states its number. A node that stood all the while hears each once, and so does a member of
+/// this engine. A value put later goes alone, whatever JOIN left meanwhile, and so does each of a session
+/// that holds no list. Turned red by a value that leaves apart from the JOIN ahead of it
+/// (`GroupTx::lays_join`), by a JOIN asked for meanwhile that keeps the values at it
+/// (`GroupTx::join_at_once`), or by a JOIN that states another number than its frame's. Run under each
+/// seed of `SEEDS`.
+#[cfg(all(feature = "group-key-form", feature = "push"))]
+#[test]
+fn a_value_put_behind_a_node_that_opened_anew_is_heard_wherever_its_socket_opens() {
+    use wz_session_core::sink::SampleRef;
+    /// How long after the node opened a value is put for certain within the time, or past it.
+    const WITHIN_MS: u64 = JOIN_APART_MS - 2 * TURN_MS;
+    each_seed(|seed| {
+        for lists in [true, false] {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            network.keeps.store(true, Ordering::SeqCst);
+            let opened = [1, 2].map(|member| open_naming(&turns, &network, member, lists));
+            let [says, hears] = &opened;
+            let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let into = Arc::clone(&heard);
+            let sink = wz_capi_port::SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                into.lock().unwrap().extend_from_slice(sample.payload);
+            });
+            let any = wz_session_core::locality::Locality::Any;
+            hears
+                .declare_entity_on_wire(
+                    "demo/said",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(any, sink),
+                )
+                .expect("a session with ids left declares");
+            turns.for_ms(1_000);
+            let mut stood = Stock::opens(&network, false);
+            stood.at = 0;
+            let mut said = Vec::new();
+            let mut alone = |within: bool, what: &str| {
+                said.push(said.len() as u8);
+                let value = &said[said.len() - 1..];
+                let sent = datagrams_of_a_put(&network, says, value);
+                let is_heard = sent.iter().any(|datagram| is_heard_alone(datagram));
+                let goes_with_one = lists && within;
+                assert_eq!(
+                    is_heard, goes_with_one,
+                    "{what}, lists {lists}, seed {seed:#x}"
+                );
+                assert!(!sent.is_empty(), "CONTROL: it left, {what}, seed {seed:#x}");
+            };
+            alone(false, "before the node opened");
+            for opening in 0..4 {
+                let from = format!("udp/192.0.2.{STOCK}:{}", 10_000 + opening);
+                hand_in_from(&network, 1, &from, &beacon(STOCK));
+                // The session reads the JOIN, and the value, the first thing it says, takes its own ahead.
+                turns.turn_of(1, 0);
+                for _ in 0..WITHIN_MS / TURN_MS {
+                    alone(true, "while the node opens anew");
+                    turns.turn();
+                }
+                if opening == 2 {
+                    SessionDrive::send_join_on_groups(&**says).expect("the group takes a JOIN");
+                }
+                turns.for_ms(4 * TURN_MS);
+                alone(false, "once the node stays");
+                turns.for_ms(JOIN_APART_MS);
+            }
+            turns.for_ms(200);
+            stood.reads(&network);
+            assert_eq!(stood.puts, said.len(), "a node that stood, seed {seed:#x}");
+            assert_eq!(*heard.lock().unwrap(), said, "a member, seed {seed:#x}");
+            for session in &opened {
+                SessionDrive::close(&**session);
+            }
+        }
+    });
+}
+
+/// What a value takes of the group's link is the same while a node opens anew as before: one whose frame
+/// leaves no room for the JOIN goes alone, and one past a frame in as many fragments. Turned red by a
+/// JOIN that has the message behind it cut or lost (`PlaceState::push_behind`). Run under each seed of
+/// `SEEDS`.
+#[cfg(all(feature = "group-key-form", feature = "push"))]
+#[test]
+fn a_value_with_no_room_for_the_join_is_sent_as_it_was() {
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        network.keeps.store(true, Ordering::SeqCst);
+        let session = open_naming(&turns, &network, 1, true);
+        turns.for_ms(1_000);
+        let full = usize::from(super::group_stack::profile().batch_size);
+        let put = |len: usize| datagrams_of_a_put(&network, &session, &vec![0x5a; len]);
+        let [probe] = &put(1_000)[..] else {
+            panic!("CONTROL: it goes in one datagram, seed {seed:#x}");
+        };
+        // The longest value whose frame is one datagram of the group.
+        let whole = 1_000 + full - probe.len();
+        let lengths = [whole, whole - 1, whole + 1, 3 * full];
+        let sent = || lengths.map(|len| put(len).iter().map(Vec::len).collect::<Vec<_>>());
+        let before = sent();
+        assert_eq!(before[0], [full], "CONTROL: it fills one, seed {seed:#x}");
+        assert_eq!(
+            before[2].len(),
+            2,
+            "CONTROL: it goes in two, seed {seed:#x}"
+        );
+        let from = format!("udp/192.0.2.{STOCK}:10000");
+        hand_in_from(&network, 1, &from, &beacon(STOCK));
+        turns.turn_of(1, 0);
+        assert!(
+            put(100).iter().any(|datagram| is_heard_alone(datagram)),
+            "CONTROL: a shorter one goes with the JOIN, seed {seed:#x}"
+        );
+        assert_eq!(sent(), before, "seed {seed:#x}");
+        SessionDrive::close(&*session);
     });
 }
 
