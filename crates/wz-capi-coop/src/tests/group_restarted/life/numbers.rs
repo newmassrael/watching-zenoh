@@ -62,8 +62,9 @@ impl Numbering {
             let for_keys = asks_for_keys(world);
             for ask in world.takes_asked() {
                 if let Some(key) = self.says.filter(|_| for_keys.contains(&ask.id)) {
-                    let asked = ask.named();
-                    self.node.says(world, true, |sn| declares(sn, key, asked));
+                    let asked = ask.id;
+                    self.node
+                        .says(world, true, |sn| declares(sn, key, Some(asked)));
                 }
                 self.node.answers(world, ask);
             }
