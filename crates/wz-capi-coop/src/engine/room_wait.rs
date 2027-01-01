@@ -1912,7 +1912,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // One that restates waits for no link and is dropped on none: each that had no room is owed it,
         // and the wait is for the groups alone. A chain begun goes on, as nothing else ends it.
         #[cfg(wz_beats_wait)]
-        if wait.restates && wait.sent.get() == 0 {
+        if wait.restates() && wait.sent.get() == 0 {
             no_room = self.beat_fell_short(&no_room);
             if no_room.is_empty() {
                 return PassesEnded::Done;

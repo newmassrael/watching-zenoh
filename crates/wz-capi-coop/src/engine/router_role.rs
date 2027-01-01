@@ -356,6 +356,12 @@ impl RouterOwed {
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> RouterRole<L, C, Abi> {
+    /// Whether a token another node told the router, on a key that meets `keyexpr`, stands.
+    #[cfg(all(feature = "advanced", feature = "query", feature = "liveliness"))]
+    pub(super) fn token_stands(&self, keyexpr: &str) -> bool {
+        !self.router.local_tokens_alive(keyexpr).is_empty()
+    }
+
     /// The role of `router`, whose wake owes it a turn and wakes the session's reader through
     /// `reader` (`Session::reader_wake`), `None` where the session's stack gives no wake: its
     /// reads then find the turn at their next pass.

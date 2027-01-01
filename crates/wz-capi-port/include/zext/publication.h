@@ -163,10 +163,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_segment_sender_split(
 /* The number the next message carries, written to out (zeroed on every error).
  * Z_OK; ZEXT_ERR_NOT_FOUND when the largest was sent and the sender does not
  * restart; ZEXT_ERR_NULL for a NULL argument or a dropped sender. Since
- * revision @abi-revision(one-value-by-its-code). */
+ * revision @abi-revision(renamed-past-a-changed-answer). */
 ZEXT_API z_result_t ZEXT_CALL
-zext_segment_sender_get_next(const zext_loaned_segment_sender_t *this_,
-                             uint64_t *out);
+zext_segment_sender_get_next_number(const zext_loaned_segment_sender_t *this_,
+                                    uint64_t *out);
 
 /* Make value the number the next message carries. A value past the transfer
  * field's width is refused by the next message, as a first number is. Z_OK;
@@ -936,7 +936,7 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_segment_sender_split_t)(
     const zext_loaned_segment_sender_t *this_, const uint8_t *message,
     size_t len, size_t chunk_bytes, zext_segment_piece_fn *emit, void *context,
     zext_segment_result_t *result, z_owned_string_t *refusal);
-typedef z_result_t (ZEXT_CALL *zext_pfn_segment_sender_get_next_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_segment_sender_get_next_number_t)(
     const zext_loaned_segment_sender_t *this_, uint64_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_segment_sender_set_next_t)(
     zext_loaned_segment_sender_t *this_, uint64_t value);

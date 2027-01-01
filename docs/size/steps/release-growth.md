@@ -75,20 +75,43 @@ Merging copies of one generic instance is worth 2,678 B at most.
 
 ## 4. The bodies to replace
 
-**Order.** On the delivered Windows DLL the open table is the largest family, so it comes first; the
-group is the largest on Linux (+38,906 MT), and either reading of the node machine is more than the
-5,797 B by which the table leads it on Windows, those readings being of another image. So:
+**A later reading** of the x64 Windows text at 893ee4e977f8 against 92d19565c30 puts the growth at
++129,984 B (1,705,846 to 1,835,830): group +25,132, sending +24,224, the step +23,803, queries
++14,021, unattributed +8,735, declarations +8,294, receiving +6,667, key ids +6,084, and the channels
+fell 8,200 (a family there is not one of section 2's). It also names large bodies that do work done
+elsewhere in the library, whether or not they grew: deleting one offsets growth anywhere.
 
-1. **The open table (R1).** zenoh-pico has no twin: it opens a session from a config. It is an
-   extension, off in wz's own DLL form (`pico-ship-dll` of `deploy/image_forms.toml` names neither
-   capability, both are off by default, and only `open-table-tool` brings `open-table` in). The
-   delivered figure is of a pinning repository's form, whose record of the build names both. The maker
-   of tables (`open-table-tool`, 17,395 B of Linux MT symbols as a sum and not a measured saving, `zext_open_table_from_config` 10,186 on
-   Windows) is for the program that builds a device's image, not for the library a device carries, by
-   its own statement: leaving it out of that form takes those bytes with no change of code. What the
-   reader of a table costs after that is R1's, whose new form is not known.
-2. **The group (R4 and the node machine).** Its design is the one of the next paragraph.
+**Order.**
+
+1. **The group (R4).** The one replacement with zenoh-pico read by line, a design, a target and a
+   body that stays: another lane holds its files and its code. Its target is the per-job table of
+   [group-by-the-links-bodies.md](group-by-the-links-bodies.md) section 7: 134,391 B at 0.2.0 against
+   180,555 B now (Linux MT). That is a target and not a forecast; whether the design reaches it is
+   not settled there.
+2. **The open table (R1)**, a change to the delivered form's feature list and no code: zenoh-pico has
+   no twin, wz's own DLL form names neither capability, and only `open-table-tool` brings
+   `open-table` in. The delivered figure is of a pinning repository's form, which names both. Leaving
+   the maker of tables out of that form takes its bytes (`zext_open_table_from_config` 10,186 on
+   Windows; 17,395 of Linux MT symbols as a sum, not a measured saving).
 3. **The waits for room (R2)**, with `posted/rooms.rs`, Windows alone.
+
+**None of the larger bodies the later reading names is ready to be taken first**: none has both a
+body that stays and a target in bytes yet. Read again by source file on the Linux MT symbols of
+section 1:
+
+| candidate | its upper bound | what was read | what is still needed |
+|---|---:|---|---|
+| the read's own loops over `row_step`, which stays (10,981) | 47k | the loops now: `run_task` 10,223, the owner thread's body 12,280, `own_pass` 7,138, `lead_read` 6,476, `seat_wait` 319 = 36,436 (48,566 at 0.2.0). `lead_read`, `own_pass` and `owner_turn` wait differently (a leader among threads, an owner of rows) and step through `row_step` already; `run_task` is a dispatch to three tasks | which of the waits is a second body and which is a policy; zenoh-pico's read and lease tasks read beside them |
+| replay and "told" walks as one walk of what a link is owed | 72k | files named for replay hold 116,418 B, the feature itself among them; bodies named `tell` or `told` 77,737 (68,584) | the walks listed one by one, and which existing body would be the one kept |
+| a separate DTLS port | 31k | its own three files hold 20,223 B (21,473); copies of generic bodies over the port type are not separable by file | the symbols of a build without the port |
+| readers of locator text | 23k | grammar, group, dial and endpoint files hold 19,247 B, and one grammar already serves the engines | a second reader of one text, if there is one |
+| the repeated-push cache | 23k | not read | nothing: taking it out costs speed, which the target forbids |
+| listen code in programs that never listen | 42k an image | a static link's matter: the shared library exports every call | not for this artifact |
+
+R3 has no place in the order: every get of the subscriber already leaves by one body (`ask`), as
+zenoh-pico's by `_ze_advanced_subscriber_run_query`
+(`vendor/zenoh-pico/src/api/advanced_subscriber.c`), and what differs among the `ask_*` bodies is
+what each decides. Its estimate of up to 3,000 below was read from names and sizes alone.
 
 R4 has a design: [group-by-the-links-bodies.md](group-by-the-links-bodies.md), with zenoh-pico read
 by line, and its section 7 for what the group grew since. For R1 to R3 zenoh-pico's bodies have not
@@ -102,7 +125,7 @@ bodies that did their work at 0.2.0, so a renamed body is not read as growth.
 | R3 the history's asks (`ask_history`, `ask_recovery`, `ask_again` and the asks beside them) | 17,524 | 15,131 | +2,393 | one table of asks and one body that sends and times one; up to 3,000 off |
 | R4 the group's step, beats and sockets (`read_one`, `step_group`, `groups_again`, `own_sends`, `settle_groups`, `lay_link_told` for `bind_link_told`, and the bodies beside them) | 43,776 | 30,775 | +13,001 | the design's remaining steps (2 to 5) delete 55,428 B of MT symbols; whether that reaches 0.2.0 before the node machine is not settled, and with it is not likely |
 
-The only part with an estimate is R3. The rest of the group family's +38,906 is in bodies outside R4.
+The rest of the group family's +38,906 is in bodies outside R4.
 **No set of bodies found so far closes the gap** (228,288 B on Linux MT, 198,144 B on Windows). With the
 five switches off, 198,144 - 73,216 = 124,928 B remain on Windows; R1 goes with the switches and is not
 counted again.

@@ -477,7 +477,7 @@ pub unsafe extern "C" fn zext_transfer_sender_get_frame_size(
 /// # Safety
 /// `this_` is null or a loaned sender; `out` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_transfer_sender_get_next(
+pub unsafe extern "C" fn zext_transfer_sender_get_next_number(
     this_: *const zext_loaned_transfer_sender_t,
     out: *mut u64,
 ) -> ZResult {
@@ -827,7 +827,8 @@ mod tests {
     /// The number the door writes, or the code it answers for none, read over one no test sets.
     unsafe fn next_of(sender: &zext_owned_transfer_sender_t) -> Result<u64, ZResult> {
         let mut next = u64::MAX;
-        let code = zext_transfer_sender_get_next(zext_transfer_sender_loan(sender), &mut next);
+        let code =
+            zext_transfer_sender_get_next_number(zext_transfer_sender_loan(sender), &mut next);
         if code == Z_OK {
             return Ok(next);
         }
