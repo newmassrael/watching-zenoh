@@ -425,20 +425,21 @@ zext_replay_subscriber_options_default(zext_replay_subscriber_options_t *this_);
  * slot_count, held_count and held_cell, whatever the session's
  * replay-live-before-answer policy. *out is 0 on every error. Z_OK; Z_EINVAL
  * for a slot_count of 0; ZEXT_ERR_NULL; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a
- * size past what an object may take. Beside it zext_replay_subscriber_new_in
- * takes a place for each of slot_count of the library's memory, three pointers
- * long: the callback of a query under way as zext_replay_subscriber_drop
- * returns reads its place then, and the places go with the last of them.
- * Since revision @abi-revision(replay-subscriber-storage-told-its-length). */
+ * size past what an object may take. The storage holds a row and the place of
+ * its query for each of slot_count, and the held samples.
+ * Since revision @abi-revision(replay-subscriber-places-in-storage). */
 ZEXT_API z_result_t ZEXT_CALL zext_replay_subscriber_storage_size(
     const zext_replay_subscriber_options_t *options, size_t *out);
 
 /* A replay subscriber of keyexpr on session, watching for keyexpr followed by
  * suffix, judging by receiver (taken), handing each sample to callback. It
  * lies in the len bytes at storage, which may start at any address and hold
- * anything, and are the program's again once the subscriber is dropped. The
- * receiver and the closure are taken on every path: on a refusal both are
- * dropped before this returns. Z_OK; ZEXT_ERR_NULL (also for a NULL closure,
+ * anything. The program keeps them as long as the subscriber's closure lives:
+ * they are its own again once the closure's drop has run, and not before (see
+ * zext_replay_subscriber_drop); a program that frees or gives them again does
+ * so in that drop or after it ran. The receiver and the closure are taken on
+ * every path, and a refusal drops both, the closure's drop then running as it
+ * does for zext_replay_subscriber_drop. Z_OK; ZEXT_ERR_NULL (also for a NULL closure,
  * one of no call, or a dropped time base); ZEXT_ERR_UNSUPPORTED for a time
  * base in a build without the time base's functions; ZEXT_ERR_SESSION_CLOSED;
  * Z_EINVAL (-75) for an option out of range, or a len short of what
@@ -484,8 +485,13 @@ ZEXT_API const zext_loaned_replay_subscriber_t *ZEXT_CALL
 zext_replay_subscriber_loan(const zext_owned_replay_subscriber_t *this_);
 ZEXT_API zext_moved_replay_subscriber_t *ZEXT_CALL
 zext_replay_subscriber_move(zext_owned_replay_subscriber_t *this_);
-/* Nothing is handed on after this returns; the closure's drop has run, and the
- * queries still in flight are ended. */
+/* Nothing is handed on after this returns, and the queries still in flight are
+ * ended. THE STORAGE MUST STAY ALIVE UNTIL THE CLOSURE'S DROP HAS RUN. This
+ * call does not wait for that: the drop may run after this returns, whenever a
+ * callback of the library's for this subscriber is still running then, on
+ * another thread too, as it also may be where this is called inside a callback.
+ * So do not free or reuse the storage because this returned: do it in the
+ * closure's drop, or after that ran. */
 ZEXT_API void ZEXT_CALL
 zext_replay_subscriber_drop(zext_moved_replay_subscriber_t *this_);
 ZEXT_API void ZEXT_CALL

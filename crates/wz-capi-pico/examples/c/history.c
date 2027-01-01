@@ -110,12 +110,27 @@ static void on_frame(const zext_replay_sample_t *sample, void *context) {
     z_mutex_unlock(z_mutex_loan_mut(&handed.lock));
 }
 
-/* Runs once, when the subscriber lets go of the context it was given. */
+/* Runs once, when the subscriber lets go of the context it was given, which is the storage it lies
+ * in: only from here is the storage the program's again. zext_replay_subscriber_drop may return
+ * before this runs, where a callback of the subscriber is still running, so the program does not
+ * free the storage after that call. */
 static void on_context_drop(void *context) {
-    (void)context;
+    free(context);
     z_mutex_lock(z_mutex_loan_mut(&handed.lock));
     handed.context_dropped++;
     z_mutex_unlock(z_mutex_loan_mut(&handed.lock));
+}
+
+/* Whether the context's drop ran, once, within about 10 s. */
+static int context_dropped_once(void) {
+    int n = 0;
+    for (int i = 0; i < 1000 && n == 0; i++) {
+        z_mutex_lock(z_mutex_loan_mut(&handed.lock));
+        n = handed.context_dropped;
+        z_mutex_unlock(z_mutex_loan_mut(&handed.lock));
+        if (n == 0) z_sleep_ms(10);
+    }
+    return n == 1;
 }
 
 static int handed_count(void) {
@@ -293,7 +308,7 @@ int main(void) {
             /* The receiver is taken on every path, and so is the closure: on a refusal the
              * receiver is dropped and on_context_drop has run before this returns. */
             zext_owned_closure_replay_sample_t on_frames;
-            CHECK(zext_closure_replay_sample(&on_frames, on_frame, on_context_drop, NULL) == Z_OK,
+            CHECK(zext_closure_replay_sample(&on_frames, on_frame, on_context_drop, rows) == Z_OK,
                   "zext_closure_replay_sample");
             zext_owned_replay_subscriber_t subscriber;
             rc = zext_replay_subscriber_new_in(&subscriber, rows, rows_len, z_session_loan(&sub_session),
@@ -340,14 +355,11 @@ int main(void) {
                       (unsigned long long)counts.duplicates, (unsigned long long)counts.stale,
                       (unsigned long long)counts.late_replies, (unsigned long long)counts.abandoned);
 
-                /* Nothing is handed on after the drop returns, and the context's drop has run. */
+                /* Nothing is handed on after the drop returns. The storage is not freed here: the
+                 * context's drop frees it, when the library is done with it. */
                 zext_replay_subscriber_drop(zext_replay_subscriber_move(&subscriber));
             }
-            free(rows);
-            z_mutex_lock(z_mutex_loan_mut(&handed.lock));
-            CHECK(handed.context_dropped == 1, "the subscriber let go of its context %d times, not once",
-                  handed.context_dropped);
-            z_mutex_unlock(z_mutex_loan_mut(&handed.lock));
+            CHECK(context_dropped_once(), "the subscriber did not let go of its context once");
             ex_close(&sub_session);
         }
 

@@ -111,11 +111,28 @@ static void on_frame(const zext_replay_sample_t *sample, void *context) {
     z_mutex_unlock(z_mutex_loan_mut(&handed.lock));
 }
 
+/* A subscriber's storage is the program's again only in the drop of its closure, not when
+ * zext_replay_subscriber_drop returned: the context is that storage, freed here. */
+static void free_storage(void *context) {
+    free(context);
+}
+
 static void on_context_drop(void *context) {
-    (void)context;
+    free(context);
     z_mutex_lock(z_mutex_loan_mut(&handed.lock));
     handed.context_dropped++;
     z_mutex_unlock(z_mutex_loan_mut(&handed.lock));
+}
+
+static int context_dropped_once(void) {
+    int n = 0;
+    for (int i = 0; i < 1000 && n == 0; i++) {
+        z_mutex_lock(z_mutex_loan_mut(&handed.lock));
+        n = handed.context_dropped;
+        z_mutex_unlock(z_mutex_loan_mut(&handed.lock));
+        if (n == 0) z_sleep_ms(10);
+    }
+    return n == 1;
 }
 
 static int handed_count(void) {
@@ -231,7 +248,7 @@ static void check_a_query_ends_with_its_subscriber(const z_loaned_session_t *ses
     void *rows = malloc(rows_len);
     CHECK(rows != NULL, "no memory for %zu bytes of the subscriber's", rows_len);
     zext_owned_closure_replay_sample_t no_frames;
-    CHECK(zext_closure_replay_sample(&no_frames, on_frame, NULL, NULL) == Z_OK, "zext_closure_replay_sample");
+    CHECK(zext_closure_replay_sample(&no_frames, on_frame, free_storage, rows) == Z_OK, "zext_closure_replay_sample");
     z_view_keyexpr_t ke;
     z_view_keyexpr_from_str(&ke, KEPT_KEY);
     zext_owned_replay_subscriber_t subscriber;
@@ -245,7 +262,6 @@ static void check_a_query_ends_with_its_subscriber(const z_loaned_session_t *ses
     zext_replay_subscriber_drop(zext_replay_subscriber_move(&subscriber));
     CHECK(comes_to_one(&kept.time_dropped), "the query stands on past the subscriber that asked it");
     z_query_drop(z_query_move(&kept.query));
-    free(rows);
     /* The time base went, as its drop told. */
     free(place);
 }
@@ -435,7 +451,7 @@ int main(int argc, char **argv) {
             void *rows = malloc(rows_len);
             CHECK(rows != NULL, "no memory for %zu bytes of the subscriber's", rows_len);
             zext_owned_closure_replay_sample_t on_frames;
-            CHECK(zext_closure_replay_sample(&on_frames, on_frame, on_context_drop, NULL) == Z_OK,
+            CHECK(zext_closure_replay_sample(&on_frames, on_frame, on_context_drop, rows) == Z_OK,
                   "zext_closure_replay_sample");
             zext_owned_replay_subscriber_t subscriber;
             rc = zext_replay_subscriber_new_in(&subscriber, rows, rows_len, z_session_loan(&sub_session),
@@ -466,11 +482,7 @@ int main(int argc, char **argv) {
                 z_mutex_unlock(z_mutex_loan_mut(&handed.lock));
                 zext_replay_subscriber_drop(zext_replay_subscriber_move(&subscriber));
             }
-            free(rows);
-            z_mutex_lock(z_mutex_loan_mut(&handed.lock));
-            CHECK(handed.context_dropped == 1, "the subscriber let go of its context %d times, not once",
-                  handed.context_dropped);
-            z_mutex_unlock(z_mutex_loan_mut(&handed.lock));
+            CHECK(context_dropped_once(), "the subscriber did not let go of its context once");
             check_a_query_ends_with_its_subscriber(z_session_loan(&sub_session));
             close_session(&sub_session);
         }
