@@ -1277,6 +1277,13 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(all(feature = "group", feature = "link-facts"))]
     fn count_untold_groups(&mut self) -> wz_session_core::link::NeverLeft;
 
+    /// Count lost the declaration of the entity `row`, which goes with the released session, for each link
+    /// that stands still and whose peer was never told it: another thread holds the place of such a link,
+    /// and finds the row gone as it ends it (`Session::count_what_stays`). What its bytes would have been
+    /// on that link its holder alone could say, so none are counted.
+    #[cfg(all(wz_close_hands_on, feature = "link-facts", not(wz_told_at_once)))]
+    fn count_untold_links(&mut self, row: DeclaredRow);
+
     /// Owe the peer of each face the declaration `declared` names again: how many faces that are
     /// up its links admit, which the one writer of what a face is owed writes it to. Refused for a
     /// row that no longer stands.
@@ -1920,7 +1927,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
-        if tables.owes_retraction(row) && !legs.makes(gone) {
+        if !tables.owes_retraction(row) {
+            return;
+        }
+        // The close tells no peer of a row it takes, so no link that outlives the row owes its going: one
+        // whose place another thread holds still says what it was owed before, and nothing of this.
+        if self.engine.released {
+            tables.untell(row);
+        } else if !legs.makes(gone) {
             let told = tables.told_to(row);
             tables.owe(gone, &told);
         }
@@ -2147,6 +2161,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             left.add(group.count_untold(tables, key));
         }
         left
+    }
+
+    #[cfg(all(wz_close_hands_on, feature = "link-facts", not(wz_told_at_once)))]
+    fn count_untold_links(&mut self, row: DeclaredRow) {
+        // The router tells the faces' peers for the session, so the session owes them nothing.
+        #[cfg(feature = "router")]
+        if !self.engine.tells_faces() {
+            return;
+        }
+        let tables = super::tables(&self.app);
+        let untold = (self.faces.placed()).filter(|(at, face)| {
+            face.facts.standing().is_some()
+                && tables.untaken(*at, super::FaceRec::told_face(face), Owed::Declared(row))
+        });
+        let messages = untold.count() as u64;
+        if messages != 0 {
+            let left = wz_session_core::link::NeverLeft {
+                messages,
+                ..Default::default()
+            };
+            self.engine.transport.links.retire_never_left(left);
+        }
     }
 
     #[cfg(not(wz_told_at_once))]

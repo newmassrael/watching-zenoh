@@ -27403,6 +27403,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn let_go_of_rows(&self, joins: bool, wait: &mut direct::HoldersWait) {
         #[cfg(feature = "ticker")]
         self.let_go_of_jobs(wait);
+        // Before the rows they are read off go.
+        #[cfg(all(wz_close_hands_on, feature = "group", feature = "link-facts"))]
+        if self.seat.take_left(seat::LEFT_UNTOLD) {
+            self.count_untold_groups(wait);
+        }
         loop {
             let mut taken = None;
             let undeclared = {
@@ -27422,6 +27427,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 #[cfg(not(feature = "zenoh-session-rules"))]
                 let going = Going::Untold(&[]);
+                #[cfg(all(wz_close_hands_on, feature = "link-facts", not(wz_told_at_once)))]
+                guard.0.count_untold_links(row);
                 // The one undeclaration of a row, through legs that tell no one: the close tells
                 // no peer, no matching listener and no subscriber of the session's own anything
                 // of the rows it takes, as zenoh's close takes its listeners and subscribers out

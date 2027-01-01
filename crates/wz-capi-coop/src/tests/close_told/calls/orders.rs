@@ -392,11 +392,21 @@ fn a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close(
     }
 }
 
+/// What a thread makes beside a put whose thread stands still, before it closes the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Meanwhile {
+    Nothing,
+    /// A droppable put.
+    Put,
+    /// The declaration of a token.
+    Token,
+}
+
 /// What a close beside a put whose thread stands still came to.
 struct CameTo {
     /// How long the close took in all, in the microseconds of its clock.
     took_us: u64,
-    /// The puts answered as taken.
+    /// The puts and the declarations answered as taken.
     answered: usize,
     /// Those of them the peer heard.
     heard: usize,
@@ -405,17 +415,17 @@ struct CameTo {
 }
 
 /// A close of a session over `over` beside a put of `congestion` whose thread stands still after `at` of
-/// its steps for twice as long as a close may take, and, where `another`, behind a droppable put that
-/// another thread made meanwhile: `None` where the first has no such step.
+/// its steps for twice as long as a close may take, and behind what the closing thread made
+/// `meanwhile`: `None` where the first has no such step.
 fn close_beside_a_thread_that_stands(
     over: Over,
     congestion: CongestionControl,
-    another: bool,
+    meanwhile: Meanwhile,
     at: usize,
 ) -> Option<CameTo> {
     let stood = Stood {
         congestion,
-        another,
+        meanwhile,
         at,
     };
     in_one_order(move |sim| on_scene(sim, over, stood))
@@ -427,7 +437,7 @@ const CLOSE_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 /// The scene of [`close_beside_a_thread_that_stands`].
 struct Stood {
     congestion: CongestionControl,
-    another: bool,
+    meanwhile: Meanwhile,
     at: usize,
 }
 
@@ -439,12 +449,17 @@ impl Act for Stood {
 
         let Self {
             congestion,
-            another,
+            meanwhile,
             at,
         } = self;
-        let Scene { router, engine, .. } = scene;
+        let Scene {
+            router,
+            engine,
+            names,
+        } = scene;
         let read = matches!(over, Over::TcpRead).then(|| ReadTask::started(&engine));
-        let before = router.seen(|seen| seen.pushes);
+        let heard = || router.seen(|seen| Call::Put.heard(seen) + Call::Token.heard(seen));
+        let before = heard();
         sim.waits_sleep();
         let put = |congestion| {
             let options = PublishOptions::put()
@@ -465,10 +480,12 @@ impl Act for Stood {
                 });
                 // Until the put stands or is done.
                 Parker::new().park_timeout_ns(1);
-                let second = if another {
-                    put(CongestionControl::Drop)
-                } else {
-                    0
+                let second = match meanwhile {
+                    Meanwhile::Nothing => 0,
+                    Meanwhile::Put => put(CongestionControl::Drop),
+                    Meanwhile::Token => {
+                        usize::from(Call::Token.make(&*engine, names) == Told::Taken)
+                    }
                 };
                 let began = now_ns();
                 SessionDrive::close(&*engine);
@@ -492,7 +509,7 @@ impl Act for Stood {
         };
         sim.turns_to_rest();
         came_to.map(|came_to| CameTo {
-            heard: router.seen(|seen| seen.pushes) - before,
+            heard: heard() - before,
             said: came_to.said + warnings::never_left(),
             ..came_to
         })
@@ -507,14 +524,30 @@ impl Act for Stood {
 /// with what another thread holds left to nobody.
 #[test]
 fn a_close_ends_within_its_time_wherever_a_put_stands() {
+    closes_wherever_a_put_stands(
+        &[CongestionControl::Block, CongestionControl::Drop],
+        &[Meanwhile::Nothing, Meanwhile::Put],
+    );
+}
+
+/// [`a_close_ends_within_its_time_wherever_a_put_stands`] of a declaration made meanwhile, whose row goes
+/// with the close while the link it was never told on stands still in another thread's hands. Turned red by
+/// a close that lets the row go uncounted, and by one that counts the row's own going as told to a peer.
+#[test]
+fn a_declaration_beside_a_put_that_stands_is_heard_or_said() {
+    closes_wherever_a_put_stands(&[CongestionControl::Drop], &[Meanwhile::Token]);
+}
+
+/// A close beside a put of each of `congestions`, behind each of `meanwhiles`, wherever the put stands.
+fn closes_wherever_a_put_stands(congestions: &[CongestionControl], meanwhiles: &[Meanwhile]) {
     let (mut late, mut untold) = (Vec::new(), Vec::new());
     for over in FORMS {
-        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
-            for another in [false, true] {
-                let case = format!("{over:?} {congestion:?}, another {another}");
+        for &congestion in congestions {
+            for &meanwhile in meanwhiles {
+                let case = format!("{over:?} {congestion:?}, meanwhile {meanwhile:?}");
                 let mut stood = 0;
                 while let Some(came_to) =
-                    close_beside_a_thread_that_stands(*over, congestion, another, stood)
+                    close_beside_a_thread_that_stands(*over, congestion, meanwhile, stood)
                 {
                     let CameTo {
                         took_us,
