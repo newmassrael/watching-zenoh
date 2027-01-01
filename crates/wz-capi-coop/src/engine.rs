@@ -4123,7 +4123,7 @@ fn step_bound_us(most_ms: u32) -> u64 {
 /// crate's own tests.
 #[cfg(all(test, feature = "std", feature = "group"))]
 pub(crate) mod seams {
-    use core::cell::RefCell;
+    use core::cell::{Cell, RefCell};
     use std::boxed::Box;
 
     /// A hook run with the config's row of a group.
@@ -4148,6 +4148,33 @@ pub(crate) mod seams {
                 hook(row);
             }
         });
+    }
+
+    std::thread_local! {
+        /// Whether the ports groups send from here may have been another session's ([`ports_again`]).
+        static PORTS_AGAIN: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Have each group joined on this thread send from a port that a session before it may have had, as
+    /// its joiner says, until the returned guard drops. Every other group of a test is one whose port the
+    /// host chose, as nearly every session's is, so what it says of itself is what such a session does.
+    pub(crate) fn ports_again() -> PortsAgain {
+        PORTS_AGAIN.set(true);
+        PortsAgain
+    }
+
+    /// Whether a group joined on this thread sends from a port of its own whatever its joiner says.
+    pub(crate) fn ports_are_own() -> bool {
+        !PORTS_AGAIN.get()
+    }
+
+    /// Ends [`ports_again`] as it drops, the test's end by a panic included.
+    pub(crate) struct PortsAgain;
+
+    impl Drop for PortsAgain {
+        fn drop(&mut self) {
+            PORTS_AGAIN.set(false);
+        }
     }
 
     /// Takes the hook of `on_group_join_answered` off this thread as it drops, the test's end by
@@ -16248,9 +16275,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             group_at(&self.faces, at).filter(|group| group.declarations().answers_interests())
         {
             let mut held = tables(&self.app).tokens().iter();
-            if held.any(|(_, row)| link_sets::reaches_group(row.links(), group.nth())) {
-                push.say_tokens();
-            }
+            push.say_tokens(
+                held.any(|(_, row)| link_sets::reaches_group(row.links(), group.nth())),
+            );
         }
     }
 

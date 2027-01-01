@@ -1096,35 +1096,6 @@ impl<W: WordCell> RxConduitWords<W> {
         self.select(crate::qos::Priority::DEFAULT).row().reliable
     }
 
-    /// Whether nothing was heard on a reliable channel since a JOIN stated that its member had sent
-    /// nothing on any.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "codec-join",
-        feature = "codec-frame",
-        feature = "codec-close",
-        feature = "session-multicast"
-    ))]
-    pub(crate) fn heard_none_since_start(&self) -> bool {
-        let start = Some(decrement(self.ring(), 0));
-        let heard = self.last_reliable();
-        #[cfg(feature = "transport-qos")]
-        let rest = {
-            let stated = self.select(crate::qos::Priority::DEFAULT);
-            // A JOIN that states one pair holds each conduit it does not state at 0
-            // ([`Self::seed_join`]).
-            let all = |held: Option<Sn>| {
-                (self.conduits.iter())
-                    .filter(|conduit| !core::ptr::eq(*conduit, stated))
-                    .all(|conduit| conduit.row().reliable == held)
-            };
-            all(start) || all(Some(0))
-        };
-        #[cfg(not(feature = "transport-qos"))]
-        let rest = true;
-        heard == start && rest
-    }
-
     /// Every channel back to having admitted nothing; the ring stays.
     pub fn clear(&self) {
         self.hold(None);

@@ -863,29 +863,16 @@ pub fn encode_multicast_close() -> Vec<u8> {
 #[cfg(feature = "codec-close")]
 const MULTICAST_CLOSE_REASON: u8 = crate::close_reason::CloseReason::Generic as u8;
 
-/// The reason of the Close a session begins in its group with, ahead of its first JOIN
-/// (`SessionLinkActions::send_close_before_join`): what stood at this address before is over. No node
-/// leaves a group by it, zenoh's going by GENERIC alone and zenoh-pico's by no Close, so a member that
-/// hears it behind that JOIN tells it from a departure (`crate::multicast_rx`).
-#[cfg(all(
-    feature = "session-multicast",
-    feature = "codec-close",
-    feature = "codec-frame",
-    feature = "codec-join"
-))]
-pub(crate) const MULTICAST_FORMER_REASON: u8 = crate::close_reason::CloseReason::Expired as u8;
-
-/// That Close.
-#[cfg(all(
-    feature = "session-multicast",
-    feature = "codec-close",
-    feature = "codec-frame",
-    feature = "codec-join",
-    any(test, all(feature = "transport-keepalive", wz_data_send))
-))]
-pub(crate) fn multicast_close_of_former() -> [u8; 2] {
-    close_bytes(MULTICAST_FORMER_REASON, MULTICAST_CLOSE_SESSION)
-}
+/// The Close a session begins in its group with, ahead of its first JOIN in one datagram
+/// (`SessionLinkActions::send_join`): what stood at this address before is over. No node leaves a group
+/// by its reason, zenoh's going by GENERIC alone and zenoh-pico's by no Close, so a member that knows it
+/// reads the two as one (`crate::multicast_rx`). It carries no extension: zenoh-pico reads a Close by its
+/// reason alone, and what is left of it as another message.
+#[cfg(all(feature = "session-multicast", feature = "codec-close"))]
+pub(crate) const MULTICAST_FORMER_CLOSE: [u8; crate::close_reason::CLOSE_BYTES] = close_bytes(
+    crate::close_reason::CloseReason::Expired as u8,
+    MULTICAST_CLOSE_SESSION,
+);
 
 /// The scope of a group's Close: link-only, the S flag clear.
 #[cfg(feature = "codec-close")]
