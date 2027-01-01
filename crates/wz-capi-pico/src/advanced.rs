@@ -5291,7 +5291,7 @@ mod tests {
             assert_eq!(z_close(loaned, core::ptr::null()), Z_OK);
             assert_eq!(drops.load(Ordering::SeqCst), 1, "let go of by the close");
             let handle = session_handle(loaned).expect("closed, and not dropped");
-            // A take of a lock this thread has fails a debug build where another thread's would wait.
+            // A take of the lock this thread has never ends, or fails where the build marks its holder.
             let code = engine_ref(handle)
                 .with_places(loaned, |_, loaned: *mut z_loaned_session_t| {
                     z_close(loaned, core::ptr::null())

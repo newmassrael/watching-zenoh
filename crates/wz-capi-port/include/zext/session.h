@@ -931,7 +931,9 @@ zext_session_start(const z_loaned_session_t *session);
  * message arrived is known by an answer of the peer's alone.
  * ZEXT_CLOSE_REPORT_PENDING is a close's that returned before its last link
  * was let go of: one made in a callback of the session's, whose links go after
- * that callback returned.
+ * that callback returned, or one a thread stopped inside a call of the session
+ * outlasted. It is said too where such a thread keeps the numbers from being
+ * read; a further zext_close tells them once it went on.
  * @arm(single-threaded)
  * So may one made while another session of the program is open be: the reads of
  * that session let go of its links.
@@ -944,7 +946,10 @@ zext_session_start(const z_loaned_session_t *session);
  * ZEXT_ERR_SESSION_CLOSED where it had not come to a link yet. One that had is
  * written, and answers 0: the peer hears it, or a line of its own then says
  * that it never left or was not acknowledged. z_session_drop waits for that
- * thread, as the session's memory is in its hands. A callback of the program's
+ * thread, as the session's memory is in its hands. So does the undeclaration of
+ * each element of ext's array, as that entity's own undeclare function does.
+ * ZEXT_CLOSE_PENDING_REFUSE answers ZEXT_ERR_CLOSE_PENDING where such a thread
+ * kept what is owed from being read for the whole limit. A callback of the program's
  * that runs still, or that a thread is about to make, is waited for to its end,
  * whatever the limit. Beside a peer that dialled in
  * and does not end the stream by itself (a zenoh-pico in mode peer), a close

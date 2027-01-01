@@ -1423,28 +1423,32 @@ unsafe fn release_handle(val: *mut c_void) {
     };
     // The handle is dropped where it lies, in the engine's arena, so the engine is held past it.
     let engine = engine_held(handle).clone();
+    let time = handle.ext.time;
     SessionPlace::let_go(val as *mut SessionPlace);
-    let_go_at_close(&engine);
+    let_go_at_close(&engine, time);
     drop(engine);
 }
 
 /// Let go of the closures of the program's that end with the session of `engine`, closed or about to
 /// go: its connectivity listeners', which pico clears in `z_close` as a closed session delivers
 /// nothing, and its history clock, as it stamps no sample more. Each `drop(context)` runs here, or in
-/// the last call of its closure where one runs still.
+/// the last call of its closure where one runs still. The clock is reached through `time`, as the
+/// session's handle holds it, and not through the session's places: their lock may be in the hands of
+/// a thread that is stopped, which the engine's close did not wait for.
 // Out of line: the frame of a close, which lies under all the close sends, holds none of this.
 #[cfg_attr(any(feature = "connectivity", feature = "advanced"), inline(never))]
 #[cfg_attr(
     not(any(feature = "connectivity", feature = "advanced")),
     inline(always)
 )]
-fn let_go_at_close(#[allow(unused_variables)] engine: &EngineHold) {
+fn let_go_at_close(
+    #[allow(unused_variables)] engine: &EngineHold,
+    #[allow(unused_variables)] time: crate::session_value::TimeHold,
+) {
     #[cfg(feature = "connectivity")]
     EngineHold::as_ref(engine).close_face_watchers();
     #[cfg(feature = "advanced")]
-    if let Ok(value) = crate::session_value::SessionValue::of(engine) {
-        value.time().let_go_of_history_clock();
-    }
+    time.let_go_of_history_clock();
 }
 
 crate::abi::impl_type_facts!(
@@ -10763,7 +10767,7 @@ unsafe fn close_by(zs: *mut z_loaned_session_t, close: impl FnOnce(&HeldDrive) -
         if !close(&handle.drive) {
             return crate::result::ZEXT_ERR_CLOSE_PENDING;
         }
-        let_go_at_close(engine_held(handle));
+        let_go_at_close(engine_held(handle), handle.ext.time);
         Z_OK
     })
 }

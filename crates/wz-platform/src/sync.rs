@@ -95,6 +95,23 @@ impl<T> Lock<T> {
             critical_section::with(|cs| f(&mut self.inner.borrow_ref_mut(cs)))
         }
     }
+
+    /// [`Self::with`] within `wait_ns` of waiting for the lock: `None`, with nothing run, where
+    /// another thread of a host holds it past that, stopped there for as long as it may be. A
+    /// critical section is waited for by no caller that runs.
+    pub fn with_within<R>(&self, wait_ns: u64, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        #[cfg(any(feature = "std", feature = "os-sys"))]
+        {
+            self.inner
+                .try_lock_for(wait_ns)
+                .map(|mut value| f(&mut value))
+        }
+        #[cfg(all(not(feature = "std"), not(feature = "os-sys")))]
+        {
+            let _ = wait_ns;
+            Some(self.with(f))
+        }
+    }
 }
 
 impl<T: Default> Default for Lock<T> {
