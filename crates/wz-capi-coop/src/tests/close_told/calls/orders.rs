@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use wz_capi_port::{FanoutError, ReadTaskStartRefused, SessionDrive};
+use wz_capi_port::{BatchStep, FanoutError, ReadTaskStartRefused, SessionDrive};
 use wz_host_sync::model::scope;
 use wz_host_sync::{Mutex, Parker};
 use wz_platform::os;
@@ -404,6 +404,8 @@ enum Meanwhile {
     WaitsAndStands(usize),
     /// The declaration of a token.
     Token,
+    /// A put that waits, which the program's batch window holds before the one that stands is made.
+    Window,
 }
 
 /// When the peer of the link ends its stream, which the session's read finds.
@@ -589,6 +591,10 @@ impl Act for Stood {
         let play = || {
             warnings::keep();
             let mut found_ahead = ends == PeerEnds::Ahead && ends_and_is_read();
+            let batched = (meanwhile == Meanwhile::Window).then(|| {
+                assert_eq!(engine.batch_all(BatchStep::Start), 1, "CONTROL: a window");
+                put(BESIDE, CongestionControl::Block)
+            });
             scope(|threads| {
                 let first = threads.spawn(|| {
                     warnings::keep();
@@ -599,9 +605,9 @@ impl Act for Stood {
                 });
                 // Until the put stands or is done.
                 Parker::new().park_timeout_ns(1);
-                let (mut beside, mut waits, mut declared) = (None, None, 0);
+                let (mut beside, mut waits, mut declared) = (batched, None, 0);
                 match meanwhile {
-                    Meanwhile::Nothing => {}
+                    Meanwhile::Nothing | Meanwhile::Window => {}
                     Meanwhile::Put => beside = Some(put(BESIDE, CongestionControl::Drop)),
                     Meanwhile::Waits | Meanwhile::WaitsAndStands(_) => {
                         waits = Some(threads.spawn(|| {
@@ -828,6 +834,20 @@ fn a_declaration_beside_a_put_that_stands_is_heard_or_said() {
         FORMS,
         &[CongestionControl::Drop],
         &[Meanwhile::Token],
+        (PeerEnds::Never, None),
+    );
+}
+
+/// [`a_close_ends_within_its_time_wherever_a_put_stands`] of a session whose program has a batch window
+/// open, which the close ends: a put the window holds was answered as sent, and lies on the link the
+/// thread that stands has. Turned red by an end of the window that waits for a link's place or for the
+/// session past the close's time, and by a window that goes with its link unsaid.
+#[test]
+fn a_window_open_beside_a_put_that_stands_is_heard_or_said() {
+    closes_wherever_a_put_stands(
+        FORMS,
+        &[CongestionControl::Block, CongestionControl::Drop],
+        &[Meanwhile::Window],
         (PeerEnds::Never, None),
     );
 }

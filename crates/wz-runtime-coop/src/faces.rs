@@ -3182,21 +3182,29 @@ pub fn hold_written<R: SiteRow>(row: &R, waits: bool) -> Lend<WrittenLink<'_, R:
 
 /// `f`, which may write on the link of `row`, on the parts its place lends ([`FaceSite::lend`]),
 /// the place of the face the link joined held before it as [`hold_written`] holds the two, each
-/// waited for. `None`, with `f` not run, while the row's place holds no parts.
+/// waited for where `waits` and tried elsewhere. [`Lend::Empty`], with `f` not run, while the row's
+/// place holds no parts, and [`Lend::Held`] where another thread holds a place that was tried.
 #[inline(always)]
-pub fn lend_written<R: SiteRow, U>(row: &R, mut f: impl FnMut(&mut R::Parts) -> U) -> Option<U> {
+pub fn lend_written<R: SiteRow, U>(
+    row: &R,
+    waits: bool,
+    mut f: impl FnMut(&mut R::Parts) -> U,
+) -> Lend<U> {
     if !R::JOINS {
-        return row.site().lend(f);
+        return row.site().lend_where(waits, f);
     }
-    let lent = after_face(row, true, |read| {
-        // No parts to lend is an answer too: nothing to run `f` on.
-        row.site()
-            .lend(|parts| read.stands().then(|| f(parts)))
-            .map_or(Some(None), |ran| ran.map(Some))
+    let lent = after_face(row, waits, |read| {
+        let ran = (row.site()).lend_where(waits, |parts| read.stands().then(|| f(parts)));
+        match ran {
+            Lend::Lent(ran) => ran.map(Lend::Lent),
+            // No parts to lend is an answer too: nothing to run `f` on.
+            Lend::Empty => Some(Lend::Empty),
+            Lend::Held => Some(Lend::Held),
+        }
     });
     match lent {
         Lend::Lent((ran, _face)) => ran,
-        Lend::Held | Lend::Empty => None,
+        Lend::Held | Lend::Empty => Lend::Held,
     }
 }
 
@@ -11702,15 +11710,25 @@ mod tests {
         }
         let own = row().joining(&face);
         let mut runs = 0;
-        let lent = lend_written(&own, |_| {
-            runs += 1;
-            face.try_hold_for_placing().is_none()
-        });
-        assert_eq!(
-            (lent, runs),
-            (Some(true), 1),
-            "a lend runs once, under the face's place too"
-        );
+        for waits in [false, true] {
+            let lent = lend_written(&own, waits, |_| {
+                runs += 1;
+                face.try_hold_for_placing().is_none()
+            });
+            assert!(
+                matches!(lent, Lend::Lent(true)),
+                "a lend runs under the face's place too"
+            );
+        }
+        assert_eq!(runs, 2, "each ran once");
+        for held in [&face, &site] {
+            let lent = held.lend(|_| lend_written(&own, false, |_| runs += 1));
+            assert!(
+                matches!(lent, Some(Lend::Held)),
+                "a place held is waited for by no lend that tries"
+            );
+        }
+        assert_eq!(runs, 2, "and nothing runs on it");
         let (tried, closing) = (row().joining(&face), row().joining(&face));
         // SAFETY: the row outlives every read of the link.
         let placed = unsafe { PlacedLink::new(&closing, None, None) };
