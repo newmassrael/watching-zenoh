@@ -1104,6 +1104,46 @@ fn a_get_is_owed_one_end_by_a_node_that_went_to_another_address() {
     }
 }
 
+/// A node that stands at as many addresses as it may and is met at another's ends that other, whose token
+/// is told gone at once, and holds on what it said itself; the address is its own from its next JOIN. The
+/// CONTROL is the token that stands till then. Turned red by the JOIN that ends the other told as the end of
+/// an address of the node's own (`MulticastDispatcher::meet_join_seated`).
+#[test]
+fn a_node_at_as_many_addresses_as_it_may_ends_the_one_whose_address_it_takes() {
+    const OTHER: u8 = 13;
+    const OTHER_AT: &str = "udp/198.51.100.7:40003";
+    let mut world = Hears::opens(PICO_LEASE_MS);
+    world.passes(1_500);
+    let hears = |world: &Hears, at: &str, datagram: &[u8]| {
+        hand_in_from(&world.network, 1, at, datagram);
+        world.turns.turn_of(3, 0);
+    };
+    let told = |world: &Hears| {
+        let told = core::mem::take(&mut *world.told.lock().unwrap());
+        told.into_iter()
+            .map(|(_, kind, key)| (kind, key))
+            .collect::<Vec<_>>()
+    };
+    hears(&world, OTHER_AT, &join_of(OTHER, PICO_LEASE_MS, 0));
+    hears(&world, OTHER_AT, &token(0, (1, NEW), None));
+    hears(&world, OLD_AT, &join(PICO_LEASE_MS, 0));
+    hears(&world, OLD_AT, &token(0, (1, OLD), None));
+    for port in 41_001..41_012 {
+        let at = format!("udp/198.51.100.8:{port}");
+        hears(&world, &at, &join(PICO_LEASE_MS, 1));
+    }
+    let stand = [NEW, OLD].map(|key| (Put, key.to_owned()));
+    assert_eq!(told(&world), stand, "CONTROL: both stand");
+    hears(&world, OTHER_AT, &join(PICO_LEASE_MS, 1));
+    world.passes(SOON_MS);
+    assert_eq!(told(&world), [(Delete, NEW.to_owned())]);
+    hears(&world, OTHER_AT, &join(PICO_LEASE_MS, 1));
+    hears(&world, OTHER_AT, &token(1, (2, NEW), None));
+    world.passes(SOON_MS);
+    assert_eq!(told(&world), [(Put, NEW.to_owned())], "heard there since");
+    SessionDrive::close(&*world.session);
+}
+
 /// What a node of two addresses lost at one of them is told with its next reply from the other, once, and
 /// with no reply of another node's: it is one node that lost it. Turned red by a loss told with whichever
 /// reply comes next where the one that lost stands twice, or by one kept by the address it was lost at

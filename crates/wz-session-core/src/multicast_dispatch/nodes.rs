@@ -2414,6 +2414,29 @@ mod tests {
         ));
     }
 
+    /// A group whose rows are kept until what became of their member is told.
+    fn kept<const N: usize>() -> MulticastDispatcher<N, FixedTable, MarkedRow> {
+        let config = MulticastConfig::new(LEASE_MS).scoping_members();
+        let mut d = MulticastDispatcher::new(config);
+        assert_eq!(d.create(), OPEN_LINK);
+        assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+        d
+    }
+
+    /// The member's JOIN, its arrival noted in its row: what came of it, and the row that was left.
+    fn meets<const N: usize>(
+        d: &mut MulticastDispatcher<N, FixedTable, MarkedRow>,
+        (zid, src): (SessionZid, SocketAddr),
+        now_ms: u64,
+    ) -> (JoinOutcome, Option<usize>) {
+        let met = d.meet_join(heard(zid, src, sn0(), false, now_ms), |_, _| {});
+        if met.outcome == JoinOutcome::Admitted {
+            let row = d.row_of(src).expect("it stands");
+            d.told_at(row).expect("its row").0.set(true);
+        }
+        (met.outcome, met.left.map(|lost| usize::from(lost.row)))
+    }
+
     /// The same where a row is kept from the member's arrival until its leave is told, as in a session whose
     /// program hears of its members: the node holds so many rows and no more, each that it left another's
     /// once told. In a full table it leaves an address for one that is to come only while it stands at a
@@ -2422,26 +2445,6 @@ mod tests {
     /// room (`MulticastDispatcher::meet_node`).
     #[test]
     fn a_node_whose_rows_are_kept_until_told_holds_a_few_too() {
-        fn kept<const N: usize>() -> MulticastDispatcher<N, FixedTable, MarkedRow> {
-            let config = MulticastConfig::new(LEASE_MS).scoping_members();
-            let mut d = MulticastDispatcher::new(config);
-            assert_eq!(d.create(), OPEN_LINK);
-            assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
-            d
-        }
-        // The member's JOIN, its arrival noted in its row: what came of it, and the row it left.
-        fn meets<const N: usize>(
-            d: &mut MulticastDispatcher<N, FixedTable, MarkedRow>,
-            (zid, src): (SessionZid, SocketAddr),
-            now_ms: u64,
-        ) -> (JoinOutcome, Option<usize>) {
-            let met = d.meet_join(heard(zid, src, sn0(), false, now_ms), |_, _| {});
-            if met.outcome == JoinOutcome::Admitted {
-                let row = d.row_of(src).expect("it stands");
-                d.told_at(row).expect("its row").0.set(true);
-            }
-            (met.outcome, met.left.map(|lost| usize::from(lost.row)))
-        }
         const ROWS: usize = 4 * ADDRESSES_OF_A_NODE;
         let full = JoinOutcome::Refused(JoinRefuse::PeerTableFull);
         let tells = |told: Option<&HeldMark>| told.expect("a row").0.set(false);
@@ -2476,6 +2479,37 @@ mod tests {
             meets(&mut d, (ZID_A, SRC_C), 1_200).0,
             JoinOutcome::Admitted
         );
+    }
+
+    /// A node that stands at as many addresses as it may and is met at one another node stands at ends that
+    /// node, told by the JOIN, and none of its own, and has the address at its next JOIN: one JOIN ends one
+    /// member, so each is told. Turned red by an address of its own let go of by the same JOIN, which hid the
+    /// other's end (`MulticastDispatcher::meet_join_seated`), or by one address more than it may have.
+    #[test]
+    fn a_node_at_as_many_addresses_as_it_may_hides_the_end_of_none() {
+        let mut d = kept::<{ 4 * ADDRESSES_OF_A_NODE }>();
+        assert_eq!(
+            meets(&mut d, (ZID_B, SRC_B), 1_000).0,
+            JoinOutcome::Admitted
+        );
+        let others = d.row_of(SRC_B);
+        for nth in 0..ADDRESSES_OF_A_NODE as u16 {
+            let at = SocketAddr::new(SRC_A.ip(), 40_100 + nth);
+            let (outcome, left) = meets(&mut d, (ZID_A, at), 1_000 + u64::from(nth));
+            assert_eq!((outcome, left), (JoinOutcome::Admitted, None), "{nth}");
+        }
+        let (outcome, left) = meets(&mut d, (ZID_A, SRC_B), 1_100);
+        assert_eq!(left, others, "the other is told of");
+        let full = JoinOutcome::Refused(JoinRefuse::PeerTableFull);
+        assert_eq!((outcome, d.active_peers()), (full, ADDRESSES_OF_A_NODE));
+        d.told_at(others.expect("it stood"))
+            .expect("its row")
+            .0
+            .set(false);
+        let (outcome, left) = meets(&mut d, (ZID_A, SRC_B), 1_200);
+        assert_eq!(outcome, JoinOutcome::Admitted);
+        assert!(left.is_some(), "its own, heard from least lately");
+        assert_eq!(d.active_peers(), ADDRESSES_OF_A_NODE);
     }
 
     /// The nodes that fell silent are remembered and counted no longer among those that stand: one met past
