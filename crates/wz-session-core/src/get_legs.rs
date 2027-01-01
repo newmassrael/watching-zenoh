@@ -777,20 +777,23 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
 
     #[cfg(feature = "session-multicast")]
     fn came_again(&mut self, at: usize, sender: u64) -> bool {
-        let owes = self.owes(at) && self.member_owes(at, sender) == Some(true);
-        let groups = rows_of_mut(&mut self.groups);
-        let debt = debt_of(groups, at).filter(|_| owes);
-        if let Some(word) = debt.and_then(|(nth, _)| groups.get_mut(nth)) {
-            *word |= GroupDebt::AGAIN;
+        if !self.owes(at) || self.member_owes(at, sender) != Some(true) {
+            return false;
         }
-        debt.is_some()
+        let groups = rows_of_mut(&mut self.groups);
+        let nth = debt_of(groups, at);
+        let Some(debt) = groups.get_mut(nth) else {
+            return false;
+        };
+        *debt |= GroupDebt::AGAIN;
+        true
     }
 
     #[cfg(feature = "session-multicast")]
     fn asks_again(&self, at: usize) -> bool {
+        let groups = rows_of(&self.groups);
         self.owes(at)
-            && debt_of(rows_of(&self.groups), at)
-                .is_some_and(|(_, debt)| debt.0 & GroupDebt::AGAIN != 0)
+            && (groups.get(debt_of(groups, at))).is_some_and(|debt| debt & GroupDebt::AGAIN != 0)
     }
 
     fn owe(&mut self, at: usize, leg: LegOwes) -> Option<u16> {
