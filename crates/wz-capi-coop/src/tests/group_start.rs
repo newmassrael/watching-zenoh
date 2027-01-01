@@ -2408,6 +2408,170 @@ fn a_node_whose_link_went_and_came_leaves_no_token_it_holds_told_gone() {
     });
 }
 
+/// Every value a node puts as its group comes back goes behind the tokens it holds: one put as its JOIN
+/// left and those after it, whether or not its declarations go at a pace, and the values are heard in
+/// their order, each once. Where its socket takes nothing behind that JOIN, a value that may be dropped
+/// is given up within its wait, and none goes ahead of a token once the socket takes some. The CONTROLs
+/// are the JOIN, and a node that holds no token, whose first value waits for nothing and goes right
+/// behind it. Turned red by a group whose sends are let go before its tokens were said
+/// (`GroupTx::join_at_once`), by tokens said at the pace (`GroupNotes::tell_tokens_first`), or by a put
+/// that waits for the session's reader to say them (`Session::group_leg`). Run under each seed of
+/// `SEEDS`.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_face_places,
+    wz_owes_answers,
+    wz_tokens_first
+))]
+#[test]
+fn a_value_put_as_a_group_returns_goes_behind_the_tokens_its_node_holds() {
+    use wz_capi_port::SubscriberSink;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::replay_pacing::ReplayPacing;
+    use wz_session_core::sink::SampleRef;
+
+    const KEYS: [&str; 3] = ["demo/alive/1", "demo/alive/2", "demo/alive/3"];
+    const VALUE: &str = "demo/value";
+    const PUTS: u8 = 12;
+    /// How long a droppable put waits for the room of its socket.
+    const DROP_WAIT_US: u64 = 10_000;
+    let paces = [None, ReplayPacing::new(1, 300)];
+    let paces = &paces[..1 + usize::from(ReplayPacing::REACHABLE)];
+    let mut cases = Vec::new();
+    for paced in paces {
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            cases.extend([
+                (*paced, congestion, true, false),
+                (*paced, congestion, false, false),
+            ]);
+        }
+        cases.extend([true, false].map(|holds| (*paced, CongestionControl::Drop, holds, true)));
+    }
+    each_seed(|seed| {
+        let mut wrong = Vec::new();
+        for &(pacing, congestion, holds, full) in &cases {
+            let case = format!(
+                "{congestion:?}, paced {}, holds {holds}, full {full}, seed {seed:#x}",
+                pacing.is_some()
+            );
+            let turns = Turns::new(seed);
+            turns.spend_idle_waits();
+            let network = Arc::new(Network::default());
+            let [hears, node] = [1, 2].map(|member| {
+                let mut config = member_config(member, GROUP).under(rejoined_after(10));
+                config.tx_queue.wait_before_drop_us = DROP_WAIT_US;
+                turns
+                    .open(&network, member, config)
+                    .expect("the member joins")
+            });
+            let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let into = Arc::clone(&heard);
+            let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                into.lock().unwrap().extend_from_slice(sample.payload);
+            });
+            let ask = ListenerAsk::subscriber(Locality::Any, sink);
+            hears
+                .declare_entity_on_wire(VALUE, WireKey::literal(), None, ask)
+                .expect("a session with ids left declares");
+            for key in KEYS.iter().filter(|_| holds) {
+                says(&node, key);
+            }
+            turns.for_ms(OPENING_MS);
+            node.set_replay_pacing(pacing)
+                .expect("a build that reaches a pace takes one");
+            let put = move |node: &WorldMember, value: u8| {
+                let options = PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(congestion);
+                let _ = node.publish_on_wire_all(VALUE, &WireKey::literal(), &[value], &options);
+            };
+
+            let sent = network.datagrams.lock().unwrap().len();
+            let came = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            node.takes.after_bring_up.set(Box::new({
+                let (came, session) = (Arc::clone(&came), EngineHold::downgrade(&node));
+                let network = Arc::clone(&network);
+                move || {
+                    if full {
+                        network.full.lock().unwrap().push(2);
+                    } else if let Some(node) = session.upgrade() {
+                        put(&node, 0);
+                    }
+                    came.store(true, Ordering::SeqCst);
+                }
+            }));
+            network.cut(2);
+            turns.until("the node to join again", || came.load(Ordering::SeqCst));
+            if full {
+                for value in 0..3 {
+                    let from_us = turns.now_us();
+                    put(&node, value);
+                    let took_us = turns.now_us() - from_us;
+                    if took_us > DROP_WAIT_US {
+                        wrong.push(format!("{value} took {took_us} us: {case}"));
+                    }
+                    turns.turn();
+                }
+                network.full.lock().unwrap().clear();
+                network.writable(2);
+            }
+            let first = if full { 3 } else { 1 };
+            for value in first..PUTS {
+                put(&node, value);
+                turns.turn();
+            }
+            turns.for_ms(2_000);
+
+            let mut said = Vec::new();
+            for (from, datagram) in &network.datagrams.lock().unwrap()[sent..] {
+                if *from != 2 {
+                    continue;
+                }
+                if read_join(datagram).is_some() {
+                    said.push("join".to_owned());
+                }
+                walk_datagram(datagram, |message| match message {
+                    Some(NetworkMessage::Push(_)) => said.push("value".to_owned()),
+                    Some(NetworkMessage::Declare(declare)) => {
+                        if let DeclareVariantIn::CodecZenohDeclToken(token) = &declare.body {
+                            let (_, key) = id_and_suffix(&token.keyexpr.body);
+                            said.extend(key.map(str::to_owned));
+                        }
+                    }
+                    _ => {}
+                });
+            }
+            let at = |what: &str| said.iter().position(|said| said == what);
+            let value = at("value").expect("the values leave");
+            assert!(
+                at("join").is_some_and(|join| join < value),
+                "CONTROL: {case}"
+            );
+            let ahead = KEYS
+                .iter()
+                .filter(|key| at(key).is_some_and(|at| at < value));
+            if ahead.count() != if holds { KEYS.len() } else { 0 } {
+                wrong.push(format!("{said:?}: {case}"));
+            }
+            let heard = heard.lock().unwrap().clone();
+            let every: Vec<u8> = (first..PUTS).collect();
+            if !heard.ends_with(&every) || (!full && heard.len() != usize::from(PUTS)) {
+                wrong.push(format!("heard {heard:?}: {case}"));
+            }
+            for session in [hears, node] {
+                SessionDrive::close(&*session);
+            }
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    });
+}
+
 /// What a node says again as its group came back is what it holds then: a token it took back since
 /// it said its tokens first is said no more and stays told gone, and one it declared since is told there
 /// once. The CONTROL is the token it held throughout, said as it was declared and once each time, and

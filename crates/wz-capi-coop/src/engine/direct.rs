@@ -21408,6 +21408,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !up {
             return;
         }
+        #[cfg(all(test, feature = "std"))]
+        self.takes.brought_up();
         let mut turn = self.place_turn();
         let (key, mut session) = turn.split();
         let _lent = lend_group(

@@ -884,6 +884,12 @@ impl Turns {
             feature = "multicast-send-hold",
             feature = "push",
             any(feature = "listen", feature = "threads")
+        ),
+        all(
+            feature = "interest-answer",
+            feature = "multicast-beside-unicast",
+            feature = "push",
+            wz_tokens_first
         )
     ))]
     pub(super) fn now_us(&self) -> u64 {
