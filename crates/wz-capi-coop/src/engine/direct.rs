@@ -20879,7 +20879,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // makes none.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(never)]
-    pub(super) fn read_out_beside_the_drain(&self, now_us: u64) -> bool {
+    pub(super) fn read_out_beside_the_drain(&self, now_us: u64, wait: &mut HoldersWait) -> bool {
         use wz_runtime_coop::session_drive::CloseTurn;
         // A peer that stands closed on this thread reads in its turns alone.
         #[cfg(wz_reads_out_beside)]

@@ -35446,7 +35446,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let read_us = wz_runtime_coop::faces::drain_closes(drain, |clock, on, rest| {
             let now = clock.at(self.due.now_us());
             spent_us = now;
-            let turn = self.turn_closes(now, left_us, on, rest);
+            let turn = self.turn_closes(now, left_us, wait, on, rest);
             if !matches!(turn, DrainTurn::Owes { .. }) {
                 return turn;
             }
@@ -35454,7 +35454,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.drain_waits.fetch_add(1, Ordering::Relaxed);
             // The peers are read ahead of the turn whose waits the drain sleeps in: a read may end a
             // link, and say when its peer spoke.
-            let hears = self.read_out_beside_the_drain(now);
+            let hears = self.read_out_beside_the_drain(now, wait);
             on.clear();
             *rest = DrainRest::of(hears, hears || !cfg!(feature = "threads"));
             // A session of this thread that stands closed beside this one is read by its turns alone.
@@ -35462,7 +35462,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if wz_runtime_coop::reading_out::any() {
                 rest.look();
             }
-            match self.turn_closes(now, left_us, on, rest) {
+            match self.turn_closes(now, left_us, wait, on, rest) {
                 DrainTurn::Owes { left_us: first } => DrainTurn::Owes {
                     left_us: first.min(left_us.saturating_sub(now)),
                 },
@@ -35483,12 +35483,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         now: u64,
         left_us: u64,
+        wait: &mut direct::HoldersWait,
         on: &mut OwingWaits,
         rest: &mut DrainRest,
     ) -> DrainTurn {
         #[cfg(all(wz_send_lock, wz_in_place))]
         let _send = self.send_held();
-        let held = self.lock_called();
+        let Some(held) = self.lock_by(wait) else {
+            // Left to the thread that holds the session, with the rest of the close.
+            return DrainTurn::Drained { read_us: 1 };
+        };
         let core = &held.0;
         core.engine.transport.links.close_turn(
             &core.faces,
