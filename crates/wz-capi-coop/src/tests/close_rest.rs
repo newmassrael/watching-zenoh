@@ -670,6 +670,47 @@ fn a_close_that_gives_up_says_how_much_never_left() {
     }
 }
 
+/// A close that gives up on a peer that reads nothing says in its one line every message its session
+/// counts lost, a droppable put kept for the next to take the link's place among them, which a full link
+/// then had no room for: its caller was told that it was sent, and the session's counts are read no more
+/// once it is closed. CONTROL: the same close with no such put says one fewer.
+/// Turned red by a put kept so that the close lets go of uncounted, or counts and leaves out of its line
+/// (`Session::count_what_stays`, `EngineState::say_never_left`).
+#[cfg(all(feature = "link-facts", wz_lays_puts))]
+#[test]
+fn a_close_that_gives_up_says_a_put_kept_for_the_links_place_with_the_rest() {
+    let said = [false, true].map(|keeps| {
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        warnings::keep();
+        let (router, engine) = dialled_with(&sim, 1_000, |config| {
+            let mut config = queued(config);
+            config.tx_queue.wait_before_drop_us = 0;
+            config
+        });
+        sim.reset_takes_unread();
+        sim.bound_streams(WINDOW);
+        router.freeze();
+        let took = (0..MOST)
+            .take_while(|&n| put(&engine, n, 700, &blocking()))
+            .count();
+        assert!((1..MOST).contains(&took), "CONTROL: {took} taken");
+        if keeps {
+            let droppable = blocking().with_congestion_control(CongestionControl::Drop);
+            let kept = engine.holding_the_send_place_of(0, || put(&engine, took, 700, &droppable));
+            assert_eq!(kept, Some(true), "answered as sent with the place held");
+        }
+        let (told, counted) = closed_and_told(&sim, &engine);
+        let (messages, _) = said_left(&told);
+        assert_eq!(messages, counted, "kept {keeps}: {told:?}");
+        messages
+    });
+    assert_eq!(
+        said[1],
+        said[0] + 1,
+        "the kept put is one of them: {said:?}"
+    );
+}
+
 /// The lines of a close beside those of its links, and the messages the session's books count lost: once
 /// its close is over.
 #[cfg(feature = "link-facts")]

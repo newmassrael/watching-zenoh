@@ -1,7 +1,7 @@
 # TLA+ model of what shows that a member names keys by the list
 
-Status: 2026-12-31. The code follows it (`crates/wz-session-core/src/peer_list.rs`). A run that holds
-has its state count in `models.json` once TLC has run it; a count of 1 stands for one not measured yet.
+Status: 2026-12-31. The code follows it (`crates/wz-session-core/src/peer_list.rs`). The
+counts in `models.json` are those of the same search written outside TLC; TLC has to find the same.
 
 A session that holds a list of key numbers hears a member of its group that says no list name a key by a
 number of it. The member may hold the list and never announce it, or be a node of zenoh-pico that gave a
@@ -24,7 +24,7 @@ counted and handed to nobody.
 | File | What it is |
 |------|------------|
 | `ListNodeEvidence.tla` | One node of either kind, its two channels, what is lost of them, and the session. Its head says what is read of zenoh-pico, why the rule does, and what is taken as given. |
-| `ListNodeEvidence.cfg`, `_two_threads` | The rule, beside a node that puts from one thread and from two. |
+| `ListNodeEvidence.cfg`, `_two_threads` | The rule, beside a node that puts from one thread and from two. The node numbers its own keys: one of the list is handed no value under another's key, whatever is read. |
 | `ListNodeEvidence_reads.cfg` | Violates, as the witness that a node of the list met late is read, past a hole too. |
 | `ListNodeEvidence_before.cfg`, `_aside`, `_foreign_id` | Violate: one part taken out each (section 3). |
 | `ListNodeEvidence_overlap*.cfg` | A program that breaks the rule of the API (section 4). |
@@ -45,7 +45,13 @@ behind the answer (`_overlap`). zenoh-pico takes the handle from its caller, so 
 its API does. A second value asked for covers one putting thread (`_overlap_two`) and not two; a second
 answer covers neither. The code asks for one value.
 
-## 5. Not modelled
+## 5. What the bounds leave out
+
+Runs of more than three reliable messages or one best effort one on their way at once, of more than two
+asks that wait for the node at once, of more than two keys it has at once, and of another node's ask by an
+id this session gives only later. How many messages, asks and numbers a run has is not bounded.
+
+## 6. Not modelled
 
 A group whose `group-key-form` is `shared`: there the deployment states that a declaration that was lost
 need not have been sent, so the numbers of such a member are read until it declares one of its own, on

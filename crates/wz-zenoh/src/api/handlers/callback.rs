@@ -248,9 +248,9 @@ pub(crate) use blocking::{inside_a_callback, wait_for};
 /// `tracing::debug!("Timeout on query {}! Send error and close.", qid);`). The cooperative engine
 /// reads each face on an owner of its pool, a task of that receive runtime on a POSIX host, so a
 /// wait inside an owner's callback is made the same way: the owner is marked for as long as it
-/// waits, so its other faces are read by another, and its worker's place in the runtime is given
-/// to another thread. A wait that would leave the sessions no owner to read, or no receive buffer
-/// to read into, is refused with how many may wait, where upstream's callbacks would all wait until
+/// waits, so its other faces are the session's seat's to give or read, and its worker's place in the
+/// runtime is given to another thread. A wait that would leave no receive buffer to read into is
+/// refused with how many may wait, where upstream's callbacks would all wait until
 /// their timeouts. One on the thread that reads the session's ports or makes its keep-alives'
 /// turns, or on a driver of the program's, is refused as well: nothing else makes those turns
 /// (D4 of `docs/zenoh-api-on-the-engine.md`). A build with no engine runs no callback.
@@ -386,12 +386,6 @@ mod blocking {
                 "{what} inside a callback of the cooperative engine would wait for the thread \
                  that runs the callback, which reads the session: take what has arrived with \
                  `try_recv` or `try_iter`, or wait on another thread"
-            ),
-            CallbackWait::Refused(CallbackWaitRefused::Owners { waits }) => bail!(
-                "{what} inside a callback of the cooperative engine would leave no thread to read \
-                 the sessions' links: {waits} of the process's callbacks may wait at once, and as \
-                 many do; take what has arrived with `try_recv` or `try_iter`, or wait on another \
-                 thread"
             ),
             CallbackWait::Refused(CallbackWaitRefused::ReceiveBuffers { waits }) => bail!(
                 "{what} inside a callback of the cooperative engine would hold the last receive \
