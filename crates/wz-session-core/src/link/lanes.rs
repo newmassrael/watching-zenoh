@@ -176,6 +176,17 @@ impl Book {
         }
     }
 
+    /// The published record lent next after the one lent at `lent_at`: the fragments of one chain are
+    /// lent in their order, whatever lane the records between them are of.
+    #[cfg(feature = "link-loss-count")]
+    fn published_behind(&self, lent_at: u64) -> Option<&Block> {
+        self.blocks
+            .iter()
+            .filter(|block| matches!(block.state, State::Published { .. }))
+            .filter(|block| block.lent_at > lent_at)
+            .min_by_key(|block| block.lent_at)
+    }
+
     /// When the oldest published record of each place was published, `u64::MAX` where it has none.
     fn published(&self) -> [u64; FRONTS] {
         let mut oldest = [u64::MAX; FRONTS];
@@ -783,18 +794,25 @@ impl<F: CellFlag> TxLanes<F> {
     /// bytes were left of it.
     pub(super) fn drop_first(&self) -> Option<usize> {
         #[cfg(feature = "link-loss-count")]
-        let carried = self.with_book(|book| {
+        let first = self.with_book(|book| {
             book.first()
                 .and_then(|at| book.blocks.get(at))
-                .map(|block| block.carried)
+                .map(|block| (block.carried, block.lent_at))
         });
         let left = self.write_first(<[u8]>::len);
         if left == 0 {
             return None;
         }
         #[cfg(feature = "link-loss-count")]
-        if let Some(carried) = carried {
-            self.with_book(|book| book.unwritten.add(carried, left));
+        if let Some((carried, lent_at)) = first {
+            self.with_book(|book| {
+                let behind = core::iter::successors(book.published_behind(lent_at), |block| {
+                    book.published_behind(block.lent_at)
+                });
+                let mut unwritten = book.unwritten;
+                unwritten.add(carried, left, behind.map(|block| block.carried));
+                book.unwritten = unwritten;
+            });
         }
         Some(left)
     }
@@ -905,6 +923,40 @@ mod tests {
         }) > 0
         {}
         out
+    }
+
+    /// What is left of a fragment is counted with its message in the lanes as in a ring
+    /// (`tx_ring::book`), which a record of another lane leaves before: of a chain whose last is held,
+    /// and of one cut nothing. Turned red by a fragment counted whatever lies behind it, or that looks
+    /// for the rest of its chain among what was lent before it (`Book::published_behind`).
+    #[cfg(feature = "link-loss-count")]
+    #[test]
+    fn what_is_left_of_a_fragment_is_counted_with_its_message() {
+        use crate::link::ChainPlace::{First, Last, Later};
+
+        let (data, ahead) = (Priority::Data, Priority::RealTime);
+        let of = |place| (data, Carried::fragment(place, data));
+        let beside = (ahead, Carried::messages(1));
+        let cases: [(&str, &[(Priority, Carried)], (u32, u64)); 3] = [
+            ("whole", &[of(First), beside, of(Later), of(Last)], (2, 4)),
+            ("cut", &[of(First), beside, of(Later)], (1, 1)),
+            (
+                "cut ahead of a chain",
+                &[of(First), of(First), of(Last)],
+                (1, 2),
+            ),
+        ];
+        for (case, carried, lost) in cases {
+            let lanes = shaped(true, 4, QueueAllocation::Init);
+            for &(priority, carried) in carried {
+                let slot = put(&lanes, priority, 0);
+                lanes.carries(slot, carried);
+            }
+            while lanes.drop_first().is_some() {}
+            let counted = lanes.take_unwritten();
+            assert_eq!((counted.messages, counted.bytes), lost, "{case}");
+            assert_eq!(counted.frames as usize, carried.len(), "{case}");
+        }
     }
 
     /// Under `init` every block of every lane is made at the shape, and a burst makes none after

@@ -243,10 +243,7 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
     /// Told the link with the batch, which counts them where it answers the batch sent and drops it
     /// unwritten ([`BoxedLinkDriver::take_unwritten`]).
     #[cfg(feature = "link-loss-count")]
-    fn carries(&self, messages: crate::send_place::LostMessages) {
-        let carried = crate::link::Carried::messages(messages.all);
-        #[cfg(feature = "link-loss-detail")]
-        let carried = carried.of_data(messages.framed_data);
+    fn carries(&self, carried: crate::link::Carried) {
         self.carried.set(carried);
     }
 

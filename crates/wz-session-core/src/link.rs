@@ -2254,20 +2254,67 @@ impl Carried {
     #[cfg(feature = "link-loss-count")]
     pub const ANSWERED: Self = Self::counted(u16::MAX);
 
-    /// A part of a message alone: a fragment's behind which its chain's last is yet to come.
+    /// No message the link counts, in a frame that is one of the session's all the same: the stop of a
+    /// chain's.
     #[cfg(feature = "link-loss-count")]
-    const PART: u16 = u16::MAX - 1;
+    const NO_MESSAGE: u16 = u16::MAX - 1;
 
-    /// `messages` network messages, or, of none, a part of one (`Self::PART`): no batch holds as
-    /// many as bound the count.
+    /// The first count that says a place in a chain and its priority ([`Self::of_chain`]) and not a
+    /// number of messages.
+    #[cfg(feature = "link-loss-count")]
+    const CHAIN: u16 = Self::NO_MESSAGE - 3 * Self::PRIORITIES;
+
+    #[cfg(feature = "link-loss-count")]
+    const PRIORITIES: u16 = crate::qos::Priority::NUM as u16;
+
+    /// `messages` network messages whole: no batch holds as many as bound the count.
     #[cfg(feature = "link-loss-count")]
     pub const fn messages(messages: u32) -> Self {
-        const MOST: u32 = Carried::PART as u32 - 1;
+        const MOST: u32 = Carried::CHAIN as u32 - 1;
         Self::counted(match messages {
-            0 => Self::PART,
+            0 => Self::NO_MESSAGE,
             1..MOST => messages as u16,
             _ => MOST as u16,
         })
+    }
+
+    /// The fragment at `place` of a chain sent at `priority`.
+    #[cfg(feature = "link-loss-count")]
+    pub(crate) const fn fragment(place: ChainPlace, priority: crate::qos::Priority) -> Self {
+        let places = (place as u16).wrapping_mul(Self::PRIORITIES);
+        let at = places.wrapping_add(priority.wire_byte() as u16);
+        Self::counted(Self::CHAIN.wrapping_add(at))
+    }
+
+    /// Of a fragment, its place in its chain and the priority of it, which no two chains leave by at
+    /// once: a send place writes one chain to its end, or cuts it, before the next.
+    #[cfg(feature = "link-loss-count")]
+    fn of_chain(self) -> Option<(ChainPlace, u16)> {
+        let at = (self.counts[0].checked_sub(Self::CHAIN))
+            .filter(|_| self.counts[0] < Self::NO_MESSAGE)?;
+        let place = match at / Self::PRIORITIES {
+            0 => ChainPlace::First,
+            1 => ChainPlace::Later,
+            _ => ChainPlace::Last,
+        };
+        Some((place, at % Self::PRIORITIES))
+    }
+
+    /// Whether the bytes left of a frame that carries this are a message's the link counts, `behind`
+    /// being what the frames behind it carry, oldest first. A fragment's are its message's, which its
+    /// chain's last counts: of a chain whose last is not there, cut or never written, the message is
+    /// its sender's to count, and with it what is left of its fragments.
+    #[cfg(feature = "link-loss-count")]
+    fn is_counted(self, behind: impl IntoIterator<Item = Self>) -> bool {
+        match self.of_chain() {
+            None => self.counts[0] != Self::NO_MESSAGE,
+            Some((ChainPlace::Last, _)) => true,
+            Some((_, priority)) => behind
+                .into_iter()
+                .filter_map(Self::of_chain)
+                .find(|&(place, of)| of == priority && place != ChainPlace::Later)
+                .is_some_and(|(place, _)| place == ChainPlace::Last),
+        }
     }
 
     /// The same, `framed_data` of its messages data ([`LostFrames::framed_data`]).
@@ -2283,6 +2330,19 @@ impl Carried {
     }
 }
 
+/// Where a fragment stands in its chain ([`Carried::fragment`]).
+#[cfg(feature = "link-loss-count")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChainPlace {
+    /// It begins the chain, and more follow it.
+    First,
+    /// It follows another and ends no message: more follow it, or its chain lost one before it, whose
+    /// message is counted as this one leaves.
+    Later,
+    /// It ends the chain, and with it its message.
+    Last,
+}
+
 /// What a link answered sent and dropped unwritten ([`BoxedLinkDriver::take_unwritten`]).
 #[cfg(feature = "link-loss-count")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2291,7 +2351,8 @@ pub struct LostFrames {
     pub frames: u32,
     /// The network messages they carried.
     pub messages: u32,
-    /// The bytes of the frames the wire never took, their framing among them.
+    /// The bytes of those messages the wire never took, their framing among them: none of a part of a
+    /// message that is not counted here.
     pub bytes: u64,
     /// How many of them are data, not a declaration or an interest.
     #[cfg(feature = "link-loss-detail")]
@@ -2310,18 +2371,27 @@ impl LostFrames {
     };
 
     /// One frame more, which carried `carried` and of which `left` bytes were not written, unless its
-    /// sender answers for it or it carried nothing of a message.
-    pub(crate) fn add(&mut self, carried: Carried, left: usize) {
+    /// sender answers for it or it carried nothing of a message. `behind` is what the frames still held
+    /// behind it carry, oldest first ([`Carried::is_counted`]).
+    pub(crate) fn add(
+        &mut self,
+        carried: Carried,
+        left: usize,
+        behind: impl IntoIterator<Item = Carried>,
+    ) {
         if carried == Carried::ANSWERED || carried == Carried::NONE {
             return;
         }
-        let messages = match carried.counts[0] {
-            Carried::PART => 0,
-            messages => u32::from(messages),
+        let messages = match carried.of_chain() {
+            Some((place, _)) => u32::from(place == ChainPlace::Last),
+            None if carried.counts[0] == Carried::NO_MESSAGE => 0,
+            None => u32::from(carried.counts[0]),
         };
         self.frames = self.frames.saturating_add(1);
         self.messages = self.messages.saturating_add(messages);
-        self.bytes = self.bytes.saturating_add(left as u64);
+        if carried.is_counted(behind) {
+            self.bytes = self.bytes.saturating_add(left as u64);
+        }
         #[cfg(feature = "link-loss-detail")]
         {
             self.framed_data = self
