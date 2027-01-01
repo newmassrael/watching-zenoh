@@ -998,8 +998,10 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/time_range.rs` | S6, S10 | |
 | `crates/wz-heap/src/atomic.rs` | excluded: test | The crate's names for the atomics of the words threads share with no lock: `core`'s, or the model checker's (`wz-host-sync`) in a test build with `model`, re-exported; no logic of its own. |
 | `crates/wz-heap/src/block.rs` | S9 | |
+| `crates/wz-heap/src/capacity.rs` | S9 | |
 | `crates/wz-heap/src/chunks.rs` | S3 | |
 | `crates/wz-heap/src/chunks/shared.rs` | S3 | |
+| `crates/wz-heap/src/forms.rs` | S9 | |
 | `crates/wz-heap/src/kept.rs` | S9 | |
 | `crates/wz-heap/src/late_commit.rs` | S3 | |
 | `crates/wz-heap/src/lib.rs` | S9 | |
@@ -1008,6 +1010,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-heap/src/tlsf/replay.rs` | excluded: test | The measurement of replacement PA's first step, compiled only in the crate's tests (`#[cfg(test)] mod replay;`): zenoh-pico's test programs' allocation patterns replayed through the allocator's shapes and a buddy baseline. |
 | `crates/wz-heap/src/tlsf/spans.rs` | S3 | |
 | `crates/wz-heap/src/tlsf/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-heap/src/write_fields.rs` | S3 | |
 | `crates/wz-host-file/src/lib.rs` | S9 | |
 | `crates/wz-host-net/src/lib.rs` | S9 | |
 | `crates/wz-host-net/src/link_interfaces.rs` | S9 | |
@@ -2022,7 +2025,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/wireexpr_resolve.rs` | S1, S2 | |
 | `crates/wz-session-core/src/wrapping_ticks.rs` | S1 | |
 | `crates/wz-session-core/src/write_failure.rs` | S1 | |
-| `crates/wz-session-core/src/write_fields.rs` | S3 | |
 | `crates/wz-session-core/src/ws_link.rs` | S1 | |
 | `crates/wz-session-core/src/ws_link/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/wz_root.rs` | S3 | |

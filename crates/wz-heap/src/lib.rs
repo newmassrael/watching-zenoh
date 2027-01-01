@@ -17,7 +17,10 @@
 //! no heap and answers no block.
 //!
 //! A value shared by a count of its holders ([`kept`]) lies in such a block, or in memory that is
-//! itself kept by a count, and the last holder gives it back.
+//! itself kept by a count, and the last holder gives it back. A sequence, a text or a box of `alloc`
+//! is made and grown by asking first ([`heap_rows`], [`heap_box`], [`push_heap_bytes`]), a full heap
+//! answered as a value ([`CapacityFull`]), and a value too large for a frame is written field by
+//! field where it is kept (`write_fields!`).
 //!
 //! Beside the pair lies the one form every pool of fixed blocks takes ([`chunks`]), and the
 //! account of a block whose pages are committed as its owner first reaches them ([`late_commit`]),
@@ -36,13 +39,23 @@ extern crate std;
 
 mod atomic;
 mod block;
+mod capacity;
 pub mod chunks;
+#[cfg(feature = "heap")]
+mod forms;
 #[cfg(feature = "heap")]
 pub mod kept;
 pub mod late_commit;
 pub mod tlsf;
+mod write_fields;
 
 pub use block::Block;
+pub use capacity::CapacityFull;
+#[cfg(feature = "heap")]
+pub use forms::{
+    heap_box, heap_c_string, heap_copy, heap_rows, heap_text_copy, insert_heap_row,
+    push_heap_bytes, push_heap_row, push_heap_row_or_back, push_heap_text, zeroed_bytes,
+};
 
 use core::alloc::Layout;
 use core::ptr::NonNull;
