@@ -346,6 +346,65 @@ fn a_put_kept_out_of_the_groups_place_beside_a_close_leaves_before_it_or_is_told
     }
 }
 
+/// How long a close of a member the library drives or its program does takes in all, in microseconds,
+/// beside a put of `congestion` on its group whose thread stands still after `at` of its steps for
+/// twice as long as a close may take: `None` where the put has no such step.
+fn close_beside_a_put_that_stands(
+    by_the_library: bool,
+    congestion: CongestionControl,
+    at: usize,
+) -> Option<u64> {
+    use super::super::sim::in_one_order;
+    use wz_host_sync::model::{now_ns, stand_back_after, stood_back};
+    use wz_host_sync::Parker;
+    in_one_order(move |sim| {
+        let member = filling_member_of(sim, |_| {}, |_| {});
+        if by_the_library {
+            member.driven_by_the_library();
+        }
+        scope(|threads| {
+            let own = threads.spawn(|| {
+                stand_back_after(at, 2_000 * CLOSE_US);
+                let _ = put(&member, 0xd, congestion);
+                stood_back()
+            });
+            // Until the put stands or is done.
+            Parker::new().park_timeout_ns(1);
+            let began = now_ns();
+            SessionDrive::close(&*member);
+            let took_us = (now_ns() - began) / 1_000;
+            own.join().then_some(took_us)
+        })
+    })
+}
+
+/// All a close waits for, in microseconds.
+const CLOSE_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
+
+/// A close ends within its one time wherever a thread stands still inside a put on its group: with the
+/// group's place in its hands, a lock of the session's, or none. Turned red by a wait of the close that
+/// reads no time of its own.
+#[test]
+fn a_close_ends_within_its_time_wherever_a_put_on_its_group_stands() {
+    let mut late = Vec::new();
+    for by_the_library in [false, true] {
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            let case = format!("library {by_the_library}, {congestion:?}");
+            let mut stood = 0;
+            while let Some(took_us) =
+                close_beside_a_put_that_stands(by_the_library, congestion, stood)
+            {
+                if took_us > CLOSE_US {
+                    late.push(format!("{case} {stood}: {took_us}"));
+                }
+                stood += 1;
+            }
+            assert!(stood > 0, "CONTROL: {case}: the put stood");
+        }
+    }
+    assert!(late.is_empty(), "late: {late:#?}");
+}
+
 /// A program's wait for what its session sent waits for a put laid for the group, and ends once it left.
 /// Turned red by a wait that does not read what lies laid for the group's row.
 #[cfg(feature = "send-wait")]
