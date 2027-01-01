@@ -341,7 +341,7 @@ pub(super) mod last_writes;
 mod peer_turns;
 mod row_site;
 #[cfg(feature = "send-wait")]
-mod send_wait;
+pub(super) mod send_wait;
 
 /// What a put sends the groups it reaches (`Session::put_on_group_rows`), lent to each of its passes.
 #[cfg(all(wz_face_places, feature = "group"))]
