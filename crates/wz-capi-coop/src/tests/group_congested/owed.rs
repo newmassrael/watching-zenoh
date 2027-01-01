@@ -40,6 +40,11 @@ use crate::tests::group_wire::{beacon_under, hand_in, params};
 use crate::tests::sim::each_seed;
 use crate::EngineHold;
 
+/// The JOINs a session says as it opens: the first, and those close behind it. A test that reads a
+/// group at rest begins behind the last of them.
+#[cfg(any(feature = "listen", feature = "threads"))]
+const OPENING_JOINS: usize = 1 + wz_session_core::multicast_dispatch::JOINS_BEGUN as usize;
+
 /// The group socket of member 1's stack: it takes every datagram until the one that
 /// carries the `fill_at`th declaration answering `interest` (from 1; none at `0`), which
 /// fills it, and takes none while it is full, answering would-block.
@@ -220,15 +225,25 @@ fn a_keep_alive_the_socket_refuses_leaves_as_a_join_by_the_next_step() {
         let member = turns
             .open_links_under(links, config, policy)
             .expect("the member joins");
-        assert_eq!(network.beacons_of(1), 1, "CONTROL: the open sent its JOIN");
+        turns.until("the JOINs of the open", || {
+            network.beacons_of(1) == OPENING_JOINS
+        });
         gate.full.store(true, SeqCst);
         turns.until("the socket to refuse a KeepAlive", || {
             gate.kept_silent.load(SeqCst) > 0
         });
-        assert_eq!(network.beacons_of(1), 1, "CONTROL: no JOIN left meanwhile");
+        assert_eq!(
+            network.beacons_of(1),
+            OPENING_JOINS,
+            "CONTROL: no JOIN left meanwhile"
+        );
         writable(&gate, &transport);
         turns.turn();
-        assert_eq!(network.beacons_of(1), 2, "the JOIN owed for the KeepAlive");
+        assert_eq!(
+            network.beacons_of(1),
+            OPENING_JOINS + 1,
+            "the JOIN owed for the KeepAlive"
+        );
         SessionDrive::close(&*member);
     });
 }
@@ -265,6 +280,9 @@ fn a_group_whose_stack_is_full_is_due_no_step_until_it_has_room() {
         let member = turns
             .open_links_under(links, config, policy)
             .expect("the member joins");
+        turns.until("the JOINs of the open", || {
+            network.beacons_of(1) == OPENING_JOINS
+        });
         for _ in 0..2 {
             turns.turn();
         }
