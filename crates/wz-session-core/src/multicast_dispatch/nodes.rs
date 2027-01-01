@@ -742,21 +742,30 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let row = if let Some(row) = found {
             row
         } else {
-            // A full table hears a node at the address it is met at: the one it was heard from least
-            // lately makes room, once nothing is left to refuse the JOIN for.
-            if let Some(leaves) = leaves {
-                let gone = self.departs(
-                    leaves,
-                    MulticastPeerLostReason::Replaced,
-                    Departs::Moves,
-                    now_ms,
-                    on_evict,
-                );
-                (met.left, met.gone) = (gone.lost, gone.duties);
-            }
             // The row of the address itself, where its last member's leave is told already.
             let own = here.filter(|row| self.peers.get(*row).is_some_and(PeerSlot::is_free));
-            let Some(row) = own.or_else(|| self.free_row(now_ms, known, room)) else {
+            let mut row = own.or_else(|| self.free_row(now_ms, known, room));
+            // A full table hears a node at the address it is met at: the one it was heard from least
+            // lately makes room, once nothing is left to refuse the JOIN for. Its row is room once its
+            // leave is told, so without another the node keeps the only address it stands at.
+            if let Some(leaves) = leaves {
+                let told = self
+                    .peers
+                    .get(leaves)
+                    .is_some_and(|slot| !slot.told.holds());
+                row = row.or(told.then_some(leaves));
+                if row.is_some() || known.is_some_and(|home| self.stands_beside(home, leaves)) {
+                    let gone = self.departs(
+                        leaves,
+                        MulticastPeerLostReason::Replaced,
+                        Departs::Moves,
+                        now_ms,
+                        on_evict,
+                    );
+                    (met.left, met.gone) = (gone.lost, gone.duties);
+                }
+            }
+            let Some(row) = row else {
                 self.count_refusal();
                 met.outcome = JoinOutcome::Refused(JoinRefuse::PeerTableFull);
                 return met;
@@ -893,25 +902,20 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// The row the node `zid` was heard from least lately of those it stands at: `None` of one that stands
-    /// at none, or whose row is kept for what is still to be told of it.
+    /// at none.
     pub(super) fn heard_first_at(&self, zid: &SessionZid) -> Option<usize> {
-        self.first_heard(self.home_of(zid)?, |slot| !slot.told.holds())
+        self.first_heard(self.home_of(zid)?)
     }
 
     /// The row whose lease is over first of those the node of row `row`, which stands there, stands at.
     pub(super) fn fell_first(&self, row: usize) -> usize {
-        let first = self
-            .home_at(row)
-            .and_then(|at| self.first_heard(at, |_| true));
+        let first = self.home_at(row).and_then(|at| self.first_heard(at));
         first.unwrap_or(row)
     }
 
-    /// Of the rows the node of seat `home` stands at the one whose lease is over first, where `which`
-    /// holds of it.
-    fn first_heard(&self, home: usize, which: impl Fn(&PeerSlot<W>) -> bool) -> Option<usize> {
-        let rows = self
-            .rows_of(home)
-            .filter(|(_, slot)| slot.stands() && which(slot));
+    /// Of the rows the node of seat `home` stands at the one whose lease is over first.
+    fn first_heard(&self, home: usize) -> Option<usize> {
+        let rows = self.rows_of(home).filter(|(_, slot)| slot.stands());
         rows.min_by_key(|(_, slot)| slot.rx.lapse_due_ms())
             .map(|(at, _)| at)
     }
