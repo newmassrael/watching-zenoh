@@ -58,7 +58,7 @@ impl FaceKeyForm {
     pub(super) fn of(keys: Option<LinkKeys>, peer_is_router: bool) -> Self {
         let shared = keys
             .as_ref()
-            .is_some_and(|keys| keys.naming() == KeyNaming::Shared);
+            .is_some_and(|keys| keys.naming() == KeyNaming(KeyWireForm::Shared));
         let may_hold = keys.as_ref().is_some_and(LinkKeys::may_hold);
         let unheard = keys.as_ref().is_some_and(LinkKeys::reads_while_whole);
         let ids = keys.and_then(|keys| keys.ids().cloned());
