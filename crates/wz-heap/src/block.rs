@@ -41,11 +41,29 @@ impl<T> Block<T> {
         })
     }
 
-    /// A block for a `T` yet to be written there: how a value too long for the frame of its maker is
-    /// made. `None` where no block is given.
-    pub fn try_uninit() -> Option<Block<MaybeUninit<T>>> {
-        Some(Block {
+    /// The value `write` writes in a block of its own, where it stays: how one too long for the frame
+    /// of its maker is made. `None`, `write` not run, where no block is given. `write` answers the
+    /// value it wrote, as [`MaybeUninit::write`] does; a block whose own value it did not answer is
+    /// given back, what was written there not dropped.
+    // In line: what `write` holds is written from the maker's frame, and not copied to one of its own.
+    #[inline(always)]
+    pub fn try_written(
+        write: impl for<'a> FnOnce(&'a mut MaybeUninit<T>) -> &'a mut T,
+    ) -> Option<Self> {
+        // The address of a value of no bytes says nothing of whether one was made.
+        const { assert!(size_of::<T>() != 0) };
+        let mut room = Block {
             at: Block::<MaybeUninit<T>>::take(false)?,
+            _owns: PhantomData,
+        };
+        let written: *const T = write(&mut room);
+        if !core::ptr::eq(written, room.as_ptr()) {
+            return None;
+        }
+        Some(Self {
+            // A whole `T`: a `&mut T` at the block's own address, answered out of the one borrow of
+            // the block, is of the value there, and no safe code makes one of a `T` not written.
+            at: Block::into_raw(room).cast(),
             _owns: PhantomData,
         })
     }
@@ -69,19 +87,6 @@ impl<T> Block<T> {
             return Some(NonNull::dangling());
         }
         take_block(layout, zeroed).map(NonNull::cast)
-    }
-}
-
-impl<T> Block<MaybeUninit<T>> {
-    /// The block of the value written in it since.
-    ///
-    /// # Safety
-    /// A whole `T` was written in the block.
-    pub unsafe fn assume_init(self) -> Block<T> {
-        Block {
-            at: Self::into_raw(self).cast(),
-            _owns: PhantomData,
-        }
     }
 }
 
@@ -204,20 +209,36 @@ mod tests {
         }
     }
 
-    /// A value written in its block stays there and is dropped once with it, and a block nothing was
-    /// written in is given back with no value dropped. Turned red by a block of another place than
-    /// the one written.
+    /// A value written in its block stays there and is dropped once with it. Turned red by a block of
+    /// another place than the one written.
     #[test]
     fn a_value_written_in_its_block_is_the_blocks() {
         let drops = Rc::new(Cell::new(0));
-        drop(Block::<Counted>::try_uninit());
-        let mut room = Block::try_uninit().expect("CONTROL: the heap has room");
-        let at = core::ptr::from_ref(room.write(Counted(drops.clone())));
-        // SAFETY: written whole just above.
-        let made = unsafe { room.assume_init() };
+        let mut at = core::ptr::null();
+        let made = Block::try_written(|room| {
+            let written = room.write(Counted(drops.clone()));
+            at = core::ptr::from_ref(written);
+            written
+        })
+        .expect("CONTROL: the heap has room");
         assert!(core::ptr::eq(at, &*made));
         assert_eq!(drops.get(), 0, "CONTROL: it lives");
         drop(made);
+        assert_eq!(drops.get(), 1);
+    }
+
+    /// A block whose writer answers a value that lies elsewhere is no block of a value: it is given back
+    /// and the other value is left alone. Turned red by a block handed out on the writer's word.
+    #[test]
+    fn a_block_its_writer_answered_another_value_for_is_given_back() {
+        let drops = Rc::new(Cell::new(0));
+        let other = std::boxed::Box::into_raw(std::boxed::Box::new(Counted(drops.clone())));
+        // SAFETY: the box's value, which nothing else reaches until the box is made of it again.
+        let made = Block::try_written(|_| unsafe { &mut *other });
+        assert!(made.is_none());
+        assert_eq!(drops.get(), 0, "the other value stands");
+        // SAFETY: the pointer the box was made into, made one again once.
+        drop(unsafe { std::boxed::Box::from_raw(other) });
         assert_eq!(drops.get(), 1);
     }
 
