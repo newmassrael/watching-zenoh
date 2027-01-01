@@ -846,6 +846,21 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * listens is stated by its zid in the config's document (zext/key-ids/holders,
  * zext_config_set_key_ids).
  *
+ * A session keeps the tokens the members of its group declare. A member whose
+ * first JOIN heard says that it sent nothing yet is read as one that has said
+ * nothing and holds no token: the session makes no ask of its own for those that
+ * stand there, and hears each as the member declares it. A node that begins again
+ * is such a member.
+ *
+ * What a member may have said unheard the session asks the group for. Where
+ * several members have the same to ask at one time, one that hears another's ask
+ * takes it as its own and does not ask again: an answer goes to the whole group.
+ *
+ * An ask for the tokens that stand declares its key under a number of the
+ * session's that no list of keys holds, 65535 where that is free, names it by
+ * that number and takes the number back, in one frame. So a member may see a key
+ * declared and taken back that no program of the session declared.
+ *
  * What a row states of its group. The struct is sized by the program,
  * struct_size first, and zero is every member's default: the session's
  * loopback, every member MAX_GROUP_MEMBERS admits, and the session's multicast
@@ -1265,14 +1280,18 @@ typedef struct zext_session_counts_t {
                                 - a reply on a key its get does not ask for, or
                                   on a text that is no key expression, to a get
                                   that takes the replies on its own key alone;
-                                - a kind the library does not read, with what
+                                - a kind the protocol assigns and the library
+                                  does not read, with what
                                   followed it in its frame, one for all of it;
                                 - a put or a delete on a text that is no key
                                   expression, as "a//b": no subscriber meets it;
-                                - one that does not decode, of a group's member
+                                - one that does not decode, or whose id the
+                                  protocol assigns to no message (0x08 to 0x18),
+                                  of a group's member
                                   or sent in fragments, with what followed it,
-                                  one for all of it (in a link's frame it ends
-                                  the link, and is not counted).
+                                  one for all of it (in a link's frame what came
+                                  before it is handed on, and it ends
+                                  the link and is not counted).
                                 NOT counted: what the program's own settings
                                 leave out (a reply a get's consolidation leaves
                                 out, what an access rule or a filter refuses); a

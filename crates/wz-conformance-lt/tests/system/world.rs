@@ -9,8 +9,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use sce_rust_runtime::test::Crossing;
-use wz_conformance_lt::adapter::Environment;
+use sce_rust_runtime::test::{Crossing, SystemAdapter, TestSystemFailure};
+use wz_conformance_lt::adapter::{Environment, LiveAdapter};
 use wz_conformance_lt::cancel::Cancel;
 use wz_conformance_lt::clock::Clock;
 use wz_conformance_lt::stream_link::{Framing, Heard, HeardBy, StreamLink};
@@ -38,6 +38,23 @@ pub fn environment(tap: Option<Arc<dyn Tap>>) -> Environment {
         tap,
         ..Environment::on(Still, FOR_EVER, FOR_EVER)
     }
+}
+
+/// An adapter of no port yet in `environment`, which a run has started.
+pub fn started(environment: Environment) -> LiveAdapter {
+    let mut adapter = LiveAdapter::new(environment);
+    adapter.start().expect("a start with nothing found");
+    adapter
+}
+
+/// Close `adapter` as the run does last.
+pub fn closed(adapter: LiveAdapter) -> Result<(), TestSystemFailure> {
+    Box::new(adapter).close()
+}
+
+/// The failure `answered` is, in words.
+pub fn said(answered: Result<(), TestSystemFailure>) -> String {
+    answered.expect_err("a failure").to_string()
 }
 
 /// A listener on a port of the kernel's choice, and its address.

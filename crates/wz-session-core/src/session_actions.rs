@@ -7194,8 +7194,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.send_close_bytes(reason, self.close_scope_is_session(), by.message());
     }
 
-    /// Whether this session asks the peer of this link, ahead of its Close, whether it read all it was
-    /// sent (`close-confirm`), read alike by whoever writes the link and by its reader. It asks a peer that dialled
+    /// Whether a session that asks at its links' ends (`close-confirm`) asks the peer of this link,
+    /// ahead of its Close, whether it read all it was sent: settled once, as the link is told its end
+    /// (`Self::tell_end`), and remembered by the link the question goes through. It asks a peer that dialled
     /// it over a stream, whose program may keep its socket past its session, and so never end the
     /// stream, as zenoh-pico's does (`vendor/zenoh-pico/src/transport/peer.c` @
     /// `if (src->_owns_socket) {`); not a router or a client, whose link is its session's, nor one
@@ -7203,12 +7204,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(wz_close_asks)]
     #[inline(never)]
     fn asks_at_end(&self) -> bool {
-        use crate::policy::CloseConfirm;
         /// A peer's role as its INIT says it ([`Self::peer_whatami_wire`]).
         const PEER: u8 = 1;
-        let asks = self.params.policy.close_confirm() == CloseConfirm::Query
-            && self.params.tx_queue.tells_its_end
-            && self.link_accepted()
+        let asks = self.link_accepted()
             && self.peer_whatami_wire() == Some(PEER)
             && self.link_kind().is_some_and(|kind| kind.is_streamed())
             && self.request_id_bits() == crate::wire_id::RequestIdBits::Wide;
@@ -7219,8 +7217,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         asks
     }
 
-    /// What this session asks the peer of this link ahead of its Close, to learn that the peer read
-    /// all it was sent: `None` where it asks nothing (`Self::asks_at_end`).
+    /// What this session asks the peer of a link it asks ahead of the link's Close (`Self::asks_at_end`),
+    /// to learn that the peer read all it was sent: for the turns of a link that says it was asked
+    /// through. `None` in a build that asks none.
     ///
     /// For a caller that holds the link's send place, whose count its number is read of: alike
     /// however often it is asked for once the link was told its end ([`Self::tell_link_end`]), so a
@@ -7249,9 +7248,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// held.
     #[cfg(wz_close_asks)]
     pub fn answer_awaited(&self) -> Option<crate::close_confirm::CloseAnswer> {
-        if !self.asks_at_end() {
-            return None;
-        }
         crate::close_confirm::CloseAnswer::of(&self.params.zid)
     }
 
@@ -7262,7 +7258,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         None
     }
 
-    /// Hand this link its question ([`Self::end_question`]), if any, ahead of its Close and behind all
+    /// Hand this link its question ([`Self::end_question`]) ahead of its Close and behind all
     /// it holds, as the Close is handed over: a link with no room for it keeps it as it keeps a Close.
     #[cfg(wz_close_asks)]
     fn ask_at_end(&self) {
@@ -22162,8 +22158,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = asks;
         #[cfg(feature = "codec-close")]
         if self.params.tx_queue.tells_its_end {
+            // The policy ahead of the rest, and here alone: a close that only waits pays for no more of
+            // the question than this, and for nothing where the build fixes the value.
             #[cfg(wz_close_asks)]
-            if asks {
+            if asks
+                && self.params.policy.close_confirm() == crate::policy::CloseConfirm::Query
+                && self.asks_at_end()
+            {
                 return self.close_here(ClosedBy::ToldAsking, reason as u8);
             }
             return self.close_here(ClosedBy::Told, reason as u8);

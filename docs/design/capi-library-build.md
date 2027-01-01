@@ -97,9 +97,12 @@ library's own compile (the link's outputs, its map and its order) take the same 
 list is made again; `build_path_independence.py --check` holds both. The C of the library is mapped by
 the directories of the same list: by `-ffile-prefix-map`, and by MSVC's `cl` with
 `/experimental:deterministic` and `/pathmap` (`wz_cdylib_build::target_c_path_map_flags`; measured with
-`cl` 19.52, x64 and x86). A `cl` that does not know them warns (D9002) and maps nothing; its objects
-name the build's directories, so the build script refuses the library it made and the build stops
-(`names_by_token`), and nothing depending on the directory is shipped. The flag reaches every crate
+`cl` 19.52, x64 and x86). No two of `cl`'s maps hold one path: given the target directory's before and
+after the checkout's around it, `cl` 19.52 named the objects by the checkout's, so the trees the C is
+compiled from are mapped in place of the checkout. A `cl` that does not know the options warns (D9002)
+and maps nothing; its objects name the build's directories, so the build script refuses the library it
+made and the build stops (`names_by_token`, which says the bytes it read), and nothing depending on the
+directory is shipped. The flag reaches every crate
 of the library through a configuration file the generator writes beside it
 (`target.'cfg(all())'.rustflags`, joined by cargo with the tables of `capi-nostd.toml`; with
 `--target` it does not reach the build scripts, which are not in the library), or, in the size gate, after the

@@ -163,7 +163,16 @@ impl Pair {
 }
 
 impl SystemAdapter for Pair {
-    fn send(&mut self, system_port: &str, crossing: &Crossing, now: Instant) {
+    fn start(&mut self) -> Result<RunsOn, TestSystemFailure> {
+        self.node.start()
+    }
+
+    fn send(
+        &mut self,
+        system_port: &str,
+        crossing: &Crossing,
+        now: Instant,
+    ) -> Result<(), TestSystemFailure> {
         let Some(from) = LINKS.iter().position(|link| *link == system_port) else {
             return self.node.send(system_port, crossing, now);
         };
@@ -171,13 +180,21 @@ impl SystemAdapter for Pair {
             panic!("a message of a codec crosses as its octets");
         };
         self.receives(from, &octets[2..], now);
+        Ok(())
     }
 
-    fn next_input(&self) -> Option<Instant> {
-        self.node.next_input()
+    fn next_input(&mut self, until: Option<Instant>) -> Result<Option<Instant>, TestSystemFailure> {
+        self.node.next_input(until)
     }
 
-    fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
+    fn take_inputs_due(
+        &mut self,
+        now: Instant,
+    ) -> Result<Vec<(String, Crossing)>, TestSystemFailure> {
         self.node.take_inputs_due(now)
+    }
+
+    fn close(self: Box<Self>) -> Result<(), TestSystemFailure> {
+        Ok(())
     }
 }

@@ -268,7 +268,7 @@ fn main() {
     let object = format!("{out}/small.o");
     run(Command::new("cc")
         .args(["-g", "-fPIC", "-c", "csrc/small.c", "-o", &object])
-        .args(wz_cdylib_build::target_c_path_map_flags()));
+        .args(wz_cdylib_build::target_c_path_map_flags(&[])));
     run(Command::new("ar").args(["rcsD", &format!("{out}/libsmall.a"), &object]));
     println!("cargo:rustc-link-search=native={out}");
     println!("cargo:rustc-link-lib=static=small");

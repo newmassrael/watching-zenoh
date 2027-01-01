@@ -5,6 +5,10 @@
 //! (`close-confirm`): a query on a key no program is handed, whose Final the peer sends once it read
 //! the query, and so all that went before it on the stream.
 //!
+//! A session settles whether it asks once, as it tells a link its end, and the link remembers that it was
+//! asked through: its turns alone say when the question or its answer is needed
+//! (`CloseTurn::Asks` in `wz-runtime-coop`), so a close that asks nothing pays for none of it.
+//!
 //! The question is made of what the session holds, so no link keeps any of it. It has two halves, each
 //! of whoever may read what it is made of: its number is the next of the link's frames, read under the
 //! link's send place by who writes it, and the id its answer names is made of the session's zid alone,
@@ -57,9 +61,16 @@ impl CloseQuestion {
     /// its key under no id, and its query's header.
     pub const MAX_BYTES: usize = 1 + 10 + 1 + 5 + 2 + crate::wz_root::CLOSE_KEY.len() + 1;
 
-    /// Whether `len` bytes are no more than a question takes.
+    /// Whether a session of the build may ask: one whose domain of `close-confirm` holds `query`.
+    pub const MAY_ASK: bool = {
+        use crate::policy::CloseConfirm;
+        <CloseConfirm as crate::policy_binding::PolicyValue>::DOMAIN
+            .contains_index(CloseConfirm::Query as usize)
+    };
+
+    /// Whether `len` bytes are no more than a question takes, in a build that asks.
     pub const fn takes(len: usize) -> bool {
-        len <= Self::MAX_BYTES
+        Self::MAY_ASK && len <= Self::MAX_BYTES
     }
 
     /// The question answered by `answer`, in the frame numbered `sn`.
@@ -268,6 +279,9 @@ impl AnswerScan {
 impl CloseQuestion {
     /// The most bytes a question takes: none.
     pub const MAX_BYTES: usize = 0;
+
+    /// No session of the build asks.
+    pub const MAY_ASK: bool = false;
 
     /// No question takes `_len` bytes.
     pub const fn takes(_len: usize) -> bool {
