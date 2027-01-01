@@ -14320,7 +14320,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let written = crate::multicast_join::encode_join_into_slice(params, &next, beacon);
         written
             .ok()
-            .and_then(|len| datagram.get(..ahead.len() + len))
+            .and_then(|len| datagram.get(..ahead.len().saturating_add(len)))
             .is_some_and(|join| {
                 route.send_unframed(
                     join,
