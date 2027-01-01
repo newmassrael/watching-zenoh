@@ -759,6 +759,89 @@ fn a_droppable_put_a_full_stream_cuts_returns_in_its_wait_and_its_rest_leaves_as
     });
 }
 
+/// A droppable chain of fragments put into a stream that takes part of its first and then nothing:
+/// the session, its peer, and what the cut write was offered and took.
+#[cfg(not(wz_runtime_link_owes))]
+fn cut_chain(sim: &Sim, cut: usize) -> (StandIn, EngineHold<IpEngine>, (usize, usize)) {
+    let peer = stand_in(sim, STAND_IN_AT, ROUTER_ZID);
+    let publisher = publisher(sim);
+    sim.rest(&publisher);
+    sim.cut_the_next_write(STAND_IN_AT, cut);
+    let chain = payload(8, 0, CHAIN);
+    let options = put(CongestionControl::Drop);
+    let refused = publisher.publish_on_wire_all(KEY, &WireKey::literal(), &chain, &options);
+    assert!(refused.is_err(), "CONTROL: the chain found no room");
+    assert_one_write_cut(sim, cut);
+    (peer, publisher, sim.cut_writes()[0])
+}
+
+/// The rest of a fragment a full stream cut, of a droppable chain no more of which is sent, leaves by
+/// the session's next step once the peer reads again: no send is made and no KeepAlive is due, as the
+/// clock stands still. What leaves is read off the next write of the stream, cut in its turn. CONTROL:
+/// the chain is refused, one write of it cut. Turned red by a read that leaves the rest to the link's
+/// next send or KeepAlive (`Session::write_rest_on`).
+#[cfg(not(wz_runtime_link_owes))]
+#[test]
+fn the_rest_of_a_cut_chain_leaves_without_a_keep_alive_or_a_send() {
+    each_seed(|seed| {
+        for cut in CUTS {
+            let sim = Sim::new(seed);
+            let (_peer, publisher, (offered, took)) = cut_chain(&sim, cut);
+            let read_again_us = sim.clock().now_us();
+            room_again(STAND_IN_AT);
+            sim.cut_the_next_write(STAND_IN_AT, 1);
+            for _ in 0..3 {
+                assert!(SessionDrive::step_once(&*publisher, 0).is_ok());
+            }
+            assert_eq!(sim.clock().now_us(), read_again_us, "CONTROL: no time");
+            assert_eq!(
+                sim.cut_writes()[1..],
+                [(offered - took, 1)],
+                "(cut {cut}) the session's step writes the rest of the fragment on"
+            );
+            // The session ends with room for its Close.
+            room_again(STAND_IN_AT);
+            sim.rest(&publisher);
+        }
+    });
+}
+
+/// The puts behind a droppable chain a full stream cut go out once the peer reads again: a blocking one
+/// made before it reads waits for it, and a droppable one and a chain behind that find room, each heard
+/// whole. CONTROL: the chain is refused, one write of it cut. Turned red by a cut frame whose write
+/// spends the link's wait for every send behind it (`RoomFound::note_spent` in
+/// `StreamFlow::write_waiting`).
+#[cfg(not(wz_runtime_link_owes))]
+#[test]
+fn the_puts_behind_a_cut_chain_go_out_once_the_peer_reads_again() {
+    each_seed(|seed| {
+        for cut in CUTS {
+            let sim = Sim::new(seed);
+            let (peer, publisher, _) = cut_chain(&sim, cut);
+            sim.room_again_at(STAND_IN_AT, sim.clock().now_us() + READS_AGAIN_US);
+            let puts = [
+                (payload(8, 1, PAYLOAD), CongestionControl::Block),
+                (payload(8, 2, PAYLOAD), CongestionControl::Drop),
+                (payload(8, 3, CHAIN), CongestionControl::Block),
+            ];
+            let sent = puts.each_ref().map(|(payload, congestion)| {
+                let options = put(*congestion);
+                publisher
+                    .publish_on_wire_all(KEY, &WireKey::literal(), payload, &options)
+                    .is_ok()
+            });
+            assert_eq!(sent, [true; 3], "(cut {cut}) every put behind is sent");
+            sim.rest(&publisher);
+            assert_heard(
+                &heard(&peer),
+                &puts.map(|(payload, _)| payload),
+                &format!("(cut {cut}) the peer hears every put behind, whole"),
+            );
+            assert!(!peer.ended(), "(cut {cut}) the peer's session ended");
+        }
+    });
+}
+
 /// The bytes of a put made into a batch window: three of them are one batch, longer than every cut
 /// of [`CUTS`].
 const WINDOWED: usize = 250;
