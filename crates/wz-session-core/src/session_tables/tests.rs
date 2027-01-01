@@ -7422,6 +7422,46 @@ fn the_tokens_of_a_peers_tables_take_one_call_or_are_left_to_the_one_that_runs()
     assert!(matches!(tables.begin_tokens(get), AnswerPlace::Unneeded));
 }
 
+/// The tokens left to a call are handed though another call of the snapshot began as that one ended,
+/// before its maker looked for them: the second is told to look as it ends. Turned red by a look that
+/// passes over a snapshot whose call runs and tells that call nothing (`SessionTables::next_tokens_left`):
+/// the leg they are owed on then ends by the get's deadline alone.
+#[cfg(all(feature = "storage-profile", feature = "liveliness-get"))]
+#[test]
+fn the_tokens_left_to_a_call_outlive_the_next_call_that_began_before_they_were_looked_for() {
+    use crate::row_callback::Finish;
+    let mut tables = keys_open(latched_tables());
+    let get = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Snapshot,
+                accept: ReplyAcceptance::Unjudged("k"),
+                mode: ConsolidationMode::None,
+                deadline: u64::MAX,
+            },
+            latched(1),
+        )
+        .expect("a snapshot's row")
+        .handle;
+    for at in [ASKED_AT, ASKED_AT + 1] {
+        assert!(tables.owe_leg(get, at, crate::get_legs::LegOwes::Final));
+    }
+    let first = tables.begin_reply(get).expect("a peer's answer");
+    assert!(matches!(tables.begin_tokens(get), AnswerPlace::Full));
+    // SAFETY: the tables were not moved while the call ran.
+    assert_eq!(unsafe { first.finish() }, Finish::Again);
+    let second = tables.begin_reply(get).expect("another peer's");
+    assert_eq!(tables.next_tokens_left(), None, "beside the second");
+    assert_eq!(tables.answer_leg(get, ASKED_AT), Some(LegEnded::Owed));
+    // SAFETY: as above.
+    assert_eq!(unsafe { second.finish() }, Finish::Again, "told of them");
+    assert_eq!(tables.next_tokens_left().map(|(_, left)| left), Some(get));
+    assert_eq!(
+        tables.left_tokens_over(get, &[1 << (ASKED_AT + 1)]),
+        Some(LegEnded::Over)
+    );
+}
+
 /// A get is told at its end that a reply was lost where a face that owes it an answer lost one, and is
 /// not where that was no answer to it: of another kind, or of a face it was not asked of, or one that
 /// ended its answer already; and so is one asked under a narrow id. Turned red by a loss that asks
