@@ -244,7 +244,14 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * holds one that may not: it is dropped itself, and the window stays as it was.
  * zp_batch_flush and zp_batch_stop answer as a put of what the window holds
  * would, so not 0 where the host refused it or its wait ran out, except where
- * such a put is answered as sent all the same.
+ * such a put is answered as sent all the same. Not 0 says that some of it was
+ * given up, which never leaves and is counted lost once: another peer, or a batch
+ * of the window that left before, may have been heard. What a stream's link still
+ * holds of it as that wait ends leaves later, once the peer reads: they answer 0,
+ * and it is counted lost if the link or the session ends first. In a callback,
+ * which waits for no room, a window that holds a message that may not be dropped
+ * stays where it finds none: they answer 0, and it leaves ahead of the next
+ * message or by z_close.
  * Over udp/ a peer's Close says nothing of which session it ends, as zenoh's and
  * zenoh-pico's do not, so one the network brings late ends a later session of
  * the same two addresses. A dial takes another port each time, so only an

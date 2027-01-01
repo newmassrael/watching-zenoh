@@ -104,6 +104,12 @@ pub enum CloseTurn {
         /// When the link's close gives up, unless its stack takes bytes first.
         due_us: u64,
     },
+    /// As [`Self::Owes`], of a link no turn of whose close reads its peer, a datagram socket's: what
+    /// that one sends stays with the stack, so a wait for it would end at once each time.
+    OwesUnheard {
+        /// As of [`Self::Owes`].
+        due_us: u64,
+    },
     /// The link wrote all it held and its stream's sending half has ended; its reader reads and
     /// lets go of what its peer still sends until the peer's end of the stream, or until the link's
     /// stack holds nothing more for the peer and the peer was silent for longer than a live one is
@@ -160,6 +166,21 @@ pub struct CloseClock {
     now_us: u64,
 }
 
+/// How many times in the lease a peer said the close that waits for it looks whether it was silent for
+/// all of it: nothing tells of a byte the peer's stack took, so each look hears of those since the one
+/// before, and a peer that falls silent is waited for at most that part of its lease past it.
+const SILENCE_LOOKS: u64 = 64;
+
+/// How long a close may rest without hearing of a peer that is given `silence_us` to be silent in.
+pub const fn hears_within_us(silence_us: u64) -> u64 {
+    let us = silence_us / SILENCE_LOOKS;
+    if us < CloseClock::TICK_US {
+        CloseClock::TICK_US
+    } else {
+        us
+    }
+}
+
 impl CloseClock {
     /// The least a wait between two turns counts: a millisecond, the shortest wait a platform
     /// that counts in milliseconds makes, as a look is.
@@ -198,7 +219,54 @@ impl CloseClock {
     /// told by that clock alone, and a wait that ends at once each time still ends the close.
     #[inline]
     pub fn waited(&mut self, bound_us: u64) {
-        self.stood_us = self.stood_us.saturating_add(bound_us.max(Self::TICK_US));
+        self.stood(bound_us.max(Self::TICK_US));
+    }
+
+    /// `us` passed since the last reading that the clock under this one may not have told.
+    fn stood(&mut self, us: u64) {
+        self.stood_us = self.stood_us.saturating_add(us);
+    }
+}
+
+/// The [`CloseClock`] of a close that rests until something comes: while the clock under it stands
+/// still it goes by what the rests took on the host's, since one that something ended says by its bound
+/// nothing of that. Counted a tick each instead, a peer that speaks without pause would have the close
+/// give up on it while it lives, and one that takes a little now and then would hold it for many times
+/// what it is given. Of a host that tells no time each such rest is counted so: no program moves the
+/// clock of such an image.
+pub struct RestClock {
+    clock: CloseClock,
+    host_us: fn() -> Option<u64>,
+    /// The host's time as the last rest was counted.
+    counted_us: Option<u64>,
+}
+
+impl RestClock {
+    /// The clock of a close whose first turn is made as the clock under it reads `clock_us`, on a host
+    /// whose time `host_us` tells, where it does.
+    pub fn begun_at(clock_us: u64, host_us: fn() -> Option<u64>) -> Self {
+        Self {
+            clock: CloseClock::begun_at(clock_us),
+            host_us,
+            counted_us: host_us(),
+        }
+    }
+
+    /// [`CloseClock::at`].
+    pub fn at(&mut self, clock_us: u64) -> u64 {
+        self.clock.at(clock_us)
+    }
+
+    /// A rest bounded at `bound_us` ended, something having come where `came`.
+    #[inline(never)]
+    pub fn rested(&mut self, bound_us: u64, came: bool) {
+        let now_us = (self.host_us)();
+        match (self.counted_us, now_us) {
+            // With what the turn before the rest took.
+            (Some(counted_us), Some(now_us)) => self.clock.stood(now_us.saturating_sub(counted_us)),
+            _ => self.clock.waited(if came { 0 } else { bound_us }),
+        }
+        self.counted_us = now_us;
     }
 }
 

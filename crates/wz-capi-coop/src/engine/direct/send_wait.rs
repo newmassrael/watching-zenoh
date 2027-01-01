@@ -122,7 +122,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Write what the program's open batch holds, the batch left open, where it opened one.
     fn send_open_batch(&self) {
-        if !self.batching.load(Ordering::SeqCst) {
+        if self.batching.load(Ordering::SeqCst) == 0 {
             return;
         }
         let step = wz_capi_port::BatchStep::Flush;

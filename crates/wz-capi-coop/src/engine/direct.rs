@@ -8101,12 +8101,18 @@ impl HoldersWait {
     }
 
     /// No wait for a place: each is tried.
+    #[cfg(wz_close_waits_place)]
     pub(crate) const fn none() -> Self {
         Self {
-            #[cfg(wz_close_waits_place)]
             waits: false,
             ..Self::new()
         }
+    }
+
+    /// No wait for a place: where no close waits for one, the wait holds nothing to say so.
+    #[cfg(not(wz_close_waits_place))]
+    pub(crate) const fn none() -> Self {
+        Self::new()
     }
 
     /// The waits of a close that begins as the session's clock reads `clock_us` and is given
@@ -20847,8 +20853,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The turn of each link the drain left owing (`Session::drain_links`), and of what the session
     /// keeps behind it, its last the link's end as the drain ends one.
+    // Out of line: the waits named lie in this frame, which is gone before a row is closed
+    // (`Self::close_row`), whose calls lie deep.
     #[cfg(wz_reads_out_beside)]
+    #[inline(never)]
     fn write_left_owing(&self, now_us: u64) {
+        use wz_runtime_coop::faces::{DrainRest, OwingWaits};
         #[cfg(all(wz_send_lock, wz_in_place))]
         let _send = self.send_held();
         let held = self.lock_called();
@@ -20856,7 +20866,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = core.engine.transport.links.close_turn(
             &core.faces,
             now_us,
-            &mut wz_runtime_coop::faces::OwingWaits::new_static(),
+            &mut OwingWaits::new_static(),
+            &mut DrainRest::default(),
             |_| false,
             &super::LeftStanding,
         );
@@ -20868,8 +20879,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// before it reads on. A close made inside a call of this thread's own read finds that read in the
     /// seat, with the read slot of the row it turns: the links are read where their faces' places hold
     /// them, no slot taken again (`LinkSupervisor::read_out_turn`).
+    ///
+    /// Whether it read the peer of each link: a wait the drain then makes may end at what one sends.
+    // Out of line: the drain's own turns lie under none of this frame, and a drain that waits for nothing
+    // makes none.
     #[cfg(any(feature = "listen", feature = "group"))]
-    pub(super) fn read_out_beside_the_drain(&self, now_us: u64, wait: &mut HoldersWait) {
+    #[inline(never)]
+    pub(super) fn read_out_beside_the_drain(&self, now_us: u64, wait: &mut HoldersWait) -> bool {
+        use wz_runtime_coop::session_drive::CloseTurn;
         // A peer that stands closed on this thread reads in its turns alone.
         #[cfg(wz_reads_out_beside)]
         if wz_runtime_coop::reading_out::any() {
@@ -20889,21 +20906,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_leaders))]
         let by_rows = seat.is_some();
         if by_rows {
-            self.close_rows(&mut HoldersWait::none(), |_, read| {
-                self.read_out_turn(read, now_us);
+            let mut each = true;
+            let mut read = 0_usize;
+            self.close_rows(&mut HoldersWait::none(), |_, row| {
+                each &= self.read_out_turn(row, now_us) != CloseTurn::Held;
+                read = read.wrapping_add(1);
                 true
             });
+            // A row passed over is read by whoever holds it.
+            each && read == self.direct.iter().count()
         } else if mine {
             #[cfg(all(wz_send_lock, wz_in_place))]
             let _send = self.send_held();
             let Some(held) = self.lock_by(wait) else {
-                return;
+                return false;
             };
             let core = &held.0;
             core.engine
                 .transport
                 .links
-                .read_out_turn(&core.faces, now_us);
+                .read_out_turn(&core.faces, now_us)
+        } else {
+            false
         }
     }
 
@@ -20980,7 +21004,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let turn = self.read_out_turn(read, now_us);
                 let still = matches!(turn, CloseTurn::Reads { .. });
                 #[cfg(wz_reads_out_beside)]
-                let still = still || matches!(turn, CloseTurn::Owes { .. });
+                let still =
+                    still || matches!(turn, CloseTurn::Owes { .. } | CloseTurn::OwesUnheard { .. });
                 if still && waits && !reads {
                     pump.link().wait_to_read_out();
                 }
@@ -25823,7 +25848,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`Session::window_step`): the fence here, after the link was placed and its
         // session established, has the step find the link or this read find its word.
         crate::atomic::fence(Ordering::SeqCst);
-        if self.batching.load(Ordering::SeqCst) {
+        if self.batching.load(Ordering::SeqCst) & super::WINDOW_OPEN != 0 {
             // A start opens the window and sends nothing, so it has no loss to answer.
             let _ = actions.batch_start();
         }
@@ -27033,7 +27058,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 NextLook::Now => {}
                 NextLook::After(us) => {
                     self.rest_a_look(us);
-                    wait.rested(us);
+                    wait.rested(us, false);
                 }
                 NextLook::Room(us) => self.rest_for_room(&mut wait, us, by),
                 NextLook::Never => break,
@@ -28909,7 +28934,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let turn = owed.turn;
         let keeps = held.0.engine.asks_faces() && answer.holds_client_south();
         if keeps
-            && !owed.owes()
+            && owed.head.is_none()
             && read.is_some_and(|record| held.0.hand().end_one_for(face, record))
         {
             held.0
