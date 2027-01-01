@@ -4200,6 +4200,31 @@ pub(super) fn answer_member<Abi: EngineCallbacks>(
     }
 }
 
+/// Whether the group `group` is told a subscriber or a queryable of the session's on a key no wildcard
+/// stands for (`super::names_verbatim`), which an ask on `super::group::EVERY_KEY` is not for.
+#[cfg(all(feature = "group", feature = "interest-answer"))]
+#[cold]
+pub(super) fn tells_a_verbatim<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    group: super::group::NthGroup,
+) -> bool {
+    let read = ToldPasses::NONE
+        .with(DeclaredTable::Subscribers, true)
+        .with(DeclaredTable::Queryables, true);
+    let (reach, mut from, mut said) = (AnswerReach::Group(group), 0, None);
+    while reach
+        .next_told(tables, &mut from, read, &mut said)
+        .is_some()
+    {
+        if let Some(Delta::Entity { key, .. }) = &said {
+            if super::names_verbatim(key.text()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// What a walk tells a group again ([`tell_group_again`]).
 #[cfg(feature = "group")]
 #[derive(Clone, Copy)]

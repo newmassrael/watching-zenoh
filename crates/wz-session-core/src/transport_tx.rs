@@ -2430,13 +2430,19 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     }
 
     /// Whether nothing of a message stands open in `priority`'s conduit, nor a window its sender says
-    /// again whole: where one does, a JOIN ahead of the next message would part the two.
+    /// again whole: where one does, a JOIN ahead of the next message would part the two. The sender of
+    /// such a window has its first message go behind one (`begins`), where it refuses none yet.
     #[cfg(wz_lays_ahead)]
-    pub(crate) fn lays_ahead(&self, priority: Priority) -> bool {
+    pub(crate) fn lays_ahead(&self, priority: Priority, begins: bool) -> bool {
         #[cfg(wz_told_window)]
-        if self.tx.conduits.windows() & WINDOW_TOLD != 0 {
-            return false;
+        {
+            let bars = if begins { TOLD_REFUSED } else { WINDOW_TOLD };
+            if self.tx.conduits.windows() & bars != 0 {
+                return false;
+            }
         }
+        #[cfg(not(wz_told_window))]
+        let _ = begins;
         (self.tx.conduits).with_conduit(priority, |batch: &mut BatchTx| batch.place.is_empty())
     }
 

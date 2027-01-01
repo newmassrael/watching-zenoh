@@ -14711,12 +14711,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             })
     }
 
-    /// Lay the group's JOIN, which says `list` as [`Self::send_join_of_list`]'s does, ahead of
-    /// `message`, so the two leave in one datagram: whether it lies there, for the send of `message` next
-    /// ([`Self::send_message`]) to go behind, and [`Self::take_back_join`] then. Its numbers are the ones
-    /// of `message`'s frame and of each other conduit's next, so its caller keeps every other send of the
-    /// group off from here to there. Not where a frame stands open or kept ahead of `message`, or the
-    /// link has no room now: `message` goes as without it, and so does one too long to share a datagram.
+    /// Lay the group's JOIN, which says `list` as [`Self::send_join_of_list`]'s does, ahead of the
+    /// message sent next on `conduit`, so the two leave in one datagram: whether it lies there, for the
+    /// send of that message ([`Self::send_message`]) to go behind, and [`Self::take_back_join`] then.
+    /// `begins` is whether the message is the first of a window told whole
+    /// ([`Self::begin_told_window`]), whose first datagram it begins. Its numbers are the ones
+    /// of that message's frame and of each other conduit's next, so its caller keeps every other send of
+    /// the group off from here to there. Not where a frame stands open or kept ahead of the message, or the
+    /// link has no room now: the message goes as without it, and so does one too long to share a datagram.
     ///
     /// A zenoh-pico drops each frame of a node until it heard a JOIN of it, and hears nothing said before
     /// its socket opened (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
@@ -14728,14 +14730,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline(never)]
     pub fn lay_join_of_list(
         &self,
-        message: &crate::transport_tx::OutboundMessage<'_>,
+        conduit: crate::transport_tx::Conduit,
+        begins: bool,
         params: &crate::multicast_params::MulticastParams,
         list: Option<u64>,
     ) -> bool {
-        let conduit = message.outbound.conduit;
         let priority = self.conduit_priority(conduit.priority);
         let route = self.route();
-        if !route.lays_ahead(priority) {
+        if !route.lays_ahead(priority, begins) {
             return false;
         }
         let mut next = crate::sn::MulticastTxConduits::new(self.negotiated_sn_mask());
@@ -14750,11 +14752,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .is_some_and(|join| route.lay_ahead(priority, class, join))
     }
 
-    /// Take back the JOIN [`Self::lay_join_of_list`] laid ahead of `message`, where its send never came to
-    /// write it: refused before its conduit, as by a link that ended.
+    /// Take back the JOIN [`Self::lay_join_of_list`] laid on `conduit`, where no message came to be
+    /// written behind it: refused before its conduit, as by a link that ended.
     #[cfg(wz_lays_ahead)]
-    pub fn take_back_join(&self, message: &crate::transport_tx::OutboundMessage<'_>) {
-        let priority = self.conduit_priority(message.outbound.conduit.priority);
+    pub fn take_back_join(&self, conduit: crate::transport_tx::Conduit) {
+        let priority = self.conduit_priority(conduit.priority);
         self.route().take_back_ahead(priority);
     }
 
@@ -17096,7 +17098,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The bytes of texts one reliable frame of the link holds beside the heads of the messages that
     /// carry them: two messages', or those of a group's ask for tokens
-    /// (`crate::group_ask::TokenAsk`). `None` where it holds no such heads.
+    /// (`crate::group_ask::KeyedAsk`). `None` where it holds no such heads.
     #[cfg(wz_data_send)]
     pub fn frame_room(&self) -> Option<usize> {
         let class = crate::transport_tx::FrameClass::Reliable;
