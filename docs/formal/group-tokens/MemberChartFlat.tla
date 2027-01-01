@@ -288,7 +288,7 @@ DocTransitions == <<
     Transition("Here", {<<"node", "join">>}, "_event.data.life === Verdict.before on node.join", <<>>, NoContent),
     Transition("Here", {<<"node", "join">>}, "_event.data.begins && _event.data.life === Verdict.unknown_named on node.join", <<"Here">>, "states.Here.transitions[1]"),
     Transition("Here", {<<"node", "join">>}, "_event.data.begins && proved && (_event.data.life === Verdict.unknown || !named) on node.join", <<"Here">>, "states.Here.transitions[2]"),
-    Transition("Here", {<<"node", "join">>}, "_event.data.begins && _event.data.life === Verdict.unknown on node.join", <<"Here">>, "states.Here.transitions[3]"),
+    Transition("Here", {<<"node", "join">>}, "_event.data.begins && !proved on node.join", <<"Here">>, "states.Here.transitions[3]"),
     Transition("Here", {<<"node", "join">>}, "_event.data.life === Verdict.other && _event.data.first on node.join", <<>>, "states.Here.transitions[4]"),
     Transition("Here", {<<"node", "join">>}, "_event.data.life === Verdict.other on node.join", <<>>, "states.Here.transitions[5]"),
     Transition("Here", {<<"node", "join">>}, "_event.data.life === Verdict.unknown_named && _event.data.first on node.join", <<>>, "states.Here.transitions[6]"),
@@ -319,7 +319,7 @@ DocTransitions == <<
     Transition("Doubt", {<<"node", "join">>}, "_event.data.life === Verdict.before on node.join", <<>>, NoContent),
     Transition("Doubt", {<<"node", "join">>}, "_event.data.begins && _event.data.life === Verdict.unknown_named on node.join", <<"Here">>, "states.Doubt.transitions[1]"),
     Transition("Doubt", {<<"node", "join">>}, "_event.data.begins && proved && (_event.data.life === Verdict.unknown || !named) on node.join", <<"Here">>, "states.Doubt.transitions[2]"),
-    Transition("Doubt", {<<"node", "join">>}, "_event.data.begins && _event.data.life === Verdict.unknown on node.join", <<"Here">>, "states.Doubt.transitions[3]"),
+    Transition("Doubt", {<<"node", "join">>}, "_event.data.begins && !proved on node.join", <<"Here">>, "states.Doubt.transitions[3]"),
     Transition("Doubt", {<<"node", "join">>}, "_event.data.life === Verdict.other && _event.data.first on node.join", <<"Here">>, "states.Doubt.transitions[4]"),
     Transition("Doubt", {<<"node", "join">>}, "_event.data.life === Verdict.other on node.join", <<"Here">>, "states.Doubt.transitions[5]"),
     Transition("Doubt", {<<"node", "join">>}, "_event.data.life === Verdict.unknown_named && _event.data.first on node.join", <<"Here">>, "states.Doubt.transitions[6]"),
@@ -555,7 +555,7 @@ DocGuard(cond, data, event, conf) ==
       [] cond = "_event.data.life === Verdict.before on node.join" -> Holds((VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE, first |-> FALSE, begins |-> FALSE, stood |-> FALSE, awaited |-> FALSE]).life = "before"))
       [] cond = "_event.data.begins && _event.data.life === Verdict.unknown_named on node.join" -> Holds((VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE, first |-> FALSE, begins |-> FALSE, stood |-> FALSE, awaited |-> FALSE]).begins /\ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE, first |-> FALSE, begins |-> FALSE, stood |-> FALSE, awaited |-> FALSE]).life = "unknown_named")))
       [] cond = "_event.data.begins && proved && (_event.data.life === Verdict.unknown || !named) on node.join" -> Holds(((VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE, first |-> FALSE, begins |-> FALSE, stood |-> FALSE, awaited |-> FALSE]).begins /\ data.proved) /\ ((VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE, first |-> FALSE, begins |-> FALSE, stood |-> FALSE, awaited |-> FALSE]).life = "unknown") \/ (~data.named))))
-      [] cond = "_event.data.begins && _event.data.life === Verdict.unknown on node.join" -> Holds((VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE, first |-> FALSE, begins |-> FALSE, stood |-> FALSE, awaited |-> FALSE]).begins /\ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE, first |-> FALSE, begins |-> FALSE, stood |-> FALSE, awaited |-> FALSE]).life = "unknown")))
+      [] cond = "_event.data.begins && !proved on node.join" -> Holds((VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE, first |-> FALSE, begins |-> FALSE, stood |-> FALSE, awaited |-> FALSE]).begins /\ (~data.proved)))
       [] cond = "_event.data.life === Verdict.other && _event.data.first on node.join" -> Holds(((VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE, first |-> FALSE, begins |-> FALSE, stood |-> FALSE, awaited |-> FALSE]).life = "other") /\ VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE, first |-> FALSE, begins |-> FALSE, stood |-> FALSE, awaited |-> FALSE]).first))
       [] cond = "_event.data.life === Verdict.other on node.join" -> Holds((VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE, first |-> FALSE, begins |-> FALSE, stood |-> FALSE, awaited |-> FALSE]).life = "other"))
       [] cond = "!proved && _event.data.life === Verdict.unknown && _event.data.was === Verdict.unknown && _event.data.first on node.join" -> Holds(((((~data.proved) /\ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE, first |-> FALSE, begins |-> FALSE, stood |-> FALSE, awaited |-> FALSE]).life = "unknown")) /\ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE, first |-> FALSE, begins |-> FALSE, stood |-> FALSE, awaited |-> FALSE]).was = "unknown")) /\ VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE, first |-> FALSE, begins |-> FALSE, stood |-> FALSE, awaited |-> FALSE]).first))
@@ -1062,7 +1062,7 @@ SelectTransitions(e, m) ==
         ev_c15 == DocGuard("_event.data.life === Verdict.before on node.join", m.data, m.event, m.conf)
         ev_c16 == DocGuard("_event.data.begins && _event.data.life === Verdict.unknown_named on node.join", m.data, m.event, m.conf)
         ev_c17 == DocGuard("_event.data.begins && proved && (_event.data.life === Verdict.unknown || !named) on node.join", m.data, m.event, m.conf)
-        ev_c18 == DocGuard("_event.data.begins && _event.data.life === Verdict.unknown on node.join", m.data, m.event, m.conf)
+        ev_c18 == DocGuard("_event.data.begins && !proved on node.join", m.data, m.event, m.conf)
         ev_c19 == DocGuard("_event.data.life === Verdict.other && _event.data.first on node.join", m.data, m.event, m.conf)
         ev_c20 == DocGuard("_event.data.life === Verdict.other on node.join", m.data, m.event, m.conf)
         ev_c21 == DocGuard("_event.data.life === Verdict.unknown_named && _event.data.first on node.join", m.data, m.event, m.conf)
@@ -1087,7 +1087,7 @@ SelectTransitions(e, m) ==
         ev_c46 == DocGuard("_event.data.life === Verdict.before on node.join", m.data, m.event, m.conf)
         ev_c47 == DocGuard("_event.data.begins && _event.data.life === Verdict.unknown_named on node.join", m.data, m.event, m.conf)
         ev_c48 == DocGuard("_event.data.begins && proved && (_event.data.life === Verdict.unknown || !named) on node.join", m.data, m.event, m.conf)
-        ev_c49 == DocGuard("_event.data.begins && _event.data.life === Verdict.unknown on node.join", m.data, m.event, m.conf)
+        ev_c49 == DocGuard("_event.data.begins && !proved on node.join", m.data, m.event, m.conf)
         ev_c50 == DocGuard("_event.data.life === Verdict.other && _event.data.first on node.join", m.data, m.event, m.conf)
         ev_c51 == DocGuard("_event.data.life === Verdict.other on node.join", m.data, m.event, m.conf)
         ev_c52 == DocGuard("_event.data.life === Verdict.unknown_named && _event.data.first on node.join", m.data, m.event, m.conf)
