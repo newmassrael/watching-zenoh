@@ -510,19 +510,29 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// The node of the tag `sender` came, or began another life, as the last of the `nodes` the session came
     /// to reach ([`Self::met_at`]).
-    #[cfg(feature = "sample-link-peer")]
     pub fn meets(&self, sender: u64, nodes: u32) {
+        #[cfg(feature = "sample-link-peer")]
         if let Some(seat) = self.home_tagged(sender).and_then(|home| self.seat(home)) {
             seat.met.set(nodes as u8);
         }
+        #[cfg(not(feature = "sample-link-peer"))]
+        let _ = (sender, nodes);
     }
 
     /// How many nodes the session had come to reach as the node of the tag `sender` came last, of the
-    /// `nodes` it came to by now ([`count_it_came_by`]).
-    #[cfg(feature = "sample-link-peer")]
+    /// `nodes` it came to by now ([`count_it_came_by`]). Noted where a sample says who sent it alone
+    /// (`sample-link-peer`).
     pub fn met_at(&self, sender: u64, nodes: u32) -> Option<u32> {
-        let seat = self.seat(self.home_tagged(sender)?)?;
-        Some(count_it_came_by(seat.met.get(), nodes))
+        #[cfg(feature = "sample-link-peer")]
+        {
+            let seat = self.seat(self.home_tagged(sender)?)?;
+            Some(count_it_came_by(seat.met.get(), nodes))
+        }
+        #[cfg(not(feature = "sample-link-peer"))]
+        {
+            let _ = (sender, nodes);
+            None
+        }
     }
 
     /// When a datagram of the node of the tag `sender` came last, at whichever address: the time of the
