@@ -265,6 +265,7 @@ mod tests {
         padded[..4].copy_from_slice(&[0x01, 0x02, 0x03, 0x04]);
         assert_eq!(zid.to_padded(), padded);
         assert_eq!(zid.into_padded(), padded);
+        assert_eq!(zid.padded(), &padded);
         // A shorter prefix of the same bytes is another zid.
         assert_ne!(zid, SessionZid::from([0x01, 0x02, 0x03]));
     }
