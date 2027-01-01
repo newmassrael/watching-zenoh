@@ -914,7 +914,8 @@ zext_session_start(const z_loaned_session_t *session);
  * WHAT A CLOSE LEFT. The report of ext, where it names one, tells the numbers
  * of that line: what never left and what was not acknowledged. A message whose
  * link another send of the program's held as the close was made below it is
- * counted, its bytes are not. It is written
+ * counted, its bytes are not. A message cut for want of room in the middle of
+ * its fragments was lost then, and is in neither number. It is written
  * whatever the answer once the members of ext are taken, and not on a refusal
  * of one of them: with ZEXT_CLOSE_REPORT_OVER where the close is over, all its
  * numbers 0 where nothing was left and no line was said; with

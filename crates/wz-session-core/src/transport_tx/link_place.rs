@@ -140,6 +140,11 @@ impl<'r, 'a, R: SessionRuntime> LinkWire<'r, 'a, R> {
 impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
     const KEEPS_CHAINS: bool = !R::SENDS_END_IN_CALL;
 
+    /// As its route gives one up (`RouteGroup::gives_up`): a group's does, and a unicast session's
+    /// over a host's sockets where its sends do not end in their call.
+    const LETS_GO: bool =
+        cfg!(feature = "session-multicast") || (cfg!(wz_unicast_lets_go) && !R::SENDS_END_IN_CALL);
+
     fn loses_let_go(&self) -> bool {
         self.route.group == super::RouteGroup::default()
     }
@@ -192,7 +197,10 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
 
     /// As the one link of the route is let (`BoxedLinkDriver::let_wait`), where that waits for its room
     /// in the call (`TxRoute::links_wait`).
+    // Out of line: a batch's send asks it ahead of each offer and after it, and the link held at each
+    // of them cost more than the call.
     #[cfg(wz_batches_wait)]
+    #[inline(never)]
     fn let_wait(&self, wait_us: u64) -> Option<u64> {
         if !self.route.links_wait() {
             return None;
@@ -243,10 +251,7 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
     /// Told the link with the batch, which counts them where it answers the batch sent and drops it
     /// unwritten ([`BoxedLinkDriver::take_unwritten`]).
     #[cfg(feature = "link-loss-count")]
-    fn carries(&self, messages: crate::send_place::LostMessages) {
-        let carried = crate::link::Carried::messages(messages.all);
-        #[cfg(feature = "link-loss-detail")]
-        let carried = carried.of_data(messages.framed_data);
+    fn carries(&self, carried: crate::link::Carried) {
         self.carried.set(carried);
     }
 

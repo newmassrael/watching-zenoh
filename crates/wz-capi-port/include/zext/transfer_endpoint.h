@@ -200,7 +200,8 @@ typedef uint16_t zext_transfer_has_t;
  * next has something to do.
  *
  * WHAT THE PROGRAM IS TOLD is pulled: zext_transfer_endpoint_next_event
- * hands out one event at a time, and no function calls into the program.
+ * hands out one event at a time, and no function calls into the program but
+ * the wake a bound endpoint's options name.
  *
  * OWNERSHIP. The endpoint is the program's from _new_in until _drop, which
  * leaves the null state; the storage is the endpoint's until the drop
@@ -440,15 +441,27 @@ typedef struct zext_transfer_endpoint_counts_t {
                              did not say */
 } zext_transfer_endpoint_counts_t;
 
-/* How an endpoint is bound to its session (zext_transfer_endpoint_bind): 16
- * bytes on a 64-bit target, 8 on a 32-bit one, with no padding. Since revision
- * @abi-revision(transfer-endpoint-binding). */
+/* A bound endpoint's wake, and its drop. */
+typedef void (ZEXT_CALL *zext_transfer_wake_callback_t)(void *context);
+
+/* How an endpoint is bound to its session (zext_transfer_endpoint_bind): 40
+ * bytes on a 64-bit target, 20 on a 32-bit one, with no padding. Since
+ * revision @abi-revision(transfer-endpoint-binding); its wake, wake_drop and
+ * wake_context since revision @abi-revision(transfer-endpoint-wake). */
 typedef struct zext_transfer_binding_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   const zext_loaned_time_base_t *time_base; /* the clock of the endpoint's
                                               times, held while it is bound;
                                               NULL: the host's monotonic
                                               clock from the bind */
+  zext_transfer_wake_callback_t wake;      /* called when the endpoint asks
+                                              for its program
+                                              (zext_transfer_endpoint_bind);
+                                              NULL: none */
+  zext_transfer_wake_callback_t wake_drop; /* run once with wake_context when
+                                              no wake is to come; may be
+                                              NULL */
+  void *wake_context;                      /* handed to both */
 } zext_transfer_binding_options_t;
 
 #if defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && ZEXT_FEATURE_TRANSFER_ENDPOINT == 1
@@ -698,7 +711,7 @@ ZEXT_API bool ZEXT_CALL zext_internal_transfer_endpoint_check(
     ZEXT_FEATURE_FACE_SEND_PLACES == 1 && \
     defined(ZEXT_FEATURE_LINK_PEER) && ZEXT_FEATURE_LINK_PEER == 1 && \
     defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1
-/* The host's monotonic clock. */
+/* The host's monotonic clock and no wake. */
 ZEXT_API void ZEXT_CALL zext_transfer_binding_options_default(
     zext_transfer_binding_options_t *this_);
 
@@ -717,6 +730,24 @@ ZEXT_API void ZEXT_CALL zext_transfer_binding_options_default(
  * samples, puts or a time to act on are refused on it from now on. The
  * binding lasts until the endpoint is dropped. session outlives the
  * endpoint. refusal may be NULL.
+ *
+ * THE WAKE. A program that states wake is told by it that what the session
+ * handed the endpoint, a sample or a closed transport, left it something:
+ * a sample to put, an event to read, or a time to drive at before the one
+ * the last drive told. It is called once and not again until the next
+ * zext_transfer_endpoint_drive begins, on a thread of the session's and with
+ * no lock of the endpoint held, and may be called while bind runs. It only
+ * tells the program's own thread, which clears what it was told, drives and
+ * then reads the events: it calls no function of the endpoint and does not
+ * block. Nothing is asked of a program between its wakes but the next_ms of
+ * its last drive; what the program itself calls that puts something (a
+ * send, a cancel, an admit, a judge) is followed by a drive and wakes
+ * nothing. wake_drop (NULL: none) runs once with wake_context, after the
+ * last wake has returned: once the binding is undone, or, where bind keeps
+ * no wake (wake NULL, or a refused bind), by the time it returns or as soon
+ * as no call of it runs. An options the bind cannot read (a struct_size
+ * short of the base, or a byte set past what the library has) names no
+ * closure to it.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL or dropped endpoint, a NULL session or keys
  * with a count, a NULL key, or a dropped time base; Z_EINVAL for an endpoint
@@ -747,8 +778,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_bind(
  * ZEXT_TRANSFER_END_STALLED, as does each receiver no node was named for in a
  * protocol that says nothing back. next_ms (may be NULL) receives how many
  * milliseconds may pass before it is driven again, UINT64_MAX while nothing
- * waits. Drive it after the session's step, after a send or a cancel, and
- * when next_ms has passed. Z_OK; ZEXT_ERR_NULL for a NULL or dropped
+ * waits. Drive it after the session's step or its wake, after a send, a
+ * cancel, an admit or a judge, and when next_ms has passed. Z_OK; ZEXT_ERR_NULL for a NULL or dropped
  * endpoint; Z_EINVAL for an endpoint bound to no session. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_drive(
     const zext_loaned_transfer_endpoint_t *this_, uint64_t *next_ms);

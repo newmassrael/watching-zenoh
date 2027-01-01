@@ -853,6 +853,13 @@ impl Attempt {
         self.0 |= step;
     }
 
+    /// The need is about to be asked once more for what an answer left, which was heard: a silence after it
+    /// is waited for as after the first (RFC 6298, section 5.7).
+    fn left(&mut self) {
+        self.rest();
+        self.again();
+    }
+
     /// The need is about to be asked once more.
     fn again(&mut self) {
         self.0 &= !Self::ANY;
@@ -3479,12 +3486,6 @@ impl State {
     const LOST: Marks = Marks(1 << 1);
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const LOSS_OR_LOST: Marks = Marks(Self::LOSS.0 | Self::LOST.0);
-    /// The history was asked for again once, or more often, for an answer that brought nothing new and said
-    /// nothing of what is missing ([`Self::asks_barren`]).
-    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    const BARREN: Marks = Marks(1 << 2);
-    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    const BARREN_LAST: Marks = Marks(1 << 3);
     /// The answer walked is to a get of a source's own ([`Self::note_answer`]).
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const OWN: Marks = Marks(1 << 4);
@@ -3507,8 +3508,15 @@ impl State {
     /// An answer began past what came before it ([`Held::begins_past`]), and is not over.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const LET_GO: Marks = Marks(1 << 7);
+    /// How many times in turn the history was asked for again for an answer that brought nothing new and said
+    /// nothing of what is missing ([`Self::asks_barren`]): the count, in units of its lowest bit, and the
+    /// most of them.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    const BARREN_ANY: Marks = Marks(Self::BARREN.0 | Self::BARREN_LAST.0);
+    const BARREN: Marks = Marks(1 << 3);
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const BARREN_ANY: Marks = Marks(7 << 3);
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const BARREN_MOST: Marks = Marks(6 << 3);
 }
 
 impl State {
@@ -5810,10 +5818,12 @@ impl State {
         if told == Some(true) {
             return false;
         }
-        let asks = brought || mended || told.is_some() && Self::asks_barren(&mut self.losses);
+        let asks = brought
+            || mended
+            || told.is_some() && Self::asks_barren(&mut self.history, &mut self.losses);
         self.losses.set(Self::REFUSED, false);
         if brought || mended {
-            self.losses.set(Self::BARREN_ANY, false);
+            self.history.set(Self::BARREN_ANY, false);
         }
         if !asks {
             self.count_unheard();
@@ -6400,6 +6410,19 @@ impl State {
         no_later(by_ms, state.owed_by)
     }
 
+    /// How long an answer says nothing for before it is taken for silent, where the engine takes one so after
+    /// `silence_ms`, zero for one that takes none so: no more than a part of a get's time, or one that
+    /// waits no longer than that has the end it lost asked for by none.
+    #[cfg(feature = "engine-host")]
+    fn takes_for_silent(&mut self, silence_ms: u32) -> u32 {
+        let most = match self.patience_ms {
+            0 => u32::MAX,
+            patience_ms => (patience_ms / 4).max(1),
+        };
+        self.silence_ms = silence_ms.min(most);
+        self.silence_ms
+    }
+
     /// A get of the source `tag` names is about to be asked at `now_ms`, over at `by_ms`, of an
     /// engine that came to reach `nodes` nodes so far and takes an answer for silent once it said
     /// nothing for `silence_ms`, zero for one that takes none so: the instant it is over at, which
@@ -6412,7 +6435,7 @@ impl State {
         nodes: u32,
         (now_ms, silence_ms): (u64, u32),
     ) -> u64 {
-        self.silence_ms = silence_ms;
+        let silence_ms = self.takes_for_silent(silence_ms);
         self.note_get();
         let Some((source, state)) = self.sources.tagged_mut(tag) else {
             return by_ms;
@@ -6447,7 +6470,7 @@ impl State {
         by_ms: u64,
         (now_ms, silence_ms): (u64, u32),
     ) -> u64 {
-        self.silence_ms = silence_ms;
+        let silence_ms = self.takes_for_silent(silence_ms);
         self.note_get();
         #[cfg(feature = "advanced-history")]
         self.asks_anew();
@@ -6903,7 +6926,7 @@ impl State {
             None if link => !self.unheard.has(Self::BRINGS),
             None => self.every_attempt.step() != 0,
         };
-        if !again || from.since.is_some() || self.losses.has(Self::BARREN_LAST) {
+        if !again || from.since.is_some() || Self::is_barren_last(self.history) {
             return from;
         }
         let (held, mut slot) = (self.held, 0);
@@ -6921,18 +6944,24 @@ impl State {
         from
     }
 
+    /// Whether a history that brought nothing new was asked for again as often in turn as it is.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn is_barren_last(history: Marks) -> bool {
+        history.0 & Self::BARREN_ANY.0 == Self::BARREN_MOST.0
+    }
+
     /// Whether a history asked for again that brought nothing new is asked for once more, as it is a few
     /// times over where what is missing can be told ([`Self::history_told`]): one more loss at the same
-    /// place says little of what lies there. An answerer that says an error of it again says it all.
+    /// place says little of what lies there, as both the datagrams about it are to come in one answer. An
+    /// answerer that says an error of it again says it all.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    fn asks_barren(losses: &mut Marks) -> bool {
-        let asks = !losses.take(Self::REFUSED) && !losses.has(Self::BARREN_LAST);
-        let next = if losses.has(Self::BARREN) {
-            Self::BARREN_LAST
+    fn asks_barren(history: &mut Marks, losses: &mut Marks) -> bool {
+        let asks = !losses.take(Self::REFUSED) && !Self::is_barren_last(*history);
+        if asks {
+            history.0 += Self::BARREN.0;
         } else {
-            Self::BARREN
-        };
-        losses.set(next, asks);
+            history.set(Self::BARREN_ANY, false);
+        }
         asks
     }
 
@@ -6951,7 +6980,7 @@ impl State {
         let mut brought = self.unheard.has(Self::BRINGS);
         let (told, mended) = self.history_told(of);
         if told == Some(true) {
-            self.losses.set(Self::BARREN_ANY, false);
+            self.history.set(Self::BARREN_ANY, false);
             return Holed::Over;
         }
         // What it asks for is too old by now to go on.
@@ -6988,7 +7017,7 @@ impl State {
                     && !is_come(state.owed_by, now_ms) =>
             {
                 if state.went.take(SourceState::BRINGS) {
-                    state.attempt.again();
+                    state.attempt.left();
                     return Holed::Ask;
                 }
                 return if watched && state.owed == Owes::Answer {
@@ -7002,9 +7031,11 @@ impl State {
         let asked = attempt.step() != 0;
         let brought = brought || mended;
         if brought {
-            self.losses.set(Self::BARREN_ANY, false);
+            self.history.set(Self::BARREN_ANY, false);
         }
-        let barren = asked && !brought && !(told.is_some() && Self::asks_barren(&mut self.losses));
+        let barren = asked
+            && !brought
+            && !(told.is_some() && Self::asks_barren(&mut self.history, &mut self.losses));
         if barren {
             self.count_short(of);
             return Holed::Over;
@@ -7021,10 +7052,44 @@ impl State {
             }
             self.global_pending_queries += 1;
         }
-        attempt.again();
+        attempt.left();
         self.losses.set(Self::REFUSED, false);
         self.unheard.set(Self::BRINGS, false);
         Holed::Ask
+    }
+
+    /// The get of a history, of the source `of` names or of every publisher's, ran out of its time at
+    /// `now_ms` in an engine that takes an answer for silent: whether what it left is asked for once more,
+    /// with a get's time anew, as what an answer with a hole left is ([`Self::asks_holed`]): so it is for as
+    /// long as each of them brought something in its time. Of samples in the order of their times alone: a
+    /// publisher's numbers tell what is missing of its own, which waits no longer.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn goes_on_past_its_time(&mut self, of: Option<SourceTag>, now_ms: u64) -> bool {
+        if self.silence_ms == 0 || self.patience_ms == 0 {
+            return false;
+        }
+        let (mut brought, mut timed, mut slot) = (self.unheard.has(Self::BRINGS), false, 0);
+        while let Some((tag, source, state)) = self.sources.next_held(&mut slot) {
+            if of.is_some_and(|of| of != tag) || !state.delivers() && state.held.len() == 0 {
+                continue;
+            }
+            match source {
+                SourceKey::Timestamped(_) => timed = true,
+                SourceKey::Sequenced(_) if state.held.len() != 0 => return false,
+                SourceKey::Sequenced(_) => {}
+            }
+            brought |= state.links.has(SourceState::MENDED);
+        }
+        if !brought || !timed {
+            return false;
+        }
+        let by = now_ms.saturating_add(u64::from(self.patience_ms)) as u32;
+        match of.map(|of| self.sources.tagged_mut(of)) {
+            Some(Some((_, state))) => state.owed_by = by,
+            Some(None) => {}
+            None => self.every_by.0 = by,
+        }
+        true
     }
 
     /// What is asked again for the source `tag` names, a get of its own not having reached the node

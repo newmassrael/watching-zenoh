@@ -8978,9 +8978,9 @@ fn hosted_as<C>(ask: &ListenerAsk<C>) -> Option<(Locality, router_role::HostAs)>
 /// face is told what it decided: the telling, the deepest of a declaration's calls, then stands on
 /// the few words the decision answers and not on what it was worked out in. Where each change is
 /// told as it is decided the telling stands inside the decision, and a frame of its own would lie
-/// under it.
-#[cfg_attr(not(wz_told_at_once), inline(never))]
-#[cfg_attr(wz_told_at_once, inline(always))]
+/// under it. One an operation plans is decided in such a frame already (`Session::plan_decided`).
+#[cfg_attr(not(any(wz_told_at_once, wz_plans)), inline(never))]
+#[cfg_attr(any(wz_told_at_once, wz_plans), inline(always))]
 fn decided_apart<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks, U>(
     decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
     core: &mut EngineState<L, C, Abi>,
@@ -9403,9 +9403,12 @@ impl<'c, Abi: EngineCallbacks> RowGoing<'_, 'c, Abi> {
 
 /// How an operation that declares takes back what a link refused, handed what it decided: called under
 /// the hold the refusal is read in, before it is let go of, so nothing else writes the faces what the
-/// operation answers it did not declare. `None` for an operation that takes nothing back.
-type TakesBack<'b, U, L, C, Abi> =
-    Option<&'b mut dyn FnMut(&U, &mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>)>;
+/// operation answers it did not declare.
+type TakeBack<'b, U, L, C, Abi> =
+    &'b mut dyn FnMut(&U, &mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>);
+
+/// The [`TakeBack`] of an operation that has one: `None` for one that takes nothing back.
+type TakesBack<'b, U, L, C, Abi> = Option<TakeBack<'b, U, L, C, Abi>>;
 
 /// What the decision of a declaration ([`Session::declare_row`]) leaves the call past the
 /// session's lock, in the call's own place.
@@ -24434,14 +24437,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let core = &mut live.0;
         let turn = core.tell_owed(at, None, &replay::Reach::Lent(actions), whole);
         if let Some(take_back) = takes_back.filter(|_| turn.whole_refused) {
-            cold_path();
-            take_back(&(), core, &mut Legs::untold(self.unheld_tx()));
-            let _ = core.tell_owed(at, None, &replay::Reach::Lent(actions), None);
+            self.take_back_told(core, at, actions, take_back);
         }
         OwedOn {
             owes: self.note_owing(core).has(at),
             whole_refused: turn.whole_refused,
         }
+    }
+
+    /// [`Self::take_back_untold`], and what it left the face at `at` owed written over `actions`.
+    // Out of line: the one telling of a face lies under the other's otherwise.
+    #[cfg(all(wz_send_waits, wz_plans))]
+    #[cold]
+    #[inline(never)]
+    fn take_back_told(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        at: usize,
+        actions: &LinkHandle<C, SinkOf<L>>,
+        take_back: TakeBack<'_, (), L, C, Abi>,
+    ) {
+        self.take_back_untold(core, take_back);
+        let _ = core.tell_owed(at, None, &replay::Reach::Lent(actions), None);
+    }
+
+    /// Take back by `take_back` what a link refused an operation, under the take that read the refusal,
+    /// through legs that reach no link: what it leaves the faces owed is its caller's to write.
+    // Out of line: its legs would lie under every write of what a face is owed.
+    #[cfg(wz_plans)]
+    #[cold]
+    #[inline(never)]
+    fn take_back_untold(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        take_back: TakeBack<'_, (), L, C, Abi>,
+    ) {
+        take_back(&(), core, &mut Legs::untold(self.unheld_tx()));
     }
 
     /// [`Self::planned_with`] of an operation on `key` whose declaration fails whole where a link
@@ -26948,7 +26979,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.undeclare_row(row);
                 return Err(not_taken(Declined::Closed));
             }
-            self.row_taken_back(row, refused.into_inner());
+            self.row_taken_back(row, &mut refused.borrow_mut());
             let why = self.refused_by_links(Declined::ExceedsCapacity);
             return Err(if key_first {
                 DeclareRefusal::Key(why)
@@ -27007,6 +27038,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 says,
                 #[cfg(feature = "liveliness-by-key")]
                 kept.known.take(),
+                &refused,
             )?;
         }
         Ok((word, entity.loan))
@@ -27273,26 +27305,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None if self.leaves(let_go_later::LetGoLater::Row(row, word)) => {
                     return wz_capi_port::Retraction::Unsent;
                 }
-                // On a session a step ended the row goes all the same, through the same body, through
-                // legs that tell no one.
-                None => self.unreleased().map(|mut core| {
-                    // Past the program's close, which had not let go of the row yet, it is answered
-                    // as one that close ended.
-                    closed |= self.is_closing();
-                    let mut untold = Legs::untold(self.unheld_tx());
-                    let taken = &mut *going.taken;
-                    let removed = core
-                        .0
-                        .undo(row, word, Going::Told, joins, taken, &mut untold)?;
-                    Ok(removed.map(|joined| {
-                        going.joined = joined;
-                        going.under_way = Some(self.under_way());
-                        #[cfg(all(feature = "router", feature = "open-plan"))]
-                        going
-                            .retired
-                            .extend(core.0.engine.aggregation.take_retired());
-                    }))
-                }),
+                // On a session a step ended the row goes all the same.
+                None => self.take_row_untold(row, word, joins, &mut going, &mut closed),
             };
             // A write filter's matching listeners go first, each as an entity's undeclaration lets
             // it go: its callback let go of after the lock and waited for, as zenoh-pico's filter
@@ -27328,7 +27342,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let retraction =
             match found {
                 Some(Ok(Ok(()))) => {
-                    self.row_taken(row, going);
+                    self.row_taken(row, &mut going);
                     ended
                 }
                 Some(Err(StaleWord::EarlierSession)) => wz_capi_port::Retraction::Closed,
@@ -27376,6 +27390,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         retraction
     }
 
+    /// [`Self::take_row`] on a session a step ended and its program's close did not release yet, through
+    /// legs that tell no one. `None` once that close has; `closed` is set where it began.
+    // Out of line: its legs would lie under every undeclaration.
+    #[cold]
+    #[inline(never)]
+    fn take_row_untold<'s>(
+        &'s self,
+        row: DeclaredRow,
+        word: Option<u64>,
+        joins: bool,
+        going: &mut RowGoing<'s, '_, Abi>,
+        closed: &mut bool,
+    ) -> Option<Result<Result<(), MatchingListenerHandle>, StaleWord>> {
+        let mut core = self.unreleased()?;
+        *closed |= self.is_closing();
+        let mut untold = Legs::untold(self.unheld_tx());
+        let taken = &mut *going.taken;
+        let removed = core
+            .0
+            .undo(row, word, Going::Told, joins, taken, &mut untold);
+        Some(removed.map(|removed| {
+            removed.map(|joined| {
+                going.joined = joined;
+                going.under_way = Some(self.under_way());
+                #[cfg(all(feature = "router", feature = "open-plan"))]
+                going
+                    .retired
+                    .extend(core.0.engine.aggregation.take_retired());
+            })
+        }))
+    }
+
     /// Take `row` out under the hold `core` is read in, its retraction owed to each it was told to
     /// (`Declarations::undo`), and what of the session goes with it, `going` left for
     /// [`Self::row_taken`] past the hold: the one body of an undeclaration on a session that stands and
@@ -27420,7 +27466,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// may have counted it as it was declared, lets go of it too.
     #[cold]
     #[inline(never)]
-    fn row_taken_back(&self, row: DeclaredRow, going: RowGoing<'_, '_, Abi>) {
+    fn row_taken_back(&self, row: DeclaredRow, going: &mut RowGoing<'_, '_, Abi>) {
         #[cfg(feature = "router")]
         self.unhost_in_router(row);
         self.row_taken(row, going);
@@ -27428,20 +27474,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Let go of `row`, taken out of the tables, and tell what its going moved, as `going` says, with
     /// nothing of the session held: its callback dropped, or waited for where a call of it runs.
-    fn row_taken(&self, row: DeclaredRow, going: RowGoing<'_, '_, Abi>) {
+    fn row_taken(&self, row: DeclaredRow, going: &mut RowGoing<'_, '_, Abi>) {
         // The aggregate the row stood on last, which the router hosted for it, is let go of with
         // it.
         #[cfg(all(feature = "router", feature = "open-plan"))]
-        for aggregate in core::mem::take(going.retired) {
+        for aggregate in going.retired.drain(..) {
             self.unhost_in_router(aggregate);
         }
         if going.taken.is_some() {
             self.drop_by(LetGoBy::Undeclaration, going.taken.take());
         } else if row.table.listener().is_some() {
             // A write filter's row and a key's hold have no call to wait for.
-            self.release_joined(row, going.joined, LetGoBy::Undeclaration);
+            self.release_joined(row, going.joined.take(), LetGoBy::Undeclaration);
         }
-        if let Some(under_way) = going.under_way {
+        if let Some(under_way) = going.under_way.take() {
             self.over(under_way);
         }
         #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
@@ -31821,15 +31867,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand the liveliness subscriber `handle` names ([`Self::declare_row`]) the tokens the
     /// session knew as it was declared on `key`, and then ask the peers for the rest, told the
-    /// declarations of its key `held_back` names with that ask, each as `says` says.
+    /// declarations of its key `held_back` names with that ask, each as `says` says. `refused` is the
+    /// place of what a refused ask takes back, as its declaration's was.
     #[cfg(feature = "liveliness")]
-    fn liveliness_subscriber_declared(
-        &self,
+    fn liveliness_subscriber_declared<'s>(
+        &'s self,
         handle: LivelinessSubscriberHandle,
         key: &str,
         held_back: HeldBack,
         says: Option<&MadeSays>,
         #[cfg(feature = "liveliness-by-key")] known: Option<pinned::KnownKeys>,
+        refused: &core::cell::RefCell<RowGoing<'s, '_, Abi>>,
     ) -> Result<(), DeclareRefusal> {
         // The subscriber is handed the tokens the session already knows before
         // the peers are asked for the rest, as zenoh-pico's is
@@ -31843,14 +31891,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         // A subscriber its own history's callback undeclared has no row left: it asks nothing.
         let row = DeclaredRow::of(handle);
-        let mut taken = None;
-        #[cfg(all(feature = "router", feature = "open-plan"))]
-        let mut retired = Vec::new();
-        let refused = core::cell::RefCell::new(RowGoing::into_places(
-            &mut taken,
-            #[cfg(all(feature = "router", feature = "open-plan"))]
-            &mut retired,
-        ));
         let take_back = |core: &mut EngineState<L, C, Abi>, legs: &mut Legs<'_, C, L, Abi>| {
             let _ = self.take_row(
                 core,
@@ -31882,7 +31922,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A client's one link refused the ask: the declaration fails whole, as one that hands no
             // history does, taken back in the take that read the refusal.
             Some(_) => {
-                self.row_taken_back(row, refused.into_inner());
+                self.row_taken_back(row, &mut refused.borrow_mut());
                 let why = self.refused_by_links(Declined::ExceedsCapacity);
                 Err(DeclareRefusal::Entity(why))
             }
@@ -33688,6 +33728,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Close the program's batch window ahead of the session's end, within `left_us`, what is left of
     /// the close's time: what it holds was answered as sent, and waits for its links' room as a stop's
     /// does, while the read task still makes that room. What is left of the time then.
+    // Out of line: what a step of the windows notes would lie under all the close does after it.
+    #[inline(never)]
     fn end_batching(&self, left_us: u64) -> u64 {
         if !self.batching.load(Ordering::SeqCst) {
             return left_us;
@@ -33990,6 +34032,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         self.takes.closes_run.fetch_add(1, Ordering::Relaxed);
         self.mark_closed_to_the_program();
+        // Ahead of the close's first wait.
+        self.rooms.waits().close_began();
         let given_us = self.close_wait_us();
         // Told before the close waits for anything a send holds, with nothing of the session taken.
         #[cfg(wz_close_bounds_sends)]
@@ -34756,7 +34800,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let _ = legs.own(at, &wire, &mut entry);
             }
         })
-        .ok_or(SessionClosed)
+        .ok_or(SessionClosed)?;
+        // A group whose link is not open has no member that holds this node to its lease.
+        #[cfg(feature = "group")]
+        let _ = self.on_group_rows(&|_| false, &mut |_, tx| tx.keep_alive_now());
+        Ok(())
     }
 
     /// The session's [`SessionDrive::spin_once`].

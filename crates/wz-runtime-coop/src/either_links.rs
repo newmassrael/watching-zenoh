@@ -753,6 +753,18 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
+    fn close_began(&self) {
+        match &self.0 {
+            Sides::System(system) => system.close_began(),
+            Sides::Program(program) => program.close_began(),
+            #[cfg(feature = "link-settings")]
+            Sides::Both(system, program) => {
+                system.close_began();
+                program.waits.close_began();
+            }
+        }
+    }
+
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         match (&self.0, on) {
             (Sides::System(system), _) => system.wait_room(on, timeout_us),
@@ -2153,6 +2165,37 @@ mod tests {
                 "a socket beside its links"
             );
             assert!(!joined.parks_for_room(link, true), "no wake of its links");
+        }
+    }
+
+    /// The close of a session tells every stack it waits over that it began. Turned red by joined waits
+    /// that leave the word to the provided form, which tells none.
+    #[test]
+    fn a_close_that_begins_is_told_to_each_stack_of_the_waits() {
+        #[derive(Clone, Default)]
+        struct Told(alloc::sync::Arc<core::sync::atomic::AtomicU32>);
+        impl LinkWaits for Told {
+            type Wake = StackWake;
+
+            fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {}
+            fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+                true
+            }
+            fn close_began(&self) {
+                self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let (system, program) = (Told::default(), Told::default());
+        let read = |told: &Told| told.0.load(core::sync::atomic::Ordering::Relaxed);
+        let told = || (read(&system), read(&program));
+        JoinedWaits::<Told, Told>::system(system.clone()).close_began();
+        assert_eq!(told(), (1, 0));
+        JoinedWaits::<Told, Told>::program(program.clone()).close_began();
+        assert_eq!(told(), (1, 1));
+        #[cfg(feature = "link-settings")]
+        {
+            JoinedWaits::<Told, Told>::joined(system.clone(), program.clone()).close_began();
+            assert_eq!(told(), (2, 2));
         }
     }
 

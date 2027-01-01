@@ -4690,3 +4690,84 @@ fn a_message_given_up_before_anything_was_put_tells_nobody() {
         assert_eq!(told_of(&mut sender), (0, handed));
     }
 }
+
+/// Hand `to` the sample `from`, known by `number`, owes next, settled as sent.
+fn hand(
+    from: &mut Endpoint<'static, 'static>,
+    to: &mut Endpoint<'static, 'static>,
+    number: u64,
+) -> Class {
+    let mut out = [0; 64];
+    let (class, channel, bytes) = {
+        let put = from.pending(&mut out).expect("a sample");
+        (put.class, put.channel, put.bytes.to_vec())
+    };
+    from.settle(Outcome::Sent, 0);
+    assert_eq!(to.receive(channel, &bytes, Some(node(number)), 0), Ok(()));
+    class
+}
+
+/// A caller that hands samples in from callbacks learns from `awaits_program` that its program is
+/// to drive: an offer owes an answer, the answer owes pieces, a middle piece nothing, and the
+/// last one a message to be told. Turned red by a sample to put, an event or an earlier time left
+/// out of it.
+#[test]
+fn an_endpoint_says_when_a_sample_it_was_handed_asks_for_its_program() {
+    let plan = plan(ASKED);
+    let mut sender = endpoint(plan, options(1), 1, (0, 200));
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    assert!(!receiver.awaits_program(u64::MAX), "nothing yet");
+    sender
+        .send(whole(30), 5, None, &receivers(&[2]))
+        .expect("sent");
+
+    assert_eq!(hand(&mut sender, &mut receiver, 1), Class::Offer);
+    assert!(receiver.awaits_program(u64::MAX), "an answer is owed");
+    let told = receiver.next_due_ms().expect("a lease");
+    assert_eq!(hand(&mut receiver, &mut sender, 2), Class::Answer);
+    assert!(!receiver.awaits_program(told), "the answer was put");
+    assert!(
+        receiver.awaits_program(told + 1),
+        "a time before the one told"
+    );
+    assert!(sender.awaits_program(u64::MAX), "pieces are owed");
+
+    assert_eq!(hand(&mut sender, &mut receiver, 1), Class::Piece);
+    assert!(
+        !receiver.awaits_program(told),
+        "a middle piece asks for nothing"
+    );
+    assert_eq!(hand(&mut sender, &mut receiver, 1), Class::Piece);
+    assert_eq!(hand(&mut sender, &mut receiver, 1), Class::Piece);
+    assert!(receiver.awaits_program(told), "the message is to be told");
+    assert!(matches!(
+        receiver.next_event(),
+        Some(Event::Received { .. })
+    ));
+}
+
+/// A judging receiver's program is asked for by the offer it is to judge, and no longer once it
+/// has read it; its word then owes an answer. Turned red by an event left out of
+/// `awaits_program`.
+#[test]
+fn an_offer_to_judge_asks_for_the_program_until_it_is_read() {
+    let plan = plan(ASKED);
+    let mut sender = endpoint(plan, options(1), 1, (0, 200));
+    let judging = Options {
+        decides: true,
+        ..options(2)
+    };
+    let mut receiver = endpoint(plan, judging, 0, (1, 200));
+    sender
+        .send(whole(30), 5, None, &receivers(&[2]))
+        .expect("sent");
+    assert_eq!(hand(&mut sender, &mut receiver, 1), Class::Offer);
+    let told = receiver.next_due_ms().expect("its time to judge");
+    assert!(receiver.awaits_program(told), "an offer to judge");
+    let Some(Event::Offered { place, .. }) = receiver.next_event() else {
+        panic!("an offer is told");
+    };
+    assert!(!receiver.awaits_program(told), "read, and not yet judged");
+    assert!(receiver.admit(place, Admission::Take, 0));
+    assert!(receiver.awaits_program(told), "its answer is owed");
+}
