@@ -1105,8 +1105,10 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * peer sent before it, a long live sample say: while a stream goes on bringing
  * parts of that, a query waits up to ten times query_timeout_ms from its last
  * answer. So a cache that never answers, beside live samples a slow link takes
- * long over, keeps those samples that long and no longer. Over TLS what came is
- * seen a record at a time, and over a serial line a frame at a time. That a part
+ * long over, keeps those samples that long and no longer. A message that comes
+ * whole at once has no part, as none over UDP has: where an answer is late behind
+ * such ones alone, the query ends by query_timeout_ms. Over TLS what came is seen
+ * a record at a time, and over a serial line a frame at a time. That a part
  * counts is since revision @abi-revision(part-of-an-answer-counts). Where the
  * history of a source that is not sequenced takes longer than ten times
  * query_timeout_ms, the live samples are delivered first. The history of a
