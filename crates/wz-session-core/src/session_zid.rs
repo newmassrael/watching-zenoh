@@ -116,6 +116,16 @@ impl SessionZid {
         self.bytes
     }
 
+    /// The zid `padded` is the padded form of ([`Self::to_padded`]), none for zeros: what keeps a zid or
+    /// none in a zid's sixteen bytes reads it by.
+    #[inline(always)]
+    pub const fn of_padded(padded: [u8; ZID_MAX]) -> Option<Self> {
+        if u128::from_le_bytes(padded) == 0 {
+            return None;
+        }
+        Some(Self { bytes: padded })
+    }
+
     /// [`Self::to_padded`] lent: the form a set of nodes is asked about a session's own node in
     /// (`peer_target::names_node`), which counts no zeros and cuts none.
     #[inline(always)]
