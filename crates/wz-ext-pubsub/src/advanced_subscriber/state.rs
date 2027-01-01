@@ -1272,6 +1272,13 @@ impl SourceState {
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const ALONE: Marks = Self::TELLS;
 
+    /// What this timestamped source held back went on as its node gave all of its answer with nothing lost
+    /// ([`State::node_answered`]): its history is whole, though nothing held tells it any more. Until
+    /// another is asked, or a loss that may be of any node's. A mark of the numbered sources' alone
+    /// otherwise.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const WENT_WHOLE: Marks = Self::JOB;
+
     /// This timestamped source's history is asked for again, for the samples a full hold-back let go
     /// of ([`Self::asks_again`]): a mark of the numbered sources' alone otherwise.
     #[cfg(feature = "advanced-history")]
@@ -1619,6 +1626,7 @@ impl SourceState {
         let whole = self.links.has(Self::ENDS)
             && !self.went_on()
             && all == crate::advanced_cache::records::Answered::Linked;
+        let whole = whole || self.marks.has(Self::WENT_WHOLE);
         (whole, self.last_delivered().or(joined))
     }
 
@@ -5279,9 +5287,16 @@ impl State {
     /// last such get is over, or another is asked of every node.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     pub(super) fn node_answered(&mut self, tag: SourceTag) -> Run {
-        let (watched, by) = (self.marks.has(Self::WATCHED), self.every_by.0);
+        let (watched, by, held) = (self.marks.has(Self::WATCHED), self.every_by.0, self.held);
         if let Some((source, state)) = self.sources.tagged_mut(tag) {
             state.went.set(SourceState::heard(source.order()), true);
+            if let (SourceKey::Timestamped(_), Some(held)) = (source, held) {
+                // None it holds that an answer brought is one that brought nothing of it.
+                let holed = held.all_answered(&state.held, Order::Time).0
+                    == crate::advanced_cache::records::Answered::Loose;
+                let whole = !holed && !state.went_on();
+                state.marks.set(SourceState::WENT_WHOLE, whole);
+            }
             if watched && state.pending_queries == 0 {
                 state.owed_by = by;
             }
@@ -5298,6 +5313,9 @@ impl State {
         let mut slot = 0;
         while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
             state.went.set(SourceState::heard(source.order()), false);
+            if matches!(source, SourceKey::Timestamped(_)) {
+                state.marks.set(SourceState::WENT_WHOLE, false);
+            }
         }
     }
 
@@ -5375,7 +5393,7 @@ impl State {
                         back.let_go_notes(state.noted());
                     }
                 }
-                if state.marks.has(SourceState::JOB) {
+                if matches!(source, SourceKey::Sequenced(_)) && state.marks.has(SourceState::JOB) {
                     out.stop_job(tag);
                 }
             }
@@ -6691,6 +6709,10 @@ impl State {
         let mut before = self.losses.has(Self::LOST);
         let (mut slot, one_lost) = (0, self.history.has(Self::LOST_OF_ONE));
         while let Some((tag, beside, state)) = self.sources.next_held(&mut slot) {
+            if of_any && matches!(beside, SourceKey::Timestamped(_)) {
+                // Another node may have kept a sample of it, lost past its own node's answer.
+                state.marks.set(SourceState::WENT_WHOLE, false);
+            }
             if met.is_some_and(|(own, _)| own == tag.slot()) {
                 continue;
             }
@@ -6830,8 +6852,12 @@ impl State {
                 continue;
             }
             mended |= state.links.take(SourceState::MENDED);
-            let left = matches!(source, SourceKey::Timestamped(_))
-                && state.went.has(SourceState::LEFT_ANSWER);
+            let timed = matches!(source, SourceKey::Timestamped(_));
+            if timed && state.marks.has(SourceState::WENT_WHOLE) {
+                told = told.or(Some(true));
+                continue;
+            }
+            let left = timed && state.went.has(SourceState::LEFT_ANSWER);
             if state.delivers() || state.untold != 0 || left {
                 return (None, mended);
             }
