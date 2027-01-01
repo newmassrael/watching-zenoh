@@ -817,6 +817,51 @@ mod searches {
         })
     }
 
+    /// A droppable put of a session that states no wait before a drop waits one look for the session
+    /// another thread holds, and is counted lost once. CONTROL: with the session free it is heard.
+    /// Turned red by a take of such a put with no bound, or one that waits for no step of the session
+    /// (`Session::held_in_turn`).
+    #[cfg(all(feature = "send-wait", wz_lays_puts))]
+    #[test]
+    fn a_droppable_put_that_may_wait_for_nothing_waits_a_look_for_the_session() {
+        /// The look, and the turn of the clock its wait may end within.
+        const LOOK_NS: core::ops::RangeInclusive<u64> = 1_000_000..=2_000_000;
+        in_one_order(|sim| {
+            let world = Linked::up_with(sim, 1, HeldPublishDrop::HeldFaces, |config| {
+                config.tx_queue.wait_before_drop_us = 0;
+            });
+            let listener: &IpEngine = &world.listener;
+            let droppable = || put(listener, CongestionControl::Drop);
+            assert_eq!(droppable(), Ok(0), "CONTROL");
+            assert_eq!(world.heard(sim), [1], "CONTROL: the session was free");
+            let clock = sim.clock();
+            let (held, answered) = (Parker::new(), Parker::new());
+            let took_ns = scope(|threads| {
+                let holder = threads.spawn(|| {
+                    listener.holding_as_a_step(|| {
+                        held.unpark();
+                        for _ in 0..100 {
+                            if answered.park_timeout_ns(1_000_000) {
+                                break;
+                            }
+                            clock.advance_ms(1);
+                        }
+                    });
+                });
+                held.park();
+                let from_ns = wz_host_sync::monotonic_ns();
+                assert_eq!(droppable(), Err(FanoutError::HeldConduit));
+                let took_ns = wz_host_sync::monotonic_ns() - from_ns;
+                answered.unpark();
+                holder.join();
+                took_ns
+            });
+            assert!(LOOK_NS.contains(&took_ns), "held {took_ns} ns");
+            assert_eq!(world.heard(sim), [1]);
+            assert_eq!(listener.messages_lost(), Some(1));
+        });
+    }
+
     /// How a droppable put of the session's own may reach its subscribers.
     #[cfg(all(feature = "send-wait", feature = "local-subscriber", wz_lays_puts))]
     #[derive(Clone, Copy, Debug)]
