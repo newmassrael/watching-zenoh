@@ -19250,7 +19250,10 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// Keep `left` beside what the links let go of left, which the next line says
     /// ([`Self::say_never_left`]). What a thread the close passed over finds once the close's line was
     /// said says a line of its own here: the lines come to what the report tells.
-    #[cfg(feature = "link-facts")]
+    #[cfg(all(
+        feature = "link-facts",
+        any(feature = "group", wz_owes_answers, not(wz_told_at_once))
+    ))]
     fn leave_behind(&mut self, left: wz_session_core::link::NeverLeft);
 
     /// Count a link of the face at `at` lost, and, where the build tells the detail of a loss
@@ -19566,7 +19569,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         left
     }
 
-    #[cfg(feature = "link-facts")]
+    #[cfg(all(
+        feature = "link-facts",
+        any(feature = "group", wz_owes_answers, not(wz_told_at_once))
+    ))]
     fn leave_behind(&mut self, left: wz_session_core::link::NeverLeft) {
         if self.engine.left_said {
             say_left_behind(left, self.engine.released);
