@@ -308,6 +308,8 @@ mod tests {
         ] {
             let text = widened(key, room);
             assert_eq!(text.as_deref(), wide, "{key} in {room}");
+            // A build that reads no `**` has nothing match it.
+            #[cfg(feature = "keyexpr-wildcard-double")]
             if let Some(text) = text {
                 let like = key.replace("**", "x");
                 assert!(

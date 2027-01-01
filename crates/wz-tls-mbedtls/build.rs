@@ -169,15 +169,24 @@ fn main() {
     }
     // The C's debug information names the directories of the build by the tokens the library's Rust
     // is remapped to, so the symbols the link writes hold no path of the build.
-    let path_maps = wz_cdylib_build::target_c_path_map_flags();
+    let path_maps = wz_cdylib_build::target_c_path_map_flags(&[&manifest_dir, &mbedtls, &crypto]);
     for flag in &path_maps {
         cmake_config.cflag(wz_cdylib_build::cmake_flags_word(flag));
     }
     // Installed in OUT_DIR, where the crate's tests find the library by `env!("OUT_DIR")`: a build
     // script that only links can be stood in for by a `links` override, and an environment value it
     // printed would change what the crate compiles to.
+    let out = PathBuf::from(env::var("OUT_DIR").expect("set by cargo"));
+    // Configured from nothing each time this script runs. Where the directory holds the cache of an
+    // earlier run that found its C compiler by another name, CMake drops the cache and configures
+    // again without the definitions below, and then looks for the crypto library in its own tree.
+    match std::fs::remove_dir_all(out.join("build")) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => panic!("{}: {e}", out.join("build").display()),
+    }
     let dst = cmake_config
-        .out_dir(env::var("OUT_DIR").expect("set by cargo"))
+        .out_dir(&out)
         .define("TF_PSA_CRYPTO_DIR", &crypto)
         .define("MBEDTLS_CONFIG_FILE", config.join(TLS_CONFIG))
         .define("TF_PSA_CRYPTO_CONFIG_FILE", config.join(CRYPTO_CONFIG))

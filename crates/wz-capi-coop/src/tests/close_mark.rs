@@ -147,7 +147,7 @@ fn a_reader_past_the_close_due_lets_its_link_go_with_no_wait_for_the_peer() {
 /// links were up. Turned red by a close that leaves each link's peer to that link's own end
 /// (no read of them in `Session::let_go_links`), which waits for one after
 /// the other.
-#[cfg(all(feature = "query", feature = "queryable"))]
+#[cfg(all(feature = "push", feature = "query", feature = "queryable"))]
 #[test]
 fn a_close_that_sits_down_waits_for_its_peers_ends_side_by_side() {
     let second_at = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
@@ -163,6 +163,17 @@ fn a_close_that_sits_down_waits_for_its_peers_ends_side_by_side() {
     });
     sim.turns_to_rest();
     assert_eq!(engine.links_held(), 2, "CONTROL: a link to each peer");
+    // A peer sent nothing of the program's is not waited for.
+    engine
+        .publish_on_wire_all(
+            "demo/close/mark",
+            &wz_capi_port::WireKey::literal(),
+            &[0],
+            &wz_session_core::publish_options::PublishOptions::put()
+                .with_locality(wz_session_core::locality::Locality::Remote),
+        )
+        .expect("the session sends the put");
+    sim.turns_to_rest();
     sim.break_every_stream();
     let waited = sim.waits_on_one_stream();
     wz_capi_port::SessionDrive::close(&*engine);

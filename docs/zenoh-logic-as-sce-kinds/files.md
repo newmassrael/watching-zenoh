@@ -527,6 +527,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group/stock.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/closing.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_congested/laid.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/one_limit.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/owed.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/own_sends.rs` | excluded: test | Test-only file by its name. |
@@ -1710,6 +1711,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/keyexpr_canon.rs` | S2 | |
 | `crates/wz-session-core/src/keyexpr_canon/pass.rs` | S2 | |
 | `crates/wz-session-core/src/keyexpr_prefix.rs` | S2 | |
+| `crates/wz-session-core/src/laid_puts.rs` | S7 | |
 | `crates/wz-session-core/src/lease.rs` | S1 | |
 | `crates/wz-session-core/src/lent_control.rs` | S2 | |
 | `crates/wz-session-core/src/lent_ingress.rs` | S10 | |

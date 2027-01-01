@@ -1656,7 +1656,10 @@ mod tests {
 
 /// The table's own rules, one node's table at a time, and the two nodes' tables together over every
 /// order their handshakes can interleave in.
-#[cfg(all(test, feature = "alloc"))]
+// `test` in an attribute of its own: cargo-mutants (docs/mutation-testing.md) reads `cfg(test)` as
+// code that is not to be mutated, and no `cfg(all(test, ..))`.
+#[cfg(test)]
+#[cfg(feature = "alloc")]
 mod book_tests {
     use super::*;
     use crate::policy::SessionPolicy;

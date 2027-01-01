@@ -4027,22 +4027,28 @@ fn a_refused_reply_made_again_once_there_is_room_leaves_the_answer_whole() {
 
 /// A query read while an answer over its link is yet to be gone on with is answered behind that answer:
 /// from the refusal of a reply for want of room, past the send of another thread that found the room and
-/// has not run what goes on with the answer, until that run returned. The CONTROL is the end of the
-/// other query, which nothing holds once the answer went on. Turned red by a Request handed as soon as
-/// nobody waits for the room any more, whose Final leaves before the rest of the answer.
+/// has not run what goes on with the answer, until that run returned. So it is of an answer the table of
+/// those that wait had no place for (`past`), as many others waiting in it. The CONTROL is the end of
+/// the other query, which nothing holds once the answer went on. Turned red by a Request handed as soon
+/// as nobody waits for the room any more, whose Final leaves before the rest of the answer, or by one
+/// held behind the answers of the table alone.
 #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
 #[test]
 fn a_query_behind_an_answer_that_is_to_go_on_is_answered_behind_it() {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use wz_capi_port::{AfterAnswer, Awaited};
+    const MOST: usize = wz_session_core::after_answer::MOST_QUERIES;
     unsafe extern "C" fn count(context: *mut core::ffi::c_void) {
         // SAFETY: the counter of the test, which outlives its session.
         unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
     }
-    each_seed(|seed| {
-        let ran = AtomicUsize::new(0);
-        let context = core::ptr::from_ref(&ran).cast_mut().cast();
-        let node = AfterAnswer::awaiting(count, context, Awaited::Room);
+    let holds = |past: bool, seed| {
+        let (ends, ran) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let node = |ran: &AtomicUsize, awaited| {
+            AfterAnswer::awaiting(count, core::ptr::from_ref(ran).cast_mut().cast(), awaited)
+        };
+        let fills = node(&ends, Awaited::Over);
+        let waits = node(&ran, Awaited::Room);
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
@@ -4062,29 +4068,52 @@ fn a_query_behind_an_answer_that_is_to_go_on_is_answered_behind_it() {
         sim.steps_until(&engine, 0, "the router to see the queryable", || {
             router.seen(|s| s.declares) >= 1
         });
-        router.send(Command::Query(5, "demo/behind/a"));
-        sim.steps_until(&engine, 0, "the callback to keep the query", || {
-            kept.lock().unwrap().is_some()
-        });
-        sim.rest(&engine);
-        let row = kept.lock().unwrap().take().expect("the kept query");
+        let ask = |rid| {
+            router.send(Command::Query(rid, "demo/behind/a"));
+            sim.steps_until(&engine, 0, "the callback to keep the query", || {
+                kept.lock().unwrap().is_some()
+            });
+            sim.rest(&engine);
+            kept.lock().unwrap().take().expect("the kept query")
+        };
+        let mut others = Vec::new();
+        for rid in (100_u32..).take(if past { MOST } else { 0 }) {
+            let row = ask(rid);
+            // SAFETY: the node outlives the session, which runs it for each wait.
+            let kept = unsafe { engine.after_answer(row, core::ptr::NonNull::from(&fills)) };
+            assert_eq!(kept, Ok(()));
+            others.push(row);
+        }
+        let row = ask(5);
         // SAFETY: the node outlives the session, which runs it for the wait below.
-        let waits = unsafe { engine.after_answer(row, core::ptr::NonNull::from(&node)) };
-        assert_eq!(waits, Ok(()));
+        let kept = unsafe { engine.after_answer(row, core::ptr::NonNull::from(&waits)) };
+        assert_eq!(kept, Ok(()));
         assert!(engine.take_room_asked(row), "CONTROL: asked");
         router.send(Command::Query(6, "demo/nobody"));
         sim.rest(&engine);
-        assert_eq!(ran.load(Ordering::SeqCst), 0, "CONTROL: not run yet");
-        assert_eq!(heard_of(&router, 6), (0, 0, 0), "seed {seed:#x}");
+        let of = format!("past {past}, seed {seed:#x}");
+        // Read before the control: the end of a query handed too soon runs what waits.
+        assert_eq!(heard_of(&router, 6), (0, 0, 0), "answered first, {of}");
+        assert_eq!(ran.load(Ordering::SeqCst), 0, "CONTROL: not run yet, {of}");
         engine.run_answered(None);
-        assert_eq!(ran.load(Ordering::SeqCst), 1);
+        assert_eq!(ran.load(Ordering::SeqCst), 1, "{of}");
         reply_kept(&engine, row, "demo/behind/a", b"one").expect("a link with room");
         engine.release_query(row);
         sim.rest(&engine);
-        assert_eq!(heard_of(&router, 5), (1, 0, 1), "seed {seed:#x}");
-        assert_eq!(heard_of(&router, 6), (0, 0, 1), "seed {seed:#x}");
+        assert_eq!(heard_of(&router, 5), (1, 0, 1), "{of}");
+        assert_eq!(heard_of(&router, 6), (0, 0, 1), "{of}");
         let ids = router.seen(|s| s.answer_ids.clone());
-        assert_eq!(ids, [5, 5, 6], "seed {seed:#x}");
+        assert_eq!(ids, [5, 5, 6], "{of}");
+        let count = others.len();
+        for row in others {
+            engine.release_query(row);
+        }
+        sim.rest(&engine);
+        assert_eq!(ends.load(Ordering::SeqCst), count, "{of}");
+    };
+    each_seed(|seed| {
+        holds(false, seed);
+        holds(true, seed);
     });
 }
 
@@ -5632,13 +5661,13 @@ fn a_put_behind_owed_answers(around: fn(&EngineHold<super::sim::IpEngine>, &mut 
 /// owes it settled by the session's expiry policy: the first query's reply is the one frame the
 /// stream link keeps of what its stream did not take, its Final finds no room and is left in its
 /// row, and the next query the read takes is kept, not handed, while the link owes it. With the
-/// policy that keeps the session, the Final's wait is counted and holds nothing back any more, the kept
-/// query is handed, and once the link takes bytes again the reply the link kept, the late Final and
-/// the next query's answer reach the router; with the policy that
+/// policy that keeps the session, the Final's wait is counted, the kept query waits on, and once the
+/// link takes bytes again the reply the link kept and the late Final reach the router, and then the kept
+/// query is handed and answered; with the policy that
 /// closes it, the session is closed. The CONTROL is the session before the wait is spent, the
 /// first query alone handed. Turned red by a wait the expiry does not end, by an owed answer let go
-/// of before its wait, by one past its wait uncounted or never sent though the link lives, or by an answer of the next query
-/// lost.
+/// of before its wait, by one past its wait uncounted or never sent though the link lives, by an answer of the next query
+/// lost, or by a query handed before the late Final left, whose reply goes before that Final.
 #[cfg(feature = "queryable")]
 #[cfg(wz_owes_answers)]
 #[test]
@@ -5725,6 +5754,15 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
                 router.seen(|s| s.answers.is_empty()),
                 "nothing reached the router while the link took no bytes"
             );
+            let from_us = sim.clock().now_us();
+            sim.steps_with_time(&engine, 5, "two waits more", || {
+                sim.clock().now_us() - from_us >= 2 * WAIT_US
+            });
+            assert_eq!(
+                *asked.lock().unwrap(),
+                1,
+                "the next query waits while the link has no room for its answer"
+            );
             sim.give_room(STAND_IN_AT);
             sim.rest(&engine);
             assert_eq!(
@@ -5734,16 +5772,16 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
             );
             assert_eq!(
                 engine.answers_expired(),
-                2,
-                "each query's Final: the peer took nothing between their waits, so the next one's was over"
+                1,
+                "the first query's Final alone waited past the bound"
             );
             assert_eq!(
                 router.seen(|s| (s.answers.clone(), s.answer_ids.clone())),
                 (
-                    vec!["reply", "reply", "final", "final"],
-                    vec![43, 44, 43, 44]
+                    vec!["reply", "final", "reply", "final"],
+                    vec![43, 43, 44, 44]
                 ),
-                "the reply the link kept and the next query's, then the late Final and the next one's"
+                "the reply the link kept and the late Final, then the next query's answer"
             );
         });
     }
@@ -6198,14 +6236,14 @@ fn a_declaration_made_behind_an_answer_owed_is_told_once_there_is_room() {
     });
 }
 
-/// What a session owes a peer that reads nothing holds back nothing else for its wait: a peer beside
+/// What a session owes a peer that reads nothing holds back nothing but that peer's later queries: a peer beside
 /// it is asked and answered, and hears of the session within its lease however long the wait, and a
 /// put that may not be dropped waits its own bound in its call: within that lease, or, where it
 /// waits for as long as its peer reads (`Session::progress_left_us`), its wait whole. A later query of
-/// the peer that is owed is kept, and handed once the wait is spent. The CONTROL is the wait, longer
+/// the peer that is owed is kept, past the wait too, as its answer has no room either. The CONTROL is the wait, longer
 /// than the session's lease and under way at each step. Turned red by a wait spent holding the
 /// session, by a debt's wait taken for a put's (`SessionLinkActions::blocking_wait_us`), or by a query
-/// kept past the wait.
+/// handed with no room for its answer (`owed::Debts::requests_wait`).
 #[cfg(all(wz_owes_answers, feature = "listen", feature = "push"))]
 #[test]
 fn an_answer_that_waits_for_a_full_stack_holds_back_nothing_else() {
@@ -6313,15 +6351,24 @@ fn an_answer_that_waits_for_a_full_stack_holds_back_nothing_else() {
             put_us < put_most_us,
             "a put waited {put_us} us (seed {seed:#x})"
         );
-        sim.steps_with_time(&engine, STEP_MS, "the later query to be handed", || {
-            *asked.lock().unwrap() == 3
+        sim.steps_with_time(&engine, STEP_MS, "the wait to be spent", || {
+            engine.answers_expired() > 0
         });
         let kept_us = sim.clock().now_us() - from_us;
-        // The put holds this thread, which hands the query, for as long as it waits.
+        // The put holds this thread, which settles the wait, for as long as it waits.
         let from_most_us = wait_us.max(before_us - from_us + put_us);
         assert!(
             (wait_us..from_most_us + LEASE_US).contains(&kept_us),
-            "the later query was kept {kept_us} us (seed {seed:#x})"
+            "the wait was spent in {kept_us} us (seed {seed:#x})"
+        );
+        let spent_us = sim.clock().now_us();
+        sim.steps_with_time(&engine, STEP_MS, "a wait more", || {
+            sim.clock().now_us() - spent_us > wait_us
+        });
+        assert_eq!(
+            *asked.lock().unwrap(),
+            2,
+            "the later query waits past it (seed {seed:#x})"
         );
         assert_eq!(engine.faces_up(), 2, "each link stands");
     });

@@ -15,13 +15,15 @@ use std::thread;
 
 use sce_rust_runtime::test::{Instant, SystemAdapter};
 use socket2::SockRef;
-use wz_conformance_lt::adapter::{LinkEnd, LiveAdapter};
+use wz_conformance_lt::adapter::LinkEnd;
 use wz_conformance_lt::cancel::Cancel;
 use wz_conformance_lt::stream_link::{Arrival, Heard, LinkEvent, Split, WriteRefused};
 use wz_conformance_lt::tap::Direction;
 use wz_host_test_support::stall::until;
 
-use crate::world::{batch, environment, linked, listening, octets, rest, Kept, FOR_EVER, KEY};
+use crate::world::{
+    batch, closed, environment, linked, listening, octets, rest, started, Kept, FOR_EVER, KEY,
+};
 
 #[test]
 fn a_wait_ends_by_the_cancel_and_not_by_its_time() {
@@ -104,7 +106,7 @@ fn a_cancel_ends_a_write_that_waits_for_the_other_end() {
     let kept = Arc::new(Kept::default());
     let environment = environment(Some(kept.clone()));
     let cancel = environment.cancel.clone();
-    let mut adapter = LiveAdapter::new(environment);
+    let mut adapter = started(environment);
     adapter
         .tmp("ut", lower, "TmpUpper", MAX)
         .expect("the channel");
@@ -112,17 +114,18 @@ fn a_cancel_ends_a_write_that_waits_for_the_other_end() {
     let mut frame = MAX.to_be_bytes().to_vec();
     frame.extend_from_slice(&message);
     let sending = thread::spawn(move || {
-        adapter.send("ut", &octets("TmpLower", &message), 0);
-        adapter
+        let sent = adapter.send("ut", &octets("TmpLower", &message), 0);
+        (sent, adapter)
     });
     let mut sent = vec![0u8];
     peer.read_exact(&mut sent).expect("the write has begun");
     cancel.cancel();
     until("the end of the send", || sending.is_finished());
-    let adapter = sending.join().expect("the run");
+    let (carried, mut adapter) = sending.join().expect("the run");
 
-    assert_eq!(adapter.next_input(), None);
-    assert_eq!(*adapter.faults().lock().unwrap(), []);
+    assert_eq!(carried, Ok(()), "what the cancel cut short is no failure");
+    assert_eq!(adapter.next_input(None), Ok(None));
+    assert_eq!(closed(adapter), Ok(()));
     sent.extend(rest(&mut peer));
     assert!(sent.len() < frame.len(), "all {} octets left", sent.len());
     assert!(frame.starts_with(&sent));
@@ -135,7 +138,7 @@ fn a_cancel_ends_the_wait_for_an_input_and_what_follows_it() {
     let (implementation, address) = listening();
     let environment = environment(None);
     let cancel = environment.cancel.clone();
-    let mut adapter = LiveAdapter::new(environment);
+    let mut adapter = started(environment);
     let end = LinkEnd::Dial {
         to: address,
         from: None,
@@ -143,22 +146,23 @@ fn a_cancel_ends_the_wait_for_an_input_and_what_follows_it() {
     adapter
         .link("link", end, "StreamBatch", None)
         .expect("the link");
-    adapter.send("link", &octets("StreamBatch", &batch(&[1])), 0);
+    let first = adapter.send("link", &octets("StreamBatch", &batch(&[1])), 0);
+    assert_eq!(first, Ok(()));
     let (mut peer, _) = implementation.accept().expect("the dial");
-    let waiting = thread::spawn(move || (adapter.next_input(), adapter));
+    let waiting = thread::spawn(move || (adapter.next_input(None), adapter));
     cancel.cancel();
     until("the end of the wait", || waiting.is_finished());
     let (answered, mut adapter) = waiting.join().expect("the run");
-    assert_eq!(answered, None);
-    assert!(adapter.take_inputs_due(Instant::MAX).is_empty());
-    adapter.send("link", &octets("StreamBatch", &batch(&[2])), 0);
+    assert_eq!(answered, Ok(None));
+    let due = adapter.take_inputs_due(Instant::MAX);
+    assert!(due.expect("no failure").is_empty());
+    let second = adapter.send("link", &octets("StreamBatch", &batch(&[2])), 0);
+    assert_eq!(second, Ok(()));
     assert_eq!(
         rest(&mut peer),
         batch(&[1]),
         "nothing is sent after the cancel"
     );
     assert_eq!(adapter.crossings().lock().unwrap().len(), 1);
-    let faults = adapter.faults();
-    drop(adapter);
-    assert_eq!(*faults.lock().unwrap(), []);
+    assert_eq!(closed(adapter), Ok(()));
 }

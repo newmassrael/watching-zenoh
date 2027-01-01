@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use sce_rust_runtime::json;
 use sce_rust_runtime::test::{
-    Instant, LogKind, RecordingAdapter, SystemAdapter, TestCaseResult, TestCaseRun, TestLogEvent,
+    Clock as RunsOn, Instant, LogKind, RecordingAdapter, SystemAdapter, TestCaseResult,
+    TestCaseRun, TestLogEvent, TestSystemFailure,
 };
 use wz_codegen_build::data_dir;
 use wz_conformance_lt::adapter::Asked;
@@ -3366,7 +3367,16 @@ fn text(text: &str) -> Vec<u8> {
 }
 
 impl SystemAdapter for Implementation {
-    fn send(&mut self, system_port: &str, crossing: &Crossing, now: Instant) {
+    fn start(&mut self) -> Result<RunsOn, TestSystemFailure> {
+        Ok(RunsOn::Virtual)
+    }
+
+    fn send(
+        &mut self,
+        system_port: &str,
+        crossing: &Crossing,
+        now: Instant,
+    ) -> Result<(), TestSystemFailure> {
         let octets = match crossing {
             Crossing::Octets { octets, .. } => octets,
             Crossing::Value(message) => {
@@ -3383,7 +3393,7 @@ impl SystemAdapter for Implementation {
                     Asked::Hold(held) => self.held(held, now),
                     Asked::Close => panic!("no case ends the one link of an implementation"),
                 }
-                return;
+                return Ok(());
             }
         };
         match system_port {
@@ -3394,21 +3404,28 @@ impl SystemAdapter for Implementation {
                 self.joined = self.joined.saturating_sub(1);
                 let batch = &octets[2..];
                 if joined && self.fault == Fault::LosesBehindOpen && batch[0] & 0x1f != OPEN {
-                    return;
+                    return Ok(());
                 }
                 self.receives_batch(batch, now);
             }
             other => panic!("{other} is no port of the case"),
         }
+        Ok(())
     }
 
-    fn next_input(&self) -> Option<Instant> {
+    fn next_input(
+        &mut self,
+        _until: Option<Instant>,
+    ) -> Result<Option<Instant>, TestSystemFailure> {
         let sent = self.sent.iter().map(|(at, ..)| *at);
         let due = self.due().map(|(ends, keeps)| ends.min(keeps));
-        sent.chain(due).min()
+        Ok(sent.chain(due).min())
     }
 
-    fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
+    fn take_inputs_due(
+        &mut self,
+        now: Instant,
+    ) -> Result<Vec<(String, Crossing)>, TestSystemFailure> {
         self.idles(now);
         let mut due = Vec::new();
         self.sent.retain(|(at, port, octets)| {
@@ -3429,7 +3446,11 @@ impl SystemAdapter for Implementation {
             }
             *at > now
         });
-        due
+        Ok(due)
+    }
+
+    fn close(self: Box<Self>) -> Result<(), TestSystemFailure> {
+        Ok(())
     }
 }
 
@@ -3525,7 +3546,8 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         case.module_parameters,
     )
     .with_codecs(codecs)
-    .run();
+    .run()
+    .expect("a made implementation fails at nothing");
     let record = Record::of(&case.suite, &case.test_case.name, &crossed.lock().unwrap());
     (result, record)
 }

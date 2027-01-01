@@ -1,19 +1,19 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# Nightly mutation testing (Layer Cmut, docs/mutation-testing.md): each scope of
-# deploy/mutation_ratchet.json in a job of its own, its files mutated one change at a time by
-# cargo-mutants in a copy of the workspace, its crate's own tests run against each change, and the
-# scope's counts held to its committed row. Not on a push: a scope takes hours, which no push can
-# wait on; Layer C0 holds the table itself on every push.
+# Nightly mutation testing (Layer Cmut, docs/mutation-testing.md): each part of
+# deploy/mutation_ratchet.json, a scope or a shard of its mutants, in a job of its own, the scope's
+# files mutated one change at a time by cargo-mutants in a copy of the workspace, its crate's own
+# tests run against each change, and what they missed held to the scope's committed list. Not on a
+# push: a scope takes hours, which no push can wait on; Layer C0 holds the table itself on every push.
 #
-# The scopes are read from the table by the first job, the plan (scripts/lib/lane_verdicts.py), which
-# writes the matrix of the scopes whose passes it does not reuse. A scope added there is named in the
-# plan job's `matrices` fallback here too (lane_verdicts.py --check holds the two equal), so a plan
-# that cannot be made still runs every scope. A red night is a debt item of its own (a missed mutant is a test
-# to write, a lower kill rate a test that stopped noticing), not a red of the push it ran after.
+# The parts are read from the table by the first job, the plan (scripts/lib/lane_verdicts.py), which
+# writes the matrix of those whose passes it does not reuse. A part added there is named in the plan
+# job's `matrices` fallback here too (lane_verdicts.py --check holds the two equal), so a plan that
+# cannot be made still runs every part. A red night is a debt item of its own (a missed mutant is a test
+# to write, or one that stopped noticing), not a red of the push it ran after.
 #
-# No cargo cache: cargo-mutants builds each scope in a copy of the workspace with its own target
+# No cargo cache: cargo-mutants builds each part in a copy of the workspace with its own target
 # directory, which no cache entry of this repository holds, and the cache budget has no room for
 # another class (.github/cache-classes.json).
 
@@ -27,7 +27,7 @@ on:
   # the run is named `Mutation @ <sha>` so that scripts/lib/night_dispatch.py --verdict finds a
   # candidate's run by the commit and no reader of main's nights takes it for one (2.5 there).
   # A dispatch with `change` and `sha` is the change run of that commit, named
-  # 'Mutation change @ <sha>': the plan reuses each scope whose key holds a pass, so it mutates the
+  # 'Mutation change @ <sha>': the plan reuses each part whose key holds a pass, so it mutates the
   # scopes the commit moved (docs/design/commit-verdicts.md).
   workflow_dispatch:
     inputs:
@@ -59,7 +59,7 @@ jobs:
   # needs it: a job runs only when the plan names it, and a lane step is skipped when the plan reuses
   # a hosted pass at its key; the step summary names each reuse and the run it reuses. A plan that
   # cannot be made names every job. lane-verdicts.yml records the run's outcomes against it.
-  # It writes the matrix of `mutants`: the scopes of the table whose passes it does not reuse.
+  # It writes the matrix of `mutants`: the parts of the table whose passes it does not reuse.
   plan:
     name: what this run reuses (lane reuse plan)
     runs-on: ubuntu-22.04
@@ -80,7 +80,7 @@ jobs:
       # pass, each job's guard runs it: no list of the jobs is kept here. A matrix has every row.
       jobs: ${{ steps.plan.outputs.jobs }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
-      matrices: ${{ steps.plan.outputs.matrices || '{"mutants":["session-core-sequence","session-core-establishment","session-core-liveness","codecs-hand-written","capi-pico-doors"]}' }}
+      matrices: ${{ steps.plan.outputs.matrices || '{"mutants":["session-core-sequence-shard-0-of-6","session-core-sequence-shard-1-of-6","session-core-sequence-shard-2-of-6","session-core-sequence-shard-3-of-6","session-core-sequence-shard-4-of-6","session-core-sequence-shard-5-of-6","session-core-establishment-shard-0-of-12","session-core-establishment-shard-1-of-12","session-core-establishment-shard-2-of-12","session-core-establishment-shard-3-of-12","session-core-establishment-shard-4-of-12","session-core-establishment-shard-5-of-12","session-core-establishment-shard-6-of-12","session-core-establishment-shard-7-of-12","session-core-establishment-shard-8-of-12","session-core-establishment-shard-9-of-12","session-core-establishment-shard-10-of-12","session-core-establishment-shard-11-of-12","session-core-liveness-shard-0-of-4","session-core-liveness-shard-1-of-4","session-core-liveness-shard-2-of-4","session-core-liveness-shard-3-of-4","codecs-hand-written","capi-pico-doors"]}' }}
       traced: ${{ steps.plan.outputs.traced || '{}' }}
     steps:
       - name: Give the tools' pools the runner's CPUs
@@ -148,21 +148,21 @@ jobs:
         run: python3 scripts/lib/lane_verdicts.py --made --plan-file lane-verdicts-plan/lane-plan.json
 
   mutants:
-    name: mutants ${{ matrix.scope }}
+    name: mutants ${{ matrix.part }}
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'mutants')) }}
     needs: plan
     runs-on: ubuntu-22.04
-    # A scope is cut so that it ends well inside this; its first measured night says how long
-    # it takes, and a scope that comes near it is split in the table.
-    timeout-minutes: 340
+    # The table gives a scope as many parts as keep the slowest machine of the fleet, at four times
+    # this runner's pace, under 90 minutes for each (docs/mutation-testing.md, 5).
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        scope: ${{ fromJSON(needs.plan.outputs.matrices).mutants }}
+        part: ${{ fromJSON(needs.plan.outputs.matrices).mutants }}
     env:
       WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
-      WZ_TRACED_ROW: ${{ matrix.scope }}
-      WZ_CMUT_PART: ${{ matrix.scope }}
+      WZ_TRACED_ROW: ${{ matrix.part }}
+      WZ_CMUT_PART: ${{ matrix.part }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -191,16 +191,16 @@ jobs:
           echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
           exit 1
 
-      - name: Layer Cmut — mutate ${{ matrix.scope }} and hold it to its row
+      - name: Layer Cmut — mutate ${{ matrix.part }} and hold it to its row
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/run-ci.sh --layer Cmut
 
       # Every night and not only a red one: the missed list and each mutant's log are what a
       # person writes the next test from.
-      - name: Upload the outcomes of ${{ matrix.scope }}
+      - name: Upload the outcomes of ${{ matrix.part }}
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mutants-${{ matrix.scope }}
-          path: target/cmut/${{ matrix.scope }}/out/
+          name: mutants-${{ matrix.part }}
+          path: target/cmut/${{ matrix.part }}/out/
           if-no-files-found: ignore

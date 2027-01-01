@@ -756,8 +756,8 @@ every other owner is in a turn now waits for one of those turns to end, where it
 upstream's `block_in_place` makes one after the start, which the rulings refuse. The listening
 host holds both sides: `a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another`
 (two owners wide, the other owner takes the face) and
-`a_callback_that_marks_its_wait_in_a_pool_one_wide_leaves_its_other_face_to_its_end` (one wide,
-the face waits on its blocked owner, no owner made). The cost in a
+`a_callback_that_marks_its_wait_in_a_pool_one_wide_leaves_its_other_face_to_its_seat` (one wide,
+the session's seat reads the face, no owner made). The cost in a
 process: the width's threads (two by default) stand from the first open of a pooled session to the
 close of the last, idle where no face is given, where they were made at the first face and ended a
 second after the last; each step's register row records the RSS of the listening host's test

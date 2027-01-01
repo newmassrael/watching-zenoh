@@ -49,7 +49,7 @@ What exists, and why each missed them:
 | `scripts/lib/pico_upstream_programs.py` (control, `:163-191`) and Layer Z | zenoh-pico's own tests and examples on wz | upstream's example inputs only |
 | `scripts/lib/pico_windows_fuzz.py:4-35` | a peer's bytes fuzzed into wz's Windows DLL | crash only, no oracle, the wire and not the API |
 | `conformance/differential` (`Cargo.toml:4-12`) | the Rust family crates against upstream's | Rust, not the C ABI |
-| Layer Cmut (`.github/workflows/mutation.yml:4-14`) | kill rate of a crate's own suite (`docs/mutation-testing.md:111-114`) | measures the crate's tests, not a differential; the pico scope is three files (`deploy/mutation_ratchet.json:72`) |
+| Layer Cmut (`.github/workflows/mutation.yml:4-14`) | what a crate's own suite misses (`docs/mutation-testing.md:124-126`) | measures the crate's tests, not a differential; the pico scope is three files (`deploy/mutation_ratchet.json:79`) |
 
 The pieces are there: a compile-once, link-twice runner (`compile_pico_source`,
 `crates/wz-integration-tests/src/lib.rs:2081`), a probe generated from the preprocessed header
@@ -257,7 +257,9 @@ answers. What a cell of it records is a property a program leans on instead of t
 stands between two readings of the system's own, a sleep lasts at least what it was asked, a random
 number varies, a fill reaches the bytes it was given and none past them, a block that grew keeps what
 it held, a mutex locked twice by a non-recursive lock is a refusal on both), so two such records are
-held equal like any others. A sleep of the greatest durations ends in no run and is an exemption.
+held equal like any others. The number of an entity's id is such an answer too: wz counts the entities
+of a session whose id a config states from a place its opening draws, and zenoh-pico from one, so a cell
+reads that the entity has a number, and the session it is of whole. A sleep of the greatest durations ends in no run and is an exemption.
 
 The code a refusal of the system is answered with is no property of the machine's: wz answers one on
 every host (`crates/wz-capi-pico/src/os/answers.rs`), where zenoh-pico's backends each have their
@@ -539,14 +541,14 @@ differential kills.
   inside the crate; the `zext_*` doors are outside, having no zenoh-pico counterpart.
 - **Oracle**: the landing cell set and the corpus of 7.2, run against the mutated library, which
   the runner builds from the tree it runs in (never a fixture of another tree). This differs from a
-  Cmut scope, whose oracle is the crate's own suite (`mutation-testing.md:111-114`), so the scope
+  Cmut scope, whose oracle is the crate's own suite (`mutation-testing.md:124-126`), so the scope
   carries `"oracle": "capi-pico-differential"` and the gate reads the kind.
 - **What must die**: every mutant that replaces the body of an inventory function with a value of
   its type, all of them, at once: one that lives means the rows exercise nothing that function
-  returns. The kill rate of the rest is held by the ratchet's existing rule (red when the rate falls
-  or the missed count rises, or when the row is null). Its floor is the first measured kill rate,
-  held as the ratchet's row (owner 2026-12-18), and a run that measures more prints the tighter row
-  to commit.
+  returns. The rest is held by the ratchet's existing rule (red for a missed mutant the
+  scope's list does not name, or when the list is null). Its floor is what the first run measured,
+  held as the ratchet's row (owner 2026-12-18), and a run that catches more prints the names to take
+  off.
 - **Controls**: each run first applies two known mutants (`z_bytes_len` answering 0, the NULL check
   of `z_entity_global_id_new` removed) and refuses the run unless both die, so a runner that linked
   the wrong library cannot report a rate.

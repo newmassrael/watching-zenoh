@@ -973,8 +973,8 @@ pub struct TxPipeline {
     /// stack taking nothing, in microseconds: as long as a blocking send waits for room, which is
     /// `transport/link/tx/queue/congestion_control/block/wait_before_close` within what the lease
     /// leaves (`crate::lease::lease_left_us`). What its end costs is the message: a frame no byte of
-    /// which went is let go, and the rest of one its stack began is written on by the link's next
-    /// send. The link ends for its time by its lease alone.
+    /// which went is let go, and the rest of one its stack began is written on by the session's read
+    /// or the link's next send. The link ends for its time by its lease alone.
     pub write_wait_us: u64,
 }
 
@@ -1457,6 +1457,13 @@ pub trait BoxedLinkDriver {
     fn set_lease(&self, lease_ms: u64) {
         let _ = lease_ms;
     }
+
+    /// The link's close listens for nothing of its peer once the peer's stack has every byte
+    /// ([`Self::set_lease`]): the link carried nothing its session's program would miss. Told before the
+    /// close begins, under the link's send place. A driver whose close listens to no peer has nothing to
+    /// leave out. A driver that WRAPS another must forward this.
+    #[cfg(feature = "alloc")]
+    fn listen_no_more(&self) {}
 
     /// How long, in milliseconds up to `now_ms` on the session's clock, the link has owed its
     /// stream bytes and seen it take none, counted from the first of these questions that found it
@@ -2061,10 +2068,11 @@ pub trait BoxedLinkDriver {
         LinkCause::UNSTATED
     }
 
-    /// Whether the rest of a frame its stream took in part waits in the link for the session's next
-    /// send: the peer can use no byte of that frame yet, so it is no speech in its keep-alive tick,
-    /// and the KeepAlive the tick owes writes the rest on. The default is a link that leaves none to
-    /// the session.
+    /// Whether the rest of a frame its stream took in part waits in the link for the session to
+    /// write it on, as its read does once the stream has room, and any send of the link before its
+    /// own frame: the peer can use no byte of that frame yet, so it is no speech in its keep-alive
+    /// tick. None of a link that writes nothing more. The default is a link that leaves none to the
+    /// session.
     fn leaves_rest(&self) -> bool {
         false
     }
@@ -4513,6 +4521,8 @@ impl LostCause {
     /// `Other`, there being no number of a stack for it. A build with `call-cause` names what this
     /// side found, what the peer sent that it could not take, a certificate that ran out, and its own
     /// close however it ended, by their own kinds.
+    // Out of line: a link's end is read by it twice in one body and again behind that body.
+    #[cfg_attr(feature = "call-cause", inline(never))]
     pub fn link_cause(self) -> LinkCause {
         match self {
             Self::PeerClosed => LinkCause::new(LinkCauseKind::ClosedByPeer, 0),

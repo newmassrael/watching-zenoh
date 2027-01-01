@@ -353,6 +353,14 @@ impl<S: TimestampStorage> TimestampIn<S> {
         Self::read_into(cursor, _out);
     }
 
+    /// [`Self::read_into_inline`], under the name every view reads into its place
+    /// with a chain hook (docs/adr/0227): `Timestamp` is its own view
+    /// and holds no chain, so `_hook` is shown nothing and may be any hook.
+    #[inline(always)]
+    pub fn read_into_with_inline<'f, H>(cursor: &mut SceReader<'f>, _out: &mut Self, _hook: &mut H) where S: TimestampFrom<'f> {
+        Self::read_into_inline(cursor, _out);
+    }
+
     /// The largest frame of this codec: no value encodes to more bytes.
     /// What `encode_to_vec` reserves, and the size of a caller-owned
     /// `SliceSink` that holds every frame.
@@ -640,7 +648,7 @@ pub trait TimestampHook<'f> {
         &mut self,
         _reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         _admit: &::sce_forge_runtime::codec::ChainAdmit,
-        _entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        _entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         _rank: Option<u32>,
         _entry: &'f [u8],
     ) -> bool {
@@ -670,7 +678,7 @@ impl<'f, H: ?Sized + TimestampHook<'f>> ::sce_forge_runtime::table::TableHook<'f
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) {
@@ -699,6 +707,11 @@ impl<'f, H: TimestampHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0
     fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
         TimestampView::read_into_with(_r, _out, _h);
     }
+
+    #[inline(always)]
+    fn read_into_in_place(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        TimestampView::read_into_with_inline(_r, _out, _h);
+    }
 }
 
 /// How a chain of `Timestamp` whose loop a body on the build's hot path holds in
@@ -725,7 +738,7 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for TimestampHeldWalk {
 impl<'f, H: TimestampHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for TimestampHeldWalk {
     #[inline(always)]
     fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
-        *_out = TimestampView::read_with_inline(_r, _h);
+        TimestampView::read_into_with_inline(_r, _out, _h);
     }
 }
 

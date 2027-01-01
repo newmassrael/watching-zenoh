@@ -505,58 +505,48 @@ impl FacesNamed {
 }
 
 /// The faces' entries of a read's wait in `rows`, beside the session's where they are kept from the
-/// wait before (`looks`), and what bounds the wait by them ([`put_face_entries`]); `None` where a
-/// face holds input. `walk` is one walk of the faces, which answers what the rows told
-/// ([`FacesNamed`]) and none where it met held input: handed nothing, it looks at the rows alone;
-/// handed the wait's rows, it puts each row's entry there too, told with the count it was read after
-/// ([`super::read_row`]). `kept` is what the entries in `rows` were read after: where a look finds
-/// the same, `rows` holds the wait as it is, and no entry is read. Elsewhere, and where the session's
-/// entries are put anew too, the walk puts them, so a link told anew meanwhile leaves a count the
-/// next look does not find.
-// One call of `walk`, in a loop that runs at most twice: its body, which reads every row, is
-// written once for the look and the put.
+/// wait before (`look`), and what bounds the wait by them ([`put_face_entries`]); `None` where a
+/// face holds input. `look` is what a walk that looked at the rows alone answers, `None` where none was
+/// made and the session's entries are put anew too, and `kept` what the entries in `rows` were read after:
+/// where the two are the same, `rows` holds the wait as it is, and no entry is read. Elsewhere `walk`
+/// is made, the same walk handed the wait's rows: it puts each row's entry there, told with the count it
+/// was read after ([`super::read_row`]), and answers what the rows told ([`FacesNamed`]), none where
+/// it met held input. So a link told anew meanwhile leaves a count the next look does not find.
+// The look is its caller's, made before this: a wait nothing moved before, which an idle read makes at
+// each step, runs a walk that knows it puts nothing.
 #[cfg(any(feature = "listen", feature = "group"))]
 #[inline(always)]
 pub fn gather_faces(
     rows: &mut WaitRows,
     kept: &mut FacesNamed,
-    looks: bool,
-    mut walk: impl FnMut(Option<&mut FacesPut<'_>>) -> Option<FacesNamed>,
+    look: Option<Option<FacesNamed>>,
+    walk: impl FnOnce(&mut FacesPut<'_>) -> Option<FacesNamed>,
 ) -> Option<(bool, u64)> {
     const PLAIN: (bool, u64) = (false, u64::MAX);
-    let mut puts = !looks;
-    if puts {
-        *kept = FacesNamed::UNTOLD;
+    if let Some(look) = look {
+        // Held input leaves the wait before as it is, for the next look to find.
+        let named = look?;
+        if named.is_told() && named == *kept {
+            return Some(PLAIN);
+        }
+        rows.keep_beside_faces();
+    } else {
         rows.clear();
     }
-    loop {
-        let held = rows.len;
-        let mut put = if puts {
-            Some(FacesPut::into_rows(rows))
-        } else {
-            None
-        };
-        let named = walk(put.as_mut());
-        let Some(bounds) = put.map(FacesPut::bounds) else {
-            if named.is_some_and(|named| named.is_told() && named == *kept) {
-                return Some(PLAIN);
-            }
-            named?;
-            *kept = FacesNamed::UNTOLD;
-            rows.keep_beside_faces();
-            puts = true;
-            continue;
-        };
-        let Some(named) = named else {
-            // No more than the rows held as the walk began.
-            rows.len = held;
-            return None;
-        };
-        if bounds == PLAIN {
-            *kept = named;
-        }
-        return Some(bounds);
+    *kept = FacesNamed::UNTOLD;
+    let held = rows.len;
+    let mut put = FacesPut::into_rows(rows);
+    let named = walk(&mut put);
+    let bounds = put.bounds();
+    let Some(named) = named else {
+        // No more than the rows held as the walk began.
+        rows.len = held;
+        return None;
+    };
+    if bounds == PLAIN {
+        *kept = named;
     }
+    Some(bounds)
 }
 
 /// What a look that asked everything a step asks and found nothing leaves for the steps after it:
@@ -1081,10 +1071,7 @@ mod tests {
             entry: Some(entry),
         };
         let mut gather = |rows: &mut WaitRows, look: Option<FacesNamed>, faces: &[EntryRead]| {
-            gather_faces(rows, &mut kept, look.is_some(), |put| {
-                let Some(put) = put else {
-                    return look;
-                };
+            gather_faces(rows, &mut kept, look.map(Some), |put| {
                 reads.set(reads.get() + 1);
                 let mut named = FacesNamed::NO_ROW;
                 for row in faces.iter().copied() {
@@ -1135,10 +1122,9 @@ mod tests {
 
     /// Held input ends a gather with no wait, whichever walk finds it: the look, which leaves the
     /// wait before as it is, for the next look to find; or the walk that puts the entries, which lets
-    /// go of those it put and leaves the session's, with nothing said of the faces. The walk is made
-    /// once where the look answers, and once more only where it told other entries. Turned red by a
-    /// look that lets the wait before go, by entries a put left behind held input, by a put that is
-    /// read as kept, or by a walk made more than twice.
+    /// go of those it put and leaves the session's, with nothing said of the faces. The entries are put
+    /// once, and only where the look told others. Turned red by a look that lets the wait before go, by
+    /// entries a put left behind held input, by a put that is read as kept, or by a put made twice.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[test]
     fn held_input_ends_a_gather_whichever_walk_finds_it() {
@@ -1152,34 +1138,28 @@ mod tests {
         let told_anew = FacesNamed::NO_ROW.and(0, Some(4));
         let mut kept = FacesNamed::UNTOLD;
         let mut rows = WaitRows::reserved(3).expect("the test's heap");
-        let first = gather_faces(&mut rows, &mut kept, false, |put| {
-            assert!(put?.put(Some(entry(0))));
+        let first = gather_faces(&mut rows, &mut kept, None, |put| {
+            assert!(put.put(Some(entry(0))));
             Some(named)
         });
         assert_eq!(first, Some((false, u64::MAX)), "CONTROL: a wait is made");
         assert!(rows.put(wake) && kept == named, "CONTROL: and kept");
 
-        let mut walks = 0;
-        let looked = gather_faces(&mut rows, &mut kept, true, |put| {
-            walks += 1;
-            assert!(put.is_none(), "the look puts nothing");
-            None
+        let looked = gather_faces(&mut rows, &mut kept, Some(None), |_| {
+            panic!("no entry is put behind a look that found held input")
         });
-        assert_eq!((looked, walks), (None, 1), "the look found held input");
+        assert_eq!(looked, None, "the look found held input");
         assert!(rows.len() == 2 && kept == named, "the wait before stands");
 
         let mut walks = 0;
-        let put = gather_faces(&mut rows, &mut kept, true, |put| {
+        let put = gather_faces(&mut rows, &mut kept, Some(Some(told_anew)), |put| {
             walks += 1;
-            let Some(put) = put else {
-                return Some(told_anew);
-            };
             assert!(put.put(Some(entry(0))), "the first face waits");
             assert!(put.put(None), "a row that gives nothing is passed");
             assert!(!put.put(Some(FaceEntry::Holds)), "held input ends the walk");
             None
         });
-        assert_eq!((put, walks), (None, 2), "the put found held input");
+        assert_eq!((put, walks), (None, 1), "the put found held input");
         assert_eq!(rows, [wake], "the session's entry alone");
         assert!(!kept.is_told(), "nothing is said of the faces");
     }

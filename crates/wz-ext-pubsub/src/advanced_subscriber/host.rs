@@ -2127,13 +2127,18 @@ unsafe fn ask_history<E: SubscriberHost>(
     finish: Finish,
     counted: bool,
 ) -> Asked {
-    // SAFETY: the caller's.
-    let since = unsafe { decide(shared, |state| state.asks_since(finish.of())) };
-    let (most, age) = shared.late;
-    let parameters = match since {
-        Some(since) => GetParameters::rest(shared.contract, most, since),
-        None => GetParameters::history(shared.contract, most, age),
+    #[cfg(feature = "link-history-gate")]
+    let link = matches!(finish, Finish::Link(_));
+    #[cfg(not(feature = "link-history-gate"))]
+    let link = false;
+    // One more get of a node's is asked of that, whatever others said.
+    let from = if matches!(finish, Finish::Again(_)) {
+        super::plans::AsksFrom::default()
+    } else {
+        // SAFETY: the caller's.
+        unsafe { decide(shared, |state| state.asks_from(finish.of(), link)) }
     };
+    let parameters = GetParameters::history_from(shared.contract, shared.late, &from);
     let mut timeout_ms = match on {
         GetOn::Of { within, .. } => within,
         _ => shared.timeout_ms,
@@ -3549,10 +3554,13 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
         Entry::GetEnd { tag, end, left } => {
             let (finish, need) = (Finish::of_tag(tag), Finish::need_of_tag(tag));
             // SAFETY: as above.
-            let takes = unsafe { decide(shared, |state| state.takes_end(finish.of(), need, end)) };
-            // SAFETY: as above.
-            if takes && unsafe { get_ended(shared, finish, end, left, now) } {
-                room = RoomWord::Came;
+            let taken =
+                unsafe { decide(shared, |state| state.takes_end(finish.of(), need, end, now)) };
+            if let Some(end) = taken {
+                // SAFETY: as above.
+                if unsafe { get_ended(shared, finish, end, left, now) } {
+                    room = RoomWord::Came;
+                }
             }
             // One owed while this get of every history was out is asked at this end.
             // SAFETY: as above.

@@ -1916,6 +1916,10 @@ print(json.dumps(found))
 """
 
 
+#: Seconds only a defect of what the selftest waits for lets pass.
+HANGS = 300.0
+
+
 def selftest() -> int:
     """`_selftest` over a planner's store of its own: the default one is the machine's
     (`plan_store.py`), and a selftest reading back what another run kept passes on records it did
@@ -2227,7 +2231,8 @@ def _selftest() -> int:
         fx.commit({"a.txt": "a\n"})
         linked = Path(tmp) / "linked"
         git(fx.root, "worktree", "add", "-q", "--detach", str(linked))
-        both = threading.Barrier(2, timeout=30)
+        # Red by this bound where one waits for the other's worktree; without that fault both come, however late.
+        both = threading.Barrier(2, timeout=HANGS)
         ended: list[str] = []
 
         def hold(tree: Path, mode: str) -> None:
@@ -2239,7 +2244,7 @@ def _selftest() -> int:
         for t in threads:
             t.start()
         for t in threads:
-            t.join(60)
+            t.join()
         expect("a judge holds its worktree and ends while a follow of the same clone holds another",
                sorted(ended) == ["follow", "judge"], ended)
         now = [0.0]
@@ -2765,7 +2770,7 @@ def _selftest() -> int:
         "import os, signal, sys, time\n"
         "open(os.environ['WZ_SELFTEST_SAYS'], 'w').write(' '.join(sys.argv[1:]))\n"
         "pid = os.fork()\n"
-        "if pid == 0:\n    time.sleep(120)\n    os._exit(0)\n"
+        "if pid == 0:\n    time.sleep(120)\n    open(os.environ['WZ_SELFTEST_SAYS'] + '.outlived', 'w').close()\n    os._exit(0)\n"
         "open(os.environ['WZ_SELFTEST_SAYS'], 'a').write(f'\\n{pid}')\n"
         "print('some', file=sys.stderr, flush=True)\n"
         "os.kill(os.getpid(), signal.SIGKILL)\n")
@@ -2781,7 +2786,6 @@ def _selftest() -> int:
 
         overlay = fake_overlay
         os.environ["WZ_SELFTEST_SAYS"] = str(says)
-        begun = time.monotonic()
         try:
             derive_at(fx.root, at)
             refused_as = "nothing"
@@ -2790,9 +2794,8 @@ def _selftest() -> int:
         finally:
             overlay = held_overlay
             del os.environ["WZ_SELFTEST_SAYS"]
-        took = time.monotonic() - begun
         told, left = says.read_text(encoding="utf-8").split("\n")
-        gone, until = False, time.monotonic() + 20
+        gone, until = False, time.monotonic() + HANGS
         while not gone and time.monotonic() < until:
             # One killed and not yet reaped has no command line.
             try:
@@ -2800,8 +2803,9 @@ def _selftest() -> int:
             except OSError:
                 gone = True
             time.sleep(0.02)
+        outlived = says.with_name("says.outlived").exists()
     expect("a derivation that dies is refused at once, what it left running ended with it",
-           "failed (-9)" in refused_as and "some" in refused_as and took < 60 and gone, (refused_as, took, gone))
+           "failed (-9)" in refused_as and "some" in refused_as and gone and not outlived, (refused_as, gone, outlived))
     # A derivation reads the commit's declaration as it stands: red if its process, and so what it
     # calls and starts, is not told that another reader judges it.
     told_env = (f"import json, os\nprint(json.dumps({{'schema': {SCHEMA!r}, "

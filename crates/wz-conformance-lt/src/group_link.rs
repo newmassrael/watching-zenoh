@@ -12,7 +12,8 @@
 //!
 //! The link is a member from the moment it is made. Nobody ends a group, so it has no close: a
 //! read the host fails is the test system's failure ([`Heard::Unread`]). A datagram the network
-//! or a full socket loses is not known to be lost.
+//! or a full socket loses is not known to be lost. One that was read before the link's clock had
+//! begun ([`Clock::begun`]) is of no test case, and is told to nobody either.
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket};
@@ -148,7 +149,9 @@ impl Reading {
                     return;
                 }
             };
-            let at = self.clock.elapsed();
+            let Some(at) = self.clock.begun() else {
+                continue;
+            };
             // An IPv6 address the host gives may carry a scope the other does not.
             if (from.ip(), from.port()) == (self.own.ip(), self.own.port()) {
                 continue;

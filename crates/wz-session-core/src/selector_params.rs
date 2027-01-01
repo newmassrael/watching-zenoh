@@ -111,6 +111,33 @@ pub const TIME_RANGE_PARAM: &str = "_time";
 /// implementation reads nothing of it.
 pub const SINCE_PARAM: &str = "_since";
 
+/// A sample a history is asked for again from, the word of its time and of the id it was stamped by
+/// ([`from_word`]) in hexadecimal, once for each publisher's: a wz advanced cache that holds one of those
+/// answers the first it holds and what it kept after, whatever else the get bounds, and one that holds
+/// none answers as though none were named. Of two samples one word names the answer begins with the first,
+/// so never past the one meant; where that is not held and another id's is, by a chance of one in 2^64 for
+/// each such sample, what that cache kept before it is left out and nothing tells. No other implementation reads it: zenoh's cache reads `_sn`,
+/// `_max` and `_time` (`zenoh-ext/src/advanced_cache.rs` @ `.get("_sn")`), and zenoh-pico's the same
+/// three (`vendor/zenoh-pico/src/collections/advanced_cache.c` @ `_Z_QUERY_PARAMS_KEY_RANGE_LEN`).
+pub const FROM_PARAM: &str = "_from";
+
+/// How many samples a get names so at most, as a history's get has room for no more where nothing else
+/// bounds it: a cache reads no more of them.
+pub const FROM_MOST: usize = 4;
+
+/// The word [`FROM_PARAM`] names the sample by that the id `zid` stamped at `time`, an NTP64 word, or
+/// `None` for an id no session has. No two samples of one id have the same, as an odd factor maps no two
+/// times to one word; those of two ids have by a chance of one in 2^64.
+// Out of line: who asks and who answers read a sample's word by this one body.
+#[inline(never)]
+pub fn from_word(time: u64, zid: &[u8]) -> Option<u64> {
+    /// 2^64 over the golden ratio, odd (Knuth, volume 3, section 6.4).
+    const SPREAD: u64 = 0x9e37_79b9_7f4a_7c15;
+    let id = u128::from_le_bytes(crate::credential_identity::zid_from_wire(zid)?);
+    let (low, high) = (id as u64, (id >> 64) as u64);
+    Some(time.wrapping_mul(SPREAD) ^ low ^ high.rotate_left(32))
+}
+
 /// Trim the trailing separators zenoh strips when a receiver builds its
 /// `Parameters` from an owned string (`trim_end_matches` over
 /// `;` / `=` / `|`, `parameters.rs:359-366`; the queryable side goes through that
@@ -428,5 +455,29 @@ mod tests {
         assert_eq!(param_value(&built, "_max"), Some("5"));
         assert_eq!(param_value(&built, "_time"), Some("[now(-3s)..]"));
         assert!(has_param(&built, ANYKE_PARAM));
+    }
+
+    /// The word a sample is named by tells each time of one id and each id of one time apart, each half of
+    /// an id among them, and is one for each spelling of an id. Turned red by a word of the time alone.
+    #[test]
+    fn a_samples_word_tells_its_time_and_its_id() {
+        let word = |time, zid: &[u8]| from_word(time, zid).expect("an id");
+        assert_eq!(word(7, &[1]), word(7, &[1, 0, 0]));
+        let mut far = [0u8; 16];
+        far[0] = 1;
+        far[15] = 1;
+        let words = [
+            word(7, &[1]),
+            word(8, &[1]),
+            word(7 | 1 << 63, &[1]),
+            word(7, &[2]),
+            word(7, &far),
+        ];
+        for (at, one) in words.iter().enumerate() {
+            assert!(!words[..at].contains(one), "{at}: {words:x?}");
+        }
+        assert_eq!(from_word(7, &[]), None);
+        assert_eq!(from_word(7, &[0; 16]), None);
+        assert_eq!(from_word(7, &[1; 17]), None);
     }
 }

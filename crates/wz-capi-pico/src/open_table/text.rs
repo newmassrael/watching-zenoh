@@ -16,20 +16,12 @@ use super::frame::{
     Cell, Field, Kind, Part, Row, Rows, Stated, Table, ASKS_TRANSPORT, ASKS_VALUES, BOUND,
     NO_TABLE, OWN_DIGEST,
 };
+use super::values::HeapText as Text;
 use super::write::{secret_of, Secret};
 use crate::config_policy::PolicyStatements;
 use crate::result::{ZResult, Z_ERR_SYSTEM_OUT_OF_MEMORY};
-use wz_session_core::bounded::{heap_rows, push_heap_text};
+use wz_session_core::bounded::heap_rows;
 use wz_session_core::endpoint::ShownEndpoint;
-
-/// The text being written. A heap with no room is the one thing a write of it fails for.
-struct Text(String);
-
-impl Write for Text {
-    fn write_str(&mut self, piece: &str) -> fmt::Result {
-        push_heap_text(&mut self.0, piece).map_err(|_| fmt::Error)
-    }
-}
 
 /// Writes into the text what is quoted there, each character as a quotation holds it, so that none
 /// ends a line or the quotation.
@@ -61,7 +53,7 @@ pub(crate) fn text_of(bytes: &[u8]) -> Result<String, ZResult> {
             whole(rows)?;
         }
     }
-    let mut out = Text(String::new());
+    let mut out = Text::default();
     tell(&table, bytes.len(), &mut out).map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     Ok(out.0)
 }

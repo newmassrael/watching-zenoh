@@ -1441,7 +1441,8 @@ enum Before {
     DeclaredByNumber,
     /// It declared a subscriber on a key of the dictionary in full.
     DeclaredInFull,
-    /// A datagram of its was lost.
+    /// Something it sent reliably did not come: a datagram of its was lost, or a frame of its on a
+    /// stream is numbered past the one that was next.
     Lost,
 }
 
@@ -1546,6 +1547,7 @@ fn heard_by_number(
             peer.send(Command::Say(Box::new(whole)));
             sim.rest(&engine);
         }
+        Before::Lost if over == Over::Stream => peer.send(Command::SkipReliable),
         Before::Lost => {
             #[cfg(feature = "udp-listen")]
             sim.lose_datagram(0);
@@ -1788,10 +1790,10 @@ fn an_id_of_the_sessions_own_space_is_read_whatever_its_peer_numbers() {
 /// A session that was handed the dictionary and states no form of its keys hears a peer that announced
 /// none by the numbers of it, in a message of every kind and over either kind of link: how a node names
 /// what it sends says nothing of how it reads. A number the peer may have declared as a key of its own
-/// names nothing: of one that declared another key under an id of the dictionary, and of one whose
-/// datagram was lost before it named any. Turned red by a reading that asks for the form
-/// (`LinkKeys::may_hold`), or by one that goes on past the declaration or the loss
-/// (`LinkKeys::dictionary_read`).
+/// names nothing: of one that declared another key under an id of the dictionary, and of one that left
+/// out a number of its reliable messages before it named any, whatever carries them. Turned red by a
+/// reading that asks for the form (`LinkKeys::may_hold`), or by one that goes on past the declaration or
+/// the loss (`LinkKeys::dictionary_read`, `LinkKeys::miss`).
 #[test]
 fn a_session_that_states_no_form_reads_a_peer_by_the_dictionary_it_holds() {
     each_seed(|seed| {
@@ -1800,13 +1802,15 @@ fn a_session_that_states_no_form_reads_a_peer_by_the_dictionary_it_holds() {
             (Over::Stream, Before::DeclaredByNumber, &KINDS),
             (Over::Stream, Before::DeclaredInFull, &KINDS),
             (Over::Stream, Before::DeclaredAKey, &[]),
+            (Over::Stream, Before::Lost, &[]),
             (Over::Datagrams, Before::Nothing, &KINDS),
             (Over::Datagrams, Before::DeclaredByNumber, &KINDS),
             (Over::Datagrams, Before::DeclaredInFull, &KINDS),
             (Over::Datagrams, Before::DeclaredAKey, &[]),
             (Over::Datagrams, Before::Lost, &[]),
         ] {
-            if before == Before::Lost && !cfg!(feature = "udp-listen") {
+            let datagram = (over, before) == (Over::Datagrams, Before::Lost);
+            if datagram && !cfg!(feature = "udp-listen") {
                 continue;
             }
             let link = (over, SessionPolicy::defaults());
@@ -1818,6 +1822,58 @@ fn a_session_that_states_no_form_reads_a_peer_by_the_dictionary_it_holds() {
                 .collect();
             let what = format!("{over:?}, {before:?} (seed {seed:#x})");
             assert_eq!(heard, expected, "{what}");
+        }
+    });
+}
+
+/// A number of its reliable messages that a peer left out is a loss over a stream as over datagrams: it
+/// may have declared a key of its own by it, so a put by an id it was not heard to declare names no key
+/// of the dictionary from there on. It names one still where the deployment said that the peer holds the
+/// dictionary, by the link's form or by its zid, and where a number showed it before the loss. The
+/// CONTROLs are the put with no number left out, and the literal ones around it. Turned red by a loss
+/// counted over a link of datagrams alone, or against the deployment's word (`LinkKeys::miss`).
+#[test]
+fn a_number_left_out_on_a_stream_leaves_a_silent_peers_ids_unread() {
+    const NAMED: &str = "lab/rig/alpha";
+    const BEFORE: &str = "lab/before";
+    const AFTER: &str = "lab/mark";
+    each_seed(|seed| {
+        for (policy, shows, left_out, named) in [
+            (SessionPolicy::defaults(), Shows::Nothing, false, true),
+            (SessionPolicy::defaults(), Shows::Nothing, true, false),
+            (SessionPolicy::defaults(), Shows::Number, true, true),
+            #[cfg(feature = "group-key-form")]
+            (SessionPolicy::defaults(), Shows::Stated, true, true),
+            (shared_policy(), Shows::Nothing, true, true),
+        ] {
+            let what = format!(
+                "{:?}, {shows:?}, left out: {left_out} (seed {seed:#x})",
+                policy.key_wire_form()
+            );
+            let sim = Sim::new(seed);
+            let roles = (WhatAmI::Peer, WhatAmI::Peer);
+            let (peer, engine) = beside_one(&sim, Over::Stream, roles, policy, shows);
+            let heard = Arc::new(Mutex::new(Vec::new()));
+            let into = Arc::clone(&heard);
+            let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                into.lock().unwrap().push(sample.keyexpr.to_owned());
+            });
+            let ask = ListenerAsk::subscriber(Locality::Any, sink);
+            engine
+                .declare_entity_on_wire("lab/**", WireKey::literal(), None, ask)
+                .expect("a row is free");
+            peer.push(BEFORE, b"before");
+            if left_out {
+                peer.send(Command::SkipReliable);
+            }
+            peer.send(Command::PushById(41, None, b"by a number"));
+            peer.push(AFTER, b"after");
+            sim.rest(&engine);
+            let expected: &[&str] = match named {
+                true => &[BEFORE, NAMED, AFTER],
+                false => &[BEFORE, AFTER],
+            };
+            assert_eq!(*heard.lock().unwrap(), expected, "{what}");
         }
     });
 }
