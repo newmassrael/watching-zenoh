@@ -53,7 +53,7 @@ impl Drop for Ends {
 
 /// A router stand-in on TCP and a client session of `sim` that dials it, the link up. The opening
 /// draws the session's zid, so it numbers its entities and Interests from 1: one that opens under a
-/// zid it was given counts from a drawn place (`counts_apart`), whose ids are of any length.
+/// zid it was given counts from a drawn place (`entities_from`), whose ids are of any length.
 fn linked(sim: &Sim) -> (StandIn, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
     let mut config = sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]);

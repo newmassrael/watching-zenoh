@@ -11,9 +11,10 @@
 //!
 //! Nothing here is written for this library. The doors are the core crate's own files, compiled
 //! again: `crates/wz-capi-pico/src/<door>.rs`. They name the core as `crate::<module>::<item>`,
-//! and `scripts/lib/layer_direction_gate.py` holds every such name to an item of the C ABI or of
-//! the extension interface, so each resolves here to its declaration in [`core_view`], an import
-//! from the core library. The result codes are the core's file too, and the panic guard
+//! and the layer-direction gate holds every such name to an item of the C ABI or of the extension
+//! interface, so each resolves here to its declaration in [`core_view`], an import from the core
+//! library, or of a module this library compiles for itself: the gate reads which those are from the
+//! declarations below and grades each of their files as it grades a door. The result codes are the core's file too, and the panic guard
 //! (`crate::ffi`) is the core's boundary helper, compiled here for this library as the core
 //! compiles it for itself.
 //!

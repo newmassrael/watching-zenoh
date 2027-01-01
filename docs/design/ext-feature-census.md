@@ -142,7 +142,7 @@ capability (`capability =` of a `[[policy]]` row).
 | `token-state` | — | door ×1: `crates/wz-capi-pico/src/token_state.rs:216` `zext_liveliness_token_get_state` | 0 · 0 of 1 · held | none | both | 72 |
 | `key-set-closed` | — | door ×1: `crates/wz-capi-pico/src/key_set.rs:353` `zext_config_set_key_set` | 0 · 0 of 1 · held | branch ×1: `crates/wz-capi-pico/src/session.rs:2351` | both | 73 |
 | `config-policy` | — | door ×5: `crates/wz-capi-pico/src/advanced.rs:3191` `zext_config_set_policy` | 0 · 0 of 2 · held | not ×2: `crates/wz-capi-pico/src/config_policy.rs:3283` | both | 74 |
-| `conformance-digest` | — | door ×1: `crates/wz-capi-pico/src/conformance.rs:48` `zext_conformance_digest` | 0 · 0 of 1 · held | none | both | 75 |
+| `conformance-digest` | — | door ×1: `crates/wz-capi-pico/src/conformance.rs:48` `zext_library_get_conformance_digest` | 0 · 0 of 1 · held | none | both | 75 |
 | `capability-query` | — | door ×2: `crates/wz-capi-pico/src/capability.rs:66` `zext_capability_present` | 0 · 0 of 1 · held | none | both | 76 |
 | `config-document` | — | door ×10: `crates/wz-capi-pico/src/config_policy.rs:2039` `zext_config_apply_document` | 0 · 0 of 2 · held | branch ×3: `crates/wz-capi-pico/src/config_policy.rs:1695` | both | 77 |
 | `device-requires` | — | door ×1: `crates/wz-capi-pico/src/device_requires.rs:764` `zext_config_get_device_requires` | 0 · 0 of 1 · held | none | both | 78 |
@@ -214,7 +214,7 @@ the register `docs/abi/capi-c/register.toml` has no `[[capability]]` row.
 - **Nothing declared.** `scripts/lib/capi_abi_baseline_gate.py:297` reads the
   headers under the `config.h` of each arm; the arm `zenoh-pico` is the build
   that names nothing, and its baseline declares 84 `zext_*` functions:
-  `zext_version_info`, `zext_session_set_history_queryables` (under
+  `zext_library_get_version_info`, `zext_session_set_history_queryables` (under
   `Z_FEATURE_QUERYABLE`) and 82 inline helpers of the handle types.
 - **Nothing exported** (`wz-capi-pico`).
   `crates/wz-integration-tests/tests/it/files/pico_abi_symbol_census.rs:629`

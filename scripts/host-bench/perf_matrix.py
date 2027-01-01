@@ -1697,7 +1697,7 @@ def under_tracer(args: argparse.Namespace) -> bool:
     return bool(args.trace_text or args.fault_trace or args.heap_shim)
 
 
-def side_layout(args: argparse.Namespace, topology: cpu_layout.Topology) -> cpu_layout.Layout:
+def sides_cpus(args: argparse.Namespace, topology: cpu_layout.Topology) -> cpu_layout.Layout:
     """The CPUs of a run's two sides on `topology`: the pair plan's, or those named (cpu_layout.derive). A run that
     traces the probes' text reads which functions run and how often, and no time, so where the plan has no cores apart
     for the sides and none is named both take every CPU (cpu_layout.shared)."""
@@ -2313,7 +2313,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             print(f"perf-matrix: {args.only_debts} has no cell that is not WIN; nothing to measure again", flush=True)
             return 0
     try:
-        layout = side_layout(args, cpu_layout.read_topology())
+        layout = sides_cpus(args, cpu_layout.read_topology())
     except cpu_layout.Refused as why:
         print(f"perf-matrix: NOT-MEASURED, no layout on this host: {why}", flush=True)
         return 2
@@ -5418,8 +5418,8 @@ def cmd_selftest() -> int:
 
     def sides(trace_text: str, client: str = "", fault_trace: str = "") -> str:
         try:
-            layout = side_layout(argparse.Namespace(client_cpus=client, server_cpus="", trace_text=trace_text,
-                                                    fault_trace=fault_trace, heap_shim=""), two_cores)
+            layout = sides_cpus(argparse.Namespace(client_cpus=client, server_cpus="", trace_text=trace_text,
+                                                   fault_trace=fault_trace, heap_shim=""), two_cores)
         except cpu_layout.Refused:
             return "refused"
         return f"{layout.spec('client')} {layout.spec('server')}"

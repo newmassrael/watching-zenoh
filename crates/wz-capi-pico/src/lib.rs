@@ -543,7 +543,7 @@ pub mod c_enum;
 // in a build with `capability-query`, which the MCU presets leave out.
 #[cfg(feature = "capability-query")]
 pub mod capability;
-// The conformance digest of this build (decision C15), handed out by `zext_conformance_digest`:
+// The conformance digest of this build (decision C15), handed out by `zext_library_get_conformance_digest`:
 // a wz door (`zext.h`) in a build with `conformance-digest`, which the zenoh-pico preset leaves out,
 // and read by an open table, which names the build that made it.
 #[cfg(any(feature = "conformance-digest", feature = "open-table"))]
@@ -551,7 +551,7 @@ pub mod conformance;
 // What the cooperative engine is given by the system the build runs on.
 mod coop_host;
 pub mod revision;
-// Which library a program runs on (`zext_version_info`), in every build, and with
+// Which library a program runs on (`zext_library_get_version_info`), in every build, and with
 // `capability-query` whether it was built with a capability (`zext_capability_present`).
 pub mod version_info;
 // pico implements the token only with both the unstable API and the query plane: its
@@ -1089,19 +1089,13 @@ mod sim_world;
     feature = "time-base",
     feature = "config-policy",
     any(
+        feature = "replay-cache",
         all(
             feature = "multi-thread",
             feature = "transfer-endpoint",
             feature = "publication-fallback",
             feature = "face-send-places",
             feature = "link-peer"
-        ),
-        all(
-            feature = "segment-sender",
-            feature = "transfer-sender",
-            feature = "replay-cache",
-            feature = "link-facts",
-            feature = "config-limits"
         )
     )
 ))]
@@ -1115,7 +1109,7 @@ mod scout_world;
 #[cfg(all(test, feature = "time-base"))]
 #[cfg_attr(not(any(feature = "scout", feature = "scout-mcu")), allow(dead_code))]
 mod world_time;
-// The answers of the library's caches to a peer that stops reading, over the simulated world.
+// What an advanced publisher's cache answers over the simulated world, and what its subscriber hears.
 #[cfg(all(
     test,
     not(wz_additional_apart),
@@ -1271,7 +1265,7 @@ pub mod e2e_verdict;
 ))]
 mod door_reads;
 // The structs the doors write into memory the program sized: each starts with its size. Every
-// build has one such door, `zext_version_info`.
+// build has one such door, `zext_library_get_version_info`.
 mod sized;
 // The base of each of them and of those read (`sized_in`): the port's table, which the library of the
 // additional features compiles from its file, so a door names it by one path in both.

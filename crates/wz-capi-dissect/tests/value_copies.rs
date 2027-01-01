@@ -207,6 +207,7 @@ impl Tap {
     /// The values door's document of `case`'s value within `limit`, 0 for none.
     fn values(&self, case: &Case, selector: &CStr, limit: u64) -> String {
         let question = WzDissectValueQuestion {
+            struct_size: core::mem::size_of::<WzDissectValueQuestion>(),
             path: case.path.as_ptr(),
             keyexpr: c"large/message".as_ptr(),
         };

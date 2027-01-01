@@ -7,7 +7,7 @@
 //! An application that must keep making progress feeds a checkpoint on every pass. Each checkpoint
 //! is a [`supervision`](crate::supervision) machine with a deadline of its own. The supervisor is
 //! healthy only while every checkpoint it holds is armed, so a node that feeds a hardware watchdog
-//! feeds it from [`Supervisor::is_healthy`] and from nowhere else: a hung checkpoint stops the feed.
+//! feeds it from [`Supervisor::health`] and from nowhere else: a hung checkpoint stops the feed.
 //!
 //! # What is the host's
 //!
@@ -312,19 +312,19 @@ impl<const N: usize> Supervisor<N> {
         self.held().get(index).map(Checkpoint::state)
     }
 
-    /// Whether the node is healthy: at least one checkpoint is supervised and every checkpoint
-    /// that is supervised is armed. A supervisor with nothing under watch is not healthy, so a
-    /// node that feeds a hardware watchdog from here does not feed it on the strength of nothing.
-    pub fn is_healthy(&self) -> bool {
-        let mut any = false;
+    /// Whether the node is healthy: every checkpoint that is supervised is armed. `None` with
+    /// nothing under watch, so a node that feeds a hardware watchdog from here does not feed it on
+    /// the strength of nothing.
+    pub fn health(&self) -> Option<bool> {
+        let mut health = None;
         for checkpoint in self.held() {
             match checkpoint.state() {
-                SupervisionState::Armed => any = true,
+                SupervisionState::Armed => health = Some(true),
                 SupervisionState::Disarmed => {}
-                SupervisionState::Expiring | SupervisionState::Expired => return false,
+                SupervisionState::Expiring | SupervisionState::Expired => return Some(false),
             }
         }
-        any
+        health
     }
 }
 
@@ -353,7 +353,7 @@ mod tests {
         assert!(supervisor
             .state(crate::caps::SUPERVISION_CHECKPOINTS)
             .is_none());
-        assert!(!supervisor.is_healthy());
+        assert_eq!(supervisor.health(), None);
     }
 
     /// A supervisor takes its after-expiry rule from the snapshot it is built with: every value
@@ -402,7 +402,7 @@ mod tests {
         assert_eq!(supervisor.stop(1), Stop::NoSuchCheckpoint);
         assert_eq!(supervisor.state(1), None);
         supervisor.feed(1, 3);
-        assert!(supervisor.is_healthy());
+        assert_eq!(supervisor.health(), Some(true));
         assert!(supervisor.check(5).hook(0));
         assert!(!supervisor.check(50).hook(1));
     }
@@ -425,7 +425,7 @@ mod tests {
         const { assert_checkpoint_count(MAX_CHECKPOINTS) };
         let mut one = Supervisor::<1>::new(AfterExpiry::Latch);
         one.start(0, 0, 5).unwrap();
-        assert!(one.is_healthy());
+        assert_eq!(one.health(), Some(true));
 
         let last = MAX_CHECKPOINTS - 1;
         let mut most = Supervisor::<MAX_CHECKPOINTS>::new(AfterExpiry::Latch);
@@ -455,7 +455,7 @@ mod tests {
         let mut supervisor = Supervisor::<2>::new(AfterExpiry::Latch);
         supervisor.start(0, 0, 10).unwrap();
         supervisor.start(1, 0, 10).unwrap();
-        assert!(supervisor.is_healthy());
+        assert_eq!(supervisor.health(), Some(true));
 
         supervisor.feed(0, 9);
         supervisor.feed(1, 9);
@@ -466,7 +466,11 @@ mod tests {
             check.hook(1) && !check.hook(0),
             "only the one not fed expired"
         );
-        assert!(!supervisor.is_healthy(), "a hung checkpoint stops the feed");
+        assert_eq!(
+            supervisor.health(),
+            Some(false),
+            "a hung checkpoint stops the feed"
+        );
     }
 
     #[test]
@@ -511,7 +515,7 @@ mod tests {
         supervisor.hook_done(0);
         supervisor.stop(0);
         supervisor.start(0, 100, 5).unwrap();
-        assert!(supervisor.is_healthy());
+        assert_eq!(supervisor.health(), Some(true));
         assert!(supervisor.check(104).is_clear());
         assert!(supervisor.check(105).hook(0));
     }
@@ -519,14 +523,15 @@ mod tests {
     #[test]
     fn nothing_under_watch_is_not_healthy_and_a_stopped_checkpoint_does_not_count() {
         let mut supervisor = Supervisor::<2>::new(AfterExpiry::Latch);
-        assert!(!supervisor.is_healthy(), "no checkpoint is supervised");
+        assert_eq!(supervisor.health(), None, "no checkpoint is supervised");
         supervisor.start(0, 0, 5).unwrap();
-        assert!(
-            supervisor.is_healthy(),
+        assert_eq!(
+            supervisor.health(),
+            Some(true),
             "the other is not supervised, and does not count"
         );
         supervisor.stop(0);
-        assert!(!supervisor.is_healthy());
+        assert_eq!(supervisor.health(), None);
     }
 
     #[test]

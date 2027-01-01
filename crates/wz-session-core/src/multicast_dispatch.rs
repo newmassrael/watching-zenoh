@@ -1566,6 +1566,12 @@ pub const JOIN_BEGUN_MS: u64 = 50;
 /// How many beacons are due by [`JOIN_BEGUN_MS`]: the last of them is 1,550 ms behind the Close.
 pub const JOINS_BEGUN: u8 = 5;
 
+/// How many addresses a group's table holds of one node, each until its lease is over: an interface or two
+/// its transports speak from, and those its last few lives had. A node that opens its transport anew has a
+/// new port each time and says no word of the one before, so one that does so again and again would hold
+/// a row for each of a lease's.
+const ADDRESSES_OF_A_NODE: usize = 8;
+
 /// How many JOINs in a row answer members met at an address no member stood at, at once. A node
 /// that starts anew with each open has another id, and mostly another port, each time, which nothing
 /// tells from a new node: past this many with none given back ([`JOIN_SOON_BACK_MS`]), one more is
@@ -2640,8 +2646,8 @@ pub struct MulticastDispatcher<
     last_row: W::Word,
     /// How many rows hold a member, kept as a member is admitted and as one leaves: a group's step
     /// asks it to know whether a sweep is due, and every Join asks it against the cap, so neither
-    /// walks the rows.
-    members: usize,
+    /// walks the rows. Half a word, which leaves the counts below the room beside it.
+    members: u32,
     config: MulticastConfig,
     /// Set by the session machine's `enter_running` duty and cleared by its
     /// `release_multicast_link`: whether peers, frames and fragments are
@@ -3584,7 +3590,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         });
         if *members != 0 {
             if let Some(nth) = naming.tells(by_number, now_ms) {
-                tell_naming(*members, unshown().next(), unshown().count(), nth);
+                tell_naming(*members as usize, unshown().next(), unshown().count(), nth);
             }
         }
         Some(by_number)
@@ -4063,7 +4069,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn active_peers(&self) -> usize {
         // The count is the rows a walk finds, and the members an index that counts holds.
         debug_assert_eq!(
-            self.members,
+            self.members as usize,
             self.by_src.members().unwrap_or_else(|| self
                 .peers
                 .iter()
@@ -4071,7 +4077,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 .count()),
             "the member count drifted from the rows"
         );
-        self.members
+        self.members as usize
     }
 
     /// The per-peer FSM state for the peer with `zid`, or `None` if no slot
@@ -4437,9 +4443,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             found = None;
         }
-        // A full table hears a node at the address it was met at last: the one it was heard from
-        // least lately makes room.
-        if found.is_none() && left.is_none() && self.running && admits && !self.has_room() {
+        // A full table hears a node at the address it was met at last, and so does one that holds as
+        // many of it as it may: the one it was heard from least lately makes room.
+        let crowded = || !self.has_room() || self.addresses_of(&zid).count() >= ADDRESSES_OF_A_NODE;
+        if found.is_none() && left.is_none() && self.running && admits && crowded() {
             let due_ms = |&at: &usize| self.peers.get(at).and_then(|peer| peer.rx.lapse_due_ms());
             if let Some(idx) = self.addresses_of(&zid).min_by_key(due_ms) {
                 left = self.let_go_row(idx, MulticastPeerLostReason::Replaced, &mut on_evict);
@@ -5358,7 +5365,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             let next = &self.owes_join.next;
             let last_ms = next.at_ms(now_ms, lease_ms).min(now_ms);
             let from_ms = last_ms.saturating_add(NextAsk::pause_ms(next.made(), beat_ms));
-            let most_ms = NextAsk::apart_ms(self.members, beat_ms);
+            let most_ms = NextAsk::apart_ms(self.members as usize, beat_ms);
             let drawn = crate::text_hash::hash_apart(now_ms, own.as_slice());
             let apart_ms = drawn % core::num::NonZeroU64::MIN.saturating_add(most_ms);
             next.set_at(from_ms.max(now_ms).saturating_add(apart_ms), lease_ms);
@@ -5380,7 +5387,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// How many nodes stand beside this session, each one at however many addresses: a node says one end
     /// of an answer, and what the rows count ([`Self::active_peers`]) is of each address.
     pub fn members_met(&self) -> usize {
-        self.members.saturating_sub(usize::from(self.besides))
+        self.members.saturating_sub(u32::from(self.besides)) as usize
     }
 
     /// Whether a node asked for what it declares had till now to answer ([`TokenAct::EndFormer`]):
@@ -5718,13 +5725,22 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         &row.unwrap_or(peer).debt
     }
 
-    /// The row that holds the debt of a node about to be met first in the free row `own`: that one, or
-    /// the first of no node. There is one: each node that stands has one row's, and none stands in
-    /// `own`.
+    /// The row that holds the debt of a node about to be met first in the free row `own`: the first of
+    /// no node. There is one: each node that stands has one row's, and none stands in `own`. So it is a
+    /// row no further than the nodes that stand, however many rows their addresses took
+    /// ([`Self::node_tag`]).
     fn free_debt(&self, own: usize) -> u16 {
-        let free = |row: &usize| (self.peers.get(*row)).is_some_and(|peer| peer.debt.is_free());
-        let mut rows = core::iter::once(own).chain(0..self.peers.len());
-        u16::try_from(rows.find(free).unwrap_or(own)).unwrap_or(u16::MAX)
+        let free = self.peers.iter().position(|peer| peer.debt.is_free());
+        u16::try_from(free.unwrap_or(own)).unwrap_or(u16::MAX)
+    }
+
+    /// The tag of the node that stands at row `row`, which no other that stands has: one for all the
+    /// addresses it stands at, for as long as it stands at any, and no more than the nodes that stand. What
+    /// a node owes whichever of them it speaks from is kept by it (`crate::get_legs::OwedLegs`). The tag
+    /// its records are handed under ([`Self::sender_at`]) is its address's.
+    pub fn node_tag(&self, row: usize) -> Option<u64> {
+        let peer = self.standing_at(row)?;
+        Some(u64::from(peer.standing.debt).saturating_add(1))
     }
 
     /// What the node of the member that stands at row `row` owes.
@@ -11431,9 +11447,10 @@ mod tests {
 
     /// A node's debt is one, whichever of its addresses ends: the row that held it may go, and another
     /// node take that row, and it is what the node owed at the address it has left, paid there once.
-    /// The CONTROL is the debt before, and what the other node owes, which is its own. Turned red by a
-    /// debt that ends with its row (`MulticastDispatcher::depart`), or that the next member of the row
-    /// finds or takes with it (`MulticastDispatcher::free_debt`).
+    /// The CONTROL is the debt before, and what the other node owes, which is its own. It is tagged by that
+    /// debt at each of them, and no other node is. Turned red by a debt that ends with its row
+    /// (`MulticastDispatcher::depart`), or that the next member of the row finds or takes with it
+    /// (`MulticastDispatcher::free_debt`).
     #[test]
     fn a_nodes_debt_goes_on_at_the_address_it_has_left() {
         let lease_ms = sn0().lease_ms;
@@ -11443,6 +11460,8 @@ mod tests {
         assert_eq!(met, JoinOutcome::Admitted);
         let first = d.row_of(SRC_A).expect("it stands at the first");
         let second = d.row_of(SRC_B).expect("it stands at the second");
+        let tag = d.node_tag(first);
+        assert!(tag.is_some() && d.node_tag(second) == tag, "one for both");
         d.note_asked(false);
         let owed = |d: &MulticastDispatcher<3>| !d.ends_ask();
         assert!(owed(&d), "CONTROL: it is asked");
@@ -11459,6 +11478,11 @@ mod tests {
         }
         assert!(taken, "another node stands in the row that held it");
         assert!(owed(&d), "CONTROL: the others owe nothing");
+        assert_eq!(d.node_tag(second), tag, "its tag is its own still");
+        for src in [SRC_A, SRC_C] {
+            let other = d.row_of(src).and_then(|row| d.node_tag(row));
+            assert!(other.is_some() && other != tag, "{src}: no other has it");
+        }
         let in_its_row = [SRC_A, SRC_C].map(|src| (d.row_of(src) == Some(first)).then_some(src));
         for src in in_its_row.into_iter().flatten() {
             assert!(d.close_by_src(src), "it says it goes");
@@ -11780,6 +11804,37 @@ mod tests {
             assert!(d.returned_at(row) && d.gapped_at(row), "CONTROL: {ends:?}");
             assert!(d.asks_tokens_again(), "{ends:?}");
         }
+    }
+
+    /// A node that opens its transport anew again and again within a lease, at a port of its own each time,
+    /// holds so many rows of its group and no more: the address it was heard at least lately goes, one it
+    /// speaks at all along stands, and a node met past them is tagged as the second that stands. Turned red
+    /// by each address held to its lease's end (`MulticastDispatcher::meet_join_seated`), or by a node
+    /// tagged by the row of its address (`MulticastDispatcher::free_debt`).
+    #[test]
+    fn a_node_that_opens_anew_again_and_again_holds_a_few_rows() {
+        const ROWS: usize = 4 * ADDRESSES_OF_A_NODE;
+        let mut d = running_dispatcher::<ROWS>(sn0().lease_ms);
+        let at = |nth: usize| SocketAddr::new(SRC_A.ip(), 40_100 + nth as u16);
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        for nth in 0..ROWS {
+            let now_ms = nth as u64;
+            let speaks = d.ingest_join(ZID_A, SRC_A, sn0(), now_ms);
+            assert_eq!(speaks, JoinOutcome::Refreshed, "{nth}");
+            let met = d.ingest_join(ZID_A, at(nth), sn0(), now_ms);
+            assert_eq!(met, JoinOutcome::Admitted, "{nth}");
+            let held = (nth + 2).min(ADDRESSES_OF_A_NODE);
+            assert_eq!((d.active_peers(), d.members_met()), (held, 1), "{nth}");
+        }
+        let stands = |src| d.row_of(src).is_some();
+        let last = ROWS + 1 - ADDRESSES_OF_A_NODE;
+        assert!((0..ROWS).all(|nth| stands(at(nth)) == (nth >= last)));
+        assert!(stands(SRC_A), "heard all along");
+        let met = d.ingest_join(ZID_B, SRC_B, sn0(), ROWS as u64);
+        assert_eq!(met, JoinOutcome::Admitted);
+        let tags =
+            [SRC_A, at(last), SRC_B].map(|src| d.row_of(src).and_then(|row| d.node_tag(row)));
+        assert_eq!(tags, [1, 1, 2].map(Some));
     }
 
     /// A node is asked for its other addresses only while it stands at one, however many it was met at

@@ -29,10 +29,11 @@ extern "C" {
  *
  * A table holds what the config states and nothing it leaves unsaid, each under
  * a name or a number that is never given to anything else. So it is opened by
- * every library that knows what it states, whichever library made it: one newer
- * than the maker reads every older table, and what a table leaves unsaid takes
- * the defaults of the library that opens it. The whole of it is judged at the
- * open, by the body z_open judges a config by.
+ * every library of its ABI major that knows what it states, whichever library
+ * made it, and what a table leaves unsaid takes the defaults of the library that
+ * opens it; a library of another major answers ZEXT_ERR_UNSUPPORTED for it, and
+ * the table is made again. The whole of it is judged at the open, by the body
+ * z_open judges a config by.
  *
  * zext_open_table_t is its head and all of it a program may read; the bytes
  * after it are told by no header. An array that is a member of a union with the
@@ -55,7 +56,8 @@ typedef uint32_t zext_open_table_flags_t;
 /* The bytes are where the numbers say, and 56 of them, on every target.
  * digest is the conformance digest of the library that made the table: its
  * bytes in their order, each as two lowercase hex digits, are the 64 digits
- * after "sha256:" in what zext_conformance_digest answers of that library. */
+ * after "sha256:" in what zext_library_get_conformance_digest answers of that
+ * library. */
 typedef struct zext_open_table_t {
   size_t struct_size; /*  0 sizeof this struct */
 #if SIZE_MAX == 0xFFFFFFFFu

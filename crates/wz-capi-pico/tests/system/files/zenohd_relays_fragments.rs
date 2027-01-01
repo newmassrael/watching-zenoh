@@ -73,7 +73,7 @@ const SIZES: [usize; 4] = [16, 200, 1400, LARGEST];
 const CONGESTION_BLOCK: z_congestion_control_t = 1;
 
 /// Every bound a side of a link holds the other to: an hour, in milliseconds.
-const HOUR_MS: u64 = 3_600_000;
+const HOUR_MS: u32 = 3_600_000;
 
 /// The keys of zenohd's bounds of a link, in milliseconds.
 const ROUTER_BOUNDS_MS: [&str; 3] = [
@@ -104,7 +104,7 @@ fn router(port: &KeptPort) -> UpChild {
     for key in ROUTER_BOUNDS_MS {
         command.arg("--cfg").arg(format!("{key}:{HOUR_MS}"));
     }
-    let room = HOUR_MS * 1_000;
+    let room = u64::from(HOUR_MS) * 1_000;
     command.arg("--cfg").arg(format!("{ROUTER_ROOM_US}:{room}"));
     spawn_up("zenohd", &mut command)
 }

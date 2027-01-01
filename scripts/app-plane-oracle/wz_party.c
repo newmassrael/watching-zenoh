@@ -605,7 +605,11 @@ static void on_replay(const zext_replay_sample_t *sample, void *context) {
     }
 }
 
-static void *replay_storage;
+/* A replay subscriber's storage is the program's again only in the drop of its closure, not when
+ * zext_replay_subscriber_drop returned. */
+static void free_replay_storage(void *storage) {
+    free(storage);
+}
 
 /* A replay subscriber of keyexpr judging by the receiver, which it takes: the ask role's,
  * and, with record_live, the receiver of pieces, which is the one wz door that joins them. */
@@ -631,10 +635,10 @@ static int make_replay_subscriber(const z_loaned_session_t *session, const z_loa
     size_t replay_len = 0;
     z_result_t rc = zext_replay_subscriber_storage_size(&options, &replay_len);
     if (rc != Z_OK) return refused("replay subscriber's storage", rc, NULL);
-    replay_storage = malloc(replay_len);
+    void *replay_storage = malloc(replay_len);
     if (replay_storage == NULL) return refused("replay subscriber's storage", _Z_ERR_GENERIC, NULL);
     zext_owned_closure_replay_sample_t on_samples;
-    rc = zext_closure_replay_sample(&on_samples, on_replay, NULL, NULL);
+    rc = zext_closure_replay_sample(&on_samples, on_replay, free_replay_storage, replay_storage);
     if (rc != Z_OK) return refused("replay closure", rc, NULL);
     rc = zext_replay_subscriber_new_in(subscriber, replay_storage, replay_len, session, keyexpr, suffix,
                                        zext_e2e_receiver_move(&receiver),
@@ -705,7 +709,6 @@ static int role_receive(const z_loaned_session_t *session, const char *key) {
         counts.struct_size = sizeof counts;
         zext_replay_subscriber_get_counts(zext_replay_subscriber_loan(&joiner), &counts);
         zext_replay_subscriber_drop(zext_replay_subscriber_move(&joiner));
-        free(replay_storage);
         printf("counts given_up=%llu unjoined=%llu\n", (unsigned long long)counts.frames_given_up,
                (unsigned long long)counts.unjoined_pieces);
     } else {
@@ -880,7 +883,7 @@ static int role_ask(const z_loaned_session_t *session, const char *key) {
     zext_replay_round_phase_t phase = ZEXT_REPLAY_ROUND_IDLE;
     for (int waited = 0; waited < WAIT_MS; waited += STEP_MS) {
         zext_replay_subscriber_poll(loaned);
-        phase = zext_replay_subscriber_get_phase(loaned);
+        if (zext_replay_subscriber_get_phase(loaned, &phase) != Z_OK) break;
         if (phase == ZEXT_REPLAY_ROUND_LIVE || phase == ZEXT_REPLAY_ROUND_ABANDONED) break;
         z_sleep_ms(STEP_MS);
     }
@@ -895,7 +898,6 @@ static int role_ask(const z_loaned_session_t *session, const char *key) {
            (unsigned long long)counts.duplicates, (unsigned long long)counts.stale,
            (unsigned long long)counts.abandoned, (unsigned long long)counts.frames_given_up,
            (unsigned long long)counts.unjoined_pieces);
-    free(replay_storage);
     if (phase != ZEXT_REPLAY_ROUND_LIVE && phase != ZEXT_REPLAY_ROUND_ABANDONED) {
         printf("timeout round\n");
         return 1;

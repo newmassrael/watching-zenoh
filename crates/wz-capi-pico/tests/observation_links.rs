@@ -198,7 +198,12 @@ fn links() {
         world.until("the dialler's link to come up", || {
             world.faces_up(&dialler) > 0
         });
-        assert_eq!(zext_snapshot_poll(z_session_loan(&*listener)), 1);
+        let mut taken = false;
+        assert_eq!(
+            zext_snapshot_poll(z_session_loan(&*listener), &mut taken),
+            Z_OK
+        );
+        assert!(taken, "the first poll takes one");
         let mut bytes = vec![0u8; zext_snapshot_get_size()];
         let mut length = 0usize;
         assert_eq!(

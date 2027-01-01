@@ -86,6 +86,9 @@ pub mod live;
 
 pub use live::WzDissectRecord;
 
+mod sized;
+use sized::{Out, OutRows, Stated};
+
 /// Success.
 pub const WZ_DISSECT_OK: c_int = 0;
 /// A null pointer, or a length that cannot be a buffer.
@@ -238,7 +241,7 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
 
 /// [`wz_dissect_abi_version`] as a constant, which `wz_dissect.h`'s macro of this
 /// name is held equal to.
-pub const WZ_DISSECT_ABI_REVISION: c_int = 77;
+pub const WZ_DISSECT_ABI_REVISION: c_int = 78;
 
 /// R2108 (open-debt item 525) — THE RECORD'S LAYOUT, reported by the artifact.
 ///
@@ -268,9 +271,10 @@ pub const WZ_DISSECT_ABI_REVISION: c_int = 77;
 /// `out` must be null, or writable for `cap` `size_t` values.
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_record_layout(out: *mut usize, cap: usize) -> usize {
-    let layout: [usize; 14] = [
+    let layout: [usize; 15] = [
         core::mem::size_of::<live::WzDissectRecord>(),
         core::mem::align_of::<live::WzDissectRecord>(),
+        core::mem::offset_of!(live::WzDissectRecord, struct_size),
         core::mem::offset_of!(live::WzDissectRecord, ts_ns),
         core::mem::offset_of!(live::WzDissectRecord, flow_id),
         core::mem::offset_of!(live::WzDissectRecord, list_id),
@@ -278,11 +282,11 @@ pub unsafe extern "C" fn wz_dissect_record_layout(out: *mut usize, cap: usize) -
         core::mem::offset_of!(live::WzDissectRecord, unit_len),
         core::mem::offset_of!(live::WzDissectRecord, batch_index),
         core::mem::offset_of!(live::WzDissectRecord, unit_offset),
+        core::mem::offset_of!(live::WzDissectRecord, flags),
         core::mem::offset_of!(live::WzDissectRecord, direction),
         core::mem::offset_of!(live::WzDissectRecord, anchor_space),
         core::mem::offset_of!(live::WzDissectRecord, origin),
         core::mem::offset_of!(live::WzDissectRecord, kind),
-        core::mem::offset_of!(live::WzDissectRecord, flags),
     ];
     if !out.is_null() && cap >= layout.len() {
         // SAFETY: the caller promises `out` is writable for `cap` values and
@@ -848,15 +852,15 @@ pub unsafe extern "C" fn wz_dissect_keyexpr_diagnose(
 /// One file of a `.proto` schema, as [`wz_dissect_declarations_from_proto`] takes
 /// it: the name other files import it by, and its bytes.
 ///
-/// The C name is `wz_dissect_proto_file`. The layout is three pointer-sized
-/// fields in this order (24 bytes, 8-aligned on a 64-bit target), and, like the
-/// record, it is fixed once shipped: a change to it is a new struct and a new
-/// door. The header says so in the same words, and
+/// The C name is `wz_dissect_proto_file`: its size, then three pointer-sized
+/// fields (32 bytes, 8-aligned on a 64-bit target).
 /// `the_proto_file_layout_is_pinned` and the C consumer's `offsetof` block hold
 /// it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct WzDissectProtoFile {
+    /// The size of the struct, in bytes, which the program sets.
+    pub struct_size: usize,
     /// NUL-terminated UTF-8. The name `import` statements in the other files
     /// use, matched by exact string equality, and the name a diagnostic carries.
     pub name: *const c_char,
@@ -954,14 +958,12 @@ pub unsafe extern "C" fn wz_dissect_declarations_from_proto(
     {
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
-    let pairs: &[WzDissectProtoBinding] = if binding_count == 0 {
-        &[]
-    } else {
-        // SAFETY: caller contract above; non-null was checked just now.
-        unsafe { core::slice::from_raw_parts(bindings, binding_count) }
+    // SAFETY: caller contract above; non-null was checked just now.
+    let Some(pairs) = (unsafe { sized::read_rows(bindings, binding_count) }) else {
+        return WZ_DISSECT_ERR_INVALID_ARG;
     };
     let mut asked = Vec::with_capacity(pairs.len());
-    for pair in pairs {
+    for pair in &pairs {
         if pair.key_pattern.is_null() || pair.root_message.is_null() {
             return WZ_DISSECT_ERR_INVALID_ARG;
         }
@@ -991,13 +993,13 @@ pub unsafe extern "C" fn wz_dissect_declarations_from_proto(
 /// A key pattern and the message its payloads carry, as
 /// [`wz_dissect_declarations_from_proto`] takes them.
 ///
-/// The C name is `wz_dissect_proto_binding`. The layout is two pointers in this
-/// order, fixed once shipped as [`WzDissectProtoFile`]'s is;
-/// `the_proto_binding_layout_is_pinned` and the C consumer's `offsetof` block
-/// hold it.
+/// The C name is `wz_dissect_proto_binding`: its size and two pointers.
+/// The C consumer's `offsetof` block holds the layout.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct WzDissectProtoBinding {
+    /// The size of the struct, in bytes, which the program sets.
+    pub struct_size: usize,
     /// NUL-terminated UTF-8: a key expression as its author means it, not
     /// declaration text.
     pub key_pattern: *const c_char,
@@ -1018,12 +1020,14 @@ unsafe fn proto_files<'a>(
     files: *const WzDissectProtoFile,
     file_count: usize,
 ) -> Result<Vec<wz_capture::proto_schema::ProtoFile<'a>>, c_int> {
-    // SAFETY: caller contract above.
-    let entries = unsafe { core::slice::from_raw_parts(files, file_count) };
+    // SAFETY: caller contract above; `files` is non-null for a count the doors refuse at zero.
+    let Some(entries) = (unsafe { sized::read_rows(files, file_count) }) else {
+        return Err(WZ_DISSECT_ERR_INVALID_ARG);
+    };
     let mut given: Vec<wz_capture::proto_schema::ProtoFile<'a>> = Vec::with_capacity(file_count);
     // A set, so the duplicate check is not quadratic in the number of files.
     let mut names: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-    for entry in entries {
+    for entry in &entries {
         if entry.name.is_null() || (entry.text.is_null() && entry.text_len != 0) {
             return Err(WZ_DISSECT_ERR_INVALID_ARG);
         }
@@ -1141,11 +1145,12 @@ pub unsafe extern "C" fn wz_dissect_proto_encode(
 
 /// Some bytes and how many: what a caller lends to a plan.
 ///
-/// The C name is `wz_dissect_bytes`. Two pointer-sized fields, fixed once shipped,
-/// as [`WzDissectProtoFile`] is.
+/// The C name is `wz_dissect_bytes`: its size and two pointer-sized fields.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct WzDissectBytes {
+    /// The size of the struct, in bytes, which the program sets.
+    pub struct_size: usize,
     /// May be null only when `len` is zero.
     pub bytes: *const u8,
     /// How many bytes `bytes` points at.
@@ -1156,6 +1161,14 @@ pub struct WzDissectBytes {
 #[derive(Debug)]
 pub struct WzDissectProtoSchema(wz_capture::proto_encode::EncodeSchema);
 
+/// What a plan keeps of a lent entry: its pointer and length, without the size
+/// the entry stated.
+#[derive(Debug, Clone, Copy)]
+struct Lent {
+    bytes: *const u8,
+    len: usize,
+}
+
 /// One message ready to be written: `wz_dissect_proto_plan`, opaque in C.
 ///
 /// The lent bytes are kept as the caller gave them and become a slice only while a
@@ -1164,7 +1177,7 @@ pub struct WzDissectProtoSchema(wz_capture::proto_encode::EncodeSchema);
 #[derive(Debug)]
 pub struct WzDissectProtoPlan {
     plan: wz_capture::proto_encode::Plan,
-    lent: Vec<WzDissectBytes>,
+    lent: Vec<Lent>,
 }
 
 // SAFETY: nothing in a plan changes, and the lent bytes behind its pointers are
@@ -1178,7 +1191,7 @@ unsafe impl Sync for WzDissectProtoPlan {}
 /// # Safety
 /// `entry.bytes` must be readable for `entry.len` bytes, or `entry.len` zero, and
 /// changed by nobody while the slice lives.
-unsafe fn lent_bytes(entry: &WzDissectBytes) -> &[u8] {
+unsafe fn lent_bytes(entry: &Lent) -> &[u8] {
     if entry.len == 0 {
         return &[];
     }
@@ -1322,12 +1335,17 @@ pub unsafe extern "C" fn wz_dissect_proto_plan_make(
     ) else {
         return WZ_DISSECT_ERR_INVALID_ARG;
     };
-    let lent = if lent_count == 0 {
-        Vec::new()
-    } else {
-        // SAFETY: caller contract above; non-null was checked just now.
-        unsafe { core::slice::from_raw_parts(lent, lent_count) }.to_vec()
+    // SAFETY: caller contract above; non-null was checked just now.
+    let Some(entries) = (unsafe { sized::read_rows(lent, lent_count) }) else {
+        return WZ_DISSECT_ERR_INVALID_ARG;
     };
+    let lent: Vec<Lent> = entries
+        .iter()
+        .map(|run| Lent {
+            bytes: run.bytes,
+            len: run.len,
+        })
+        .collect();
     if lent.iter().any(|run| run.bytes.is_null() && run.len != 0) {
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
@@ -3165,10 +3183,13 @@ pub unsafe extern "C" fn wz_dissect_live_drain(
     }
     // SAFETY: caller contract above.
     let handle = unsafe { &mut *handle };
-    // SAFETY: caller contract above. `cap` of 0 yields an empty slice, which
-    // `from_raw_parts_mut` permits for a non-null, aligned pointer.
-    let buffer = unsafe { core::slice::from_raw_parts_mut(out, cap) };
-    let n = handle.drain(buffer);
+    // SAFETY: caller contract above.
+    let Some(mut rows) = (unsafe { OutRows::of(out, cap) }) else {
+        // SAFETY: null-checked above.
+        unsafe { *written = 0 };
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    };
+    let n = handle.drain_into(cap, &mut |at, record| rows.put(at, &record));
     // SAFETY: null-checked above.
     unsafe { *written = n };
     WZ_DISSECT_OK
@@ -3327,7 +3348,13 @@ pub unsafe extern "C" fn wz_dissect_live_message_bytes(
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     // SAFETY: caller contract above.
-    let (handle, record) = unsafe { (&*handle, &*record) };
+    let (handle, record) = unsafe { (&*handle, sized::read_one(record)) };
+    let Some(record) = record else {
+        // SAFETY: null-checked above.
+        unsafe { *needed = 0 };
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    };
+    let record = &record;
     let bytes = match handle.message_bytes(record) {
         wz_capture::MessageBytes::Retained(bytes) => bytes,
         wz_capture::MessageBytes::Retired(_) => {
@@ -3426,7 +3453,13 @@ pub unsafe extern "C" fn wz_dissect_live_reassembled_bytes(
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     // SAFETY: caller contract above.
-    let (handle, record) = unsafe { (&*handle, &*record) };
+    let (handle, record) = unsafe { (&*handle, sized::read_one(record)) };
+    let Some(record) = record else {
+        // SAFETY: null-checked above.
+        unsafe { *needed = 0 };
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    };
+    let record = &record;
     let bytes = match handle.reassembled_bytes(record) {
         live::ReassembledBytes::Joined(bytes) => bytes,
         live::ReassembledBytes::NotReassembled => {
@@ -3572,11 +3605,15 @@ pub unsafe extern "C" fn wz_dissect_pcap_frame_bytes(
 /// [`wz_dissect_pcap_packets_of_link_type`] hands it out: where its bytes are
 /// in the CALLER's container, and what the container said about it.
 ///
-/// 48 bytes, 8-aligned: three `uint64_t`, four `uint32_t`, one byte and seven
+/// 56 bytes, 8-aligned: its size, three `uint64_t`, four `uint32_t`, one byte and seven
 /// reserved bytes that are always zero.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WzDissectRawPacket {
+    /// The size of the struct, in bytes, which the program sets.
+    pub struct_size: usize,
+    /// Zero; with [`Self::struct_size`] it takes 8 bytes on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The packet's number in the container: the coordinate every other door
     /// uses for it.
     pub packet: u64,
@@ -3603,6 +3640,25 @@ pub struct WzDissectRawPacket {
     pub has_flags: u8,
     /// Always zero.
     pub reserved: [u8; 7],
+}
+
+impl Default for WzDissectRawPacket {
+    /// Every field zero but the size: what a caller hands a door that writes one.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            packet: 0,
+            ts_ns: 0,
+            offset: 0,
+            len: 0,
+            orig_len: 0,
+            interface_id: 0,
+            flags: 0,
+            has_flags: 0,
+            reserved: [0; 7],
+        }
+    }
 }
 
 /// EVERY PACKET OF ONE LINK TYPE IN A CAPTURE CONTAINER, as records
@@ -3669,6 +3725,10 @@ pub unsafe extern "C" fn wz_dissect_pcap_packets_of_link_type(
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     // SAFETY: caller contract above.
+    let Some(mut rows) = (unsafe { OutRows::of(out, cap) }) else {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    };
+    // SAFETY: caller contract above.
     let input = unsafe { core::slice::from_raw_parts(bytes, len) };
     let Ok((frames, cut)) = wz_capture::captured_frames_of_link_type(input, link_type) else {
         return WZ_DISSECT_ERR_BAD_CAPTURE;
@@ -3681,11 +3741,10 @@ pub unsafe extern "C" fn wz_dissect_pcap_packets_of_link_type(
     if frames.is_empty() || cap < frames.len() {
         return WZ_DISSECT_OK;
     }
-    // SAFETY: `out` is writable for `cap >= frames.len()` records by the caller
-    // contract, and non-null because `cap` is non-zero here.
-    let records = unsafe { core::slice::from_raw_parts_mut(out, frames.len()) };
-    for (record, frame) in records.iter_mut().zip(&frames) {
-        *record = WzDissectRawPacket {
+    for (at, frame) in frames.iter().enumerate() {
+        let record = WzDissectRawPacket {
+            struct_size: core::mem::size_of::<WzDissectRawPacket>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             packet: frame.index as u64,
             ts_ns: frame.ts_nanos.unwrap_or(WZ_DISSECT_NO_TIMESTAMP),
             // Every frame borrows from `input`, so the offset always exists.
@@ -3697,6 +3756,7 @@ pub unsafe extern "C" fn wz_dissect_pcap_packets_of_link_type(
             has_flags: u8::from(frame.flags.is_some()),
             reserved: [0; 7],
         };
+        rows.put(at, &record);
     }
     WZ_DISSECT_OK
 }
@@ -3705,12 +3765,16 @@ pub unsafe extern "C" fn wz_dissect_pcap_packets_of_link_type(
 /// [`wz_dissect_pcap_custom_options_of_link_type`] hands it out: which packet it
 /// is on, who defined it, and where its data is in the CALLER's container.
 ///
-/// 40 bytes, 8-aligned: two
+/// 48 bytes, 8-aligned: its size, two
 /// `uint64_t`, three `uint32_t`, a `uint16_t`, three bytes and seven reserved
 /// bytes that are zero. There is no compiler padding to be told apart from data.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WzDissectCustomOption {
+    /// The size of the struct, in bytes, which the program sets.
+    pub struct_size: usize,
+    /// Zero; with [`Self::struct_size`] it takes 8 bytes on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The packet's number in the container: the number
     /// [`WzDissectRawPacket::packet`] and every other door give it, so the two
     /// lists are joined on it.
@@ -3748,6 +3812,26 @@ pub struct WzDissectCustomOption {
     pub big_endian: u8,
     /// Zero.
     pub reserved: [u8; 7],
+}
+
+impl Default for WzDissectCustomOption {
+    /// Every field zero but the size: what a caller hands a door that writes one.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            packet: 0,
+            offset: 0,
+            len: 0,
+            organization: 0,
+            index: 0,
+            code: 0,
+            copyable: 0,
+            text: 0,
+            big_endian: 0,
+            reserved: [0; 7],
+        }
+    }
 }
 
 /// THE CUSTOM OPTIONS OF THE PACKETS OF ONE LINK TYPE IN A CAPTURE
@@ -3841,6 +3925,10 @@ pub unsafe extern "C" fn wz_dissect_pcap_custom_options_of_link_type(
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     // SAFETY: caller contract above.
+    let Some(mut rows) = (unsafe { OutRows::of(out, cap) }) else {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    };
+    // SAFETY: caller contract above.
     let input = unsafe { core::slice::from_raw_parts(bytes, len) };
     let Ok(found) = wz_capture::captured_custom_options_of_link_type(input, link_type) else {
         return WZ_DISSECT_ERR_BAD_CAPTURE;
@@ -3854,16 +3942,15 @@ pub unsafe extern "C" fn wz_dissect_pcap_custom_options_of_link_type(
     if found.options.is_empty() || cap < found.options.len() {
         return WZ_DISSECT_OK;
     }
-    // SAFETY: `out` is writable for `cap >= found.options.len()` records by the
-    // caller contract, and non-null because `cap` is non-zero here.
-    let records = unsafe { core::slice::from_raw_parts_mut(out, found.options.len()) };
-    for (record, item) in records.iter_mut().zip(&found.options) {
+    for (at, item) in found.options.iter().enumerate() {
         let option = &item.option;
         // The reader only ever hands out a window of `input`, so the offset
         // always exists; a pointer that is not inside it reads as zero rather
         // than as an address.
         let offset = (option.data.as_ptr() as usize).saturating_sub(input.as_ptr() as usize);
-        *record = WzDissectCustomOption {
+        let record = WzDissectCustomOption {
+            struct_size: core::mem::size_of::<WzDissectCustomOption>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             packet: item.packet as u64,
             offset: offset as u64,
             len: option.data.len() as u32,
@@ -3875,6 +3962,7 @@ pub unsafe extern "C" fn wz_dissect_pcap_custom_options_of_link_type(
             big_endian: u8::from(option.byte_order == wz_capture::pcapng::ByteOrder::Big),
             reserved: [0; 7],
         };
+        rows.put(at, &record);
     }
     WZ_DISSECT_OK
 }
@@ -3883,12 +3971,16 @@ pub unsafe extern "C" fn wz_dissect_pcap_custom_options_of_link_type(
 /// [`wz_dissect_pcap_local_options_of_link_type`] hands it out: which packet it is
 /// on, its code, and where its value is in the CALLER's container.
 ///
-/// 32 bytes, 8-aligned: two `uint64_t`, two `uint32_t`, a `uint16_t`, a byte and
+/// 40 bytes, 8-aligned: its size, two `uint64_t`, two `uint32_t`, a `uint16_t`, a byte and
 /// five reserved bytes that are zero. There is no compiler padding to be told
 /// apart from data.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WzDissectLocalOption {
+    /// The size of the struct, in bytes, which the program sets.
+    pub struct_size: usize,
+    /// Zero; with [`Self::struct_size`] it takes 8 bytes on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The packet's number in the container: the number
     /// [`WzDissectRawPacket::packet`] and every other door give it, so the lists
     /// are joined on it.
@@ -3911,6 +4003,23 @@ pub struct WzDissectLocalOption {
     pub big_endian: u8,
     /// Zero.
     pub reserved: [u8; 5],
+}
+
+impl Default for WzDissectLocalOption {
+    /// Every field zero but the size: what a caller hands a door that writes one.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            packet: 0,
+            offset: 0,
+            len: 0,
+            index: 0,
+            code: 0,
+            big_endian: 0,
+            reserved: [0; 5],
+        }
+    }
 }
 
 /// THE LOCAL-USE OPTIONS OF THE PACKETS OF ONE LINK TYPE IN A CAPTURE
@@ -4009,6 +4118,10 @@ pub unsafe extern "C" fn wz_dissect_pcap_local_options_of_link_type(
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     // SAFETY: caller contract above.
+    let Some(mut rows) = (unsafe { OutRows::of(out, cap) }) else {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    };
+    // SAFETY: caller contract above.
     let input = unsafe { core::slice::from_raw_parts(bytes, len) };
     let Ok(found) = wz_capture::captured_local_options_of_link_type(input, link_type) else {
         return WZ_DISSECT_ERR_BAD_CAPTURE;
@@ -4022,16 +4135,15 @@ pub unsafe extern "C" fn wz_dissect_pcap_local_options_of_link_type(
     if found.options.is_empty() || cap < found.options.len() {
         return WZ_DISSECT_OK;
     }
-    // SAFETY: `out` is writable for `cap >= found.options.len()` records by the
-    // caller contract, and non-null because `cap` is non-zero here.
-    let records = unsafe { core::slice::from_raw_parts_mut(out, found.options.len()) };
-    for (record, item) in records.iter_mut().zip(&found.options) {
+    for (at, item) in found.options.iter().enumerate() {
         let option = &item.option;
         // The reader only ever hands out a window of `input`, so the offset
         // always exists; a pointer that is not inside it reads as zero rather
         // than as an address.
         let offset = (option.value.as_ptr() as usize).saturating_sub(input.as_ptr() as usize);
-        *record = WzDissectLocalOption {
+        let record = WzDissectLocalOption {
+            struct_size: core::mem::size_of::<WzDissectLocalOption>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             packet: item.packet as u64,
             offset: offset as u64,
             len: option.value.len() as u32,
@@ -4040,6 +4152,7 @@ pub unsafe extern "C" fn wz_dissect_pcap_local_options_of_link_type(
             big_endian: u8::from(option.byte_order == wz_capture::pcapng::ByteOrder::Big),
             reserved: [0; 5],
         };
+        rows.put(at, &record);
     }
     WZ_DISSECT_OK
 }
@@ -4517,9 +4630,11 @@ pub unsafe extern "C" fn wz_dissect_live_field_values_since(
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     // SAFETY: caller contract above; non-null was checked just now.
-    let given = unsafe { core::slice::from_raw_parts(questions, question_count) };
+    let Some(given) = (unsafe { sized::read_rows(questions, question_count) }) else {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    };
     let mut asked = Vec::with_capacity(given.len());
-    for question in given {
+    for question in &given {
         if question.path.is_null() {
             return WZ_DISSECT_ERR_INVALID_ARG;
         }
@@ -4568,17 +4683,52 @@ pub unsafe extern "C" fn wz_dissect_live_field_values_since(
 /// One question of [`wz_dissect_live_field_values_since`]: a payload field path,
 /// and the key it is asked about.
 ///
-/// The C name is `wz_dissect_value_question`. The layout is two pointers in this
-/// order, laid down for good: a consumer fills it by offset. Pinned by
-/// `the_value_question_layout_is_pinned` and the C consumer's `offsetof` block.
+/// The C name is `wz_dissect_value_question`: its size and two pointers. The C
+/// consumer's `offsetof` block holds the layout.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct WzDissectValueQuestion {
+    /// The size of the struct, in bytes, which the program sets.
+    pub struct_size: usize,
     /// NUL-terminated UTF-8: the path, as a decoded field's `path` writes it.
     pub path: *const c_char,
     /// NUL-terminated UTF-8: the key expression whose messages it is asked of,
     /// or null for every message the selector picks.
     pub keyexpr: *const c_char,
+}
+
+// SAFETY (each): `#[repr(C)]`, `struct_size` first, no padding (the offset assertions of the
+// layout tests), and all-zero bytes are a value.
+unsafe impl Stated for WzDissectProtoFile {
+    const BASE: usize = sized::words(4);
+}
+unsafe impl Stated for WzDissectProtoBinding {
+    const BASE: usize = sized::words(3);
+}
+unsafe impl Stated for WzDissectBytes {
+    const BASE: usize = sized::words(3);
+}
+unsafe impl Stated for WzDissectValueQuestion {
+    const BASE: usize = sized::words(3);
+}
+unsafe impl Stated for WzDissectRecord {
+    const BASE: usize = 64;
+
+    fn reserved_clear(&self) -> bool {
+        self.reserved_size.iter().all(|&byte| byte == 0)
+    }
+}
+unsafe impl Stated for WzDissectRawPacket {
+    const BASE: usize = 56;
+}
+unsafe impl Stated for WzDissectCustomOption {
+    const BASE: usize = 48;
+}
+unsafe impl Stated for WzDissectLocalOption {
+    const BASE: usize = 40;
+}
+unsafe impl Stated for WzDissectSelectedPackets {
+    const BASE: usize = 88;
 }
 
 /// THE ROWS AFTER A CURSOR WITHOUT THEIR FIELD TREES, in CBOR: the `row_facts`
@@ -5050,14 +5200,18 @@ impl AskedSelection<'_> {
 /// What [`wz_dissect_live_selected_packets`] walked and could not
 /// reach, beside the packet numbers it wrote.
 ///
-/// Ten unsigned 64-bit counts and nothing else, so the layout is the same on
-/// every ABI this library is built for: 80 bytes, 8-aligned, each field at eight
+/// Its size and ten unsigned 64-bit counts, so the layout is the same on
+/// every ABI this library is built for: 88 bytes, 8-aligned, each field at eight
 /// times its place. `wz_capture::selected_packets::SelectedPacketsSummary`
 /// says what each count means; the four `rows_*` word counts partition the rows
 /// of the selection document.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WzDissectSelectedPackets {
+    /// The size of the struct, in bytes, which the program sets.
+    pub struct_size: usize,
+    /// Zero; with [`Self::struct_size`] it takes 8 bytes on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// Rows the selector said `yes` of.
     pub rows_yes: u64,
     /// Rows it said `no` of.
@@ -5080,9 +5234,31 @@ pub struct WzDissectSelectedPackets {
     pub context_unplaced: u64,
 }
 
+impl Default for WzDissectSelectedPackets {
+    /// Every field zero but the size: what a caller hands a door that writes one.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            rows_yes: 0,
+            rows_no: 0,
+            rows_undecided: 0,
+            rows_unjudged: 0,
+            rows_trimmed: 0,
+            flows_evicted: 0,
+            rows_unplaced: 0,
+            packets: 0,
+            context_packets: 0,
+            context_unplaced: 0,
+        }
+    }
+}
+
 impl From<wz_capture::selected_packets::SelectedPacketsSummary> for WzDissectSelectedPackets {
     fn from(s: wz_capture::selected_packets::SelectedPacketsSummary) -> Self {
         Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             rows_yes: s.rows_yes,
             rows_no: s.rows_no,
             rows_undecided: s.rows_undecided,
@@ -5179,11 +5355,19 @@ pub unsafe extern "C" fn wz_dissect_live_selected_packets(
         // SAFETY: non-null, and writable by the caller contract.
         unsafe { *needed = 0 };
     }
-    if !summary.is_null() {
-        // SAFETY: non-null, and writable by the caller contract.
-        unsafe { *summary = WzDissectSelectedPackets::default() };
+    let summary = if summary.is_null() {
+        None
+    } else {
+        // SAFETY: non-null, and writable for what it states by the caller contract.
+        unsafe { Out::of(summary) }
+    };
+    if let Some(summary) = &summary {
+        summary.put(&WzDissectSelectedPackets::default());
     }
-    if needed.is_null() || summary.is_null() || handle.is_null() || (out.is_null() && cap != 0) {
+    let Some(summary) = summary else {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    };
+    if needed.is_null() || handle.is_null() || (out.is_null() && cap != 0) {
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     let context = match flags {
@@ -5205,8 +5389,8 @@ pub unsafe extern "C" fn wz_dissect_live_selected_packets(
     // SAFETY: null-checked above.
     unsafe {
         *needed = picked.packets.len();
-        *summary = picked.summary.into();
     }
+    summary.put(&picked.summary.into());
     // An empty list writes nothing, and must not reach the copy: `out` may be
     // null then, and a copy is owed valid pointers even for zero values.
     if !picked.packets.is_empty() && cap >= picked.packets.len() {
@@ -5923,6 +6107,9 @@ mod tests {
     // Classic pcap files joined end to end, through every door that takes a
     // container, against the same packets merged into one file.
     mod joined_pcap;
+
+    // The size each public struct states first, and what the doors do with it.
+    mod sized_structs;
 
     /// The state of the type that no document carries: `fields_json` folds an empty map to `None`
     /// before any row is rendered. Held by
@@ -8695,6 +8882,7 @@ mod tests {
             }),
             ("values", &|h, text, out| {
                 let ask = WzDissectValueQuestion {
+                    struct_size: core::mem::size_of::<WzDissectValueQuestion>(),
                     path: c"1".as_ptr(),
                     keyexpr: core::ptr::null(),
                 };
@@ -9544,7 +9732,7 @@ mod tests {
     /// is not enough to move the promise.
     #[test]
     fn the_abi_version_is_readable() {
-        assert_eq!(wz_dissect_abi_version(), 77);
+        assert_eq!(wz_dissect_abi_version(), 78);
     }
 
     /// R311y913 (unregistered item 435) — THE LINKED SURFACE CAN SAY WHAT IT
@@ -11119,6 +11307,7 @@ mod tests {
             .iter()
             .zip(&names)
             .map(|((_, text), name)| WzDissectProtoFile {
+                struct_size: core::mem::size_of::<WzDissectProtoFile>(),
                 name: name.as_ptr(),
                 text: if text.is_empty() {
                     core::ptr::null()
@@ -11132,6 +11321,7 @@ mod tests {
         let rc = unsafe {
             wz_dissect_declarations_from_proto(
                 &WzDissectProtoBinding {
+                    struct_size: core::mem::size_of::<WzDissectProtoBinding>(),
                     key_pattern: key.as_ptr(),
                     root_message: root.as_ptr(),
                 },
@@ -11494,6 +11684,7 @@ mod tests {
         let name = CString::new("a.proto").expect("no NUL");
         let text = b"message M {}";
         let entry = WzDissectProtoFile {
+            struct_size: core::mem::size_of::<WzDissectProtoFile>(),
             name: name.as_ptr(),
             text: text.as_ptr(),
             text_len: text.len(),
@@ -11508,6 +11699,7 @@ mod tests {
             let rc = unsafe {
                 wz_dissect_declarations_from_proto(
                     &WzDissectProtoBinding {
+                        struct_size: core::mem::size_of::<WzDissectProtoBinding>(),
                         key_pattern: key,
                         root_message: root,
                     },
@@ -11530,6 +11722,7 @@ mod tests {
         let rc = unsafe {
             wz_dissect_declarations_from_proto(
                 &WzDissectProtoBinding {
+                    struct_size: core::mem::size_of::<WzDissectProtoBinding>(),
                     key_pattern: key.as_ptr(),
                     root_message: root.as_ptr(),
                 },
@@ -11574,6 +11767,7 @@ mod tests {
         // A name that is null, a buffer that is null with a length, a file name
         // and a key that are not UTF-8, and two files with one name.
         let nameless = WzDissectProtoFile {
+            struct_size: core::mem::size_of::<WzDissectProtoFile>(),
             name: null,
             ..entry
         };
@@ -11582,6 +11776,7 @@ mod tests {
             WZ_DISSECT_ERR_INVALID_ARG
         );
         let hollow = WzDissectProtoFile {
+            struct_size: core::mem::size_of::<WzDissectProtoFile>(),
             text: core::ptr::null(),
             ..entry
         };
@@ -11591,6 +11786,7 @@ mod tests {
         );
         let bad_utf8 = CString::new(vec![b'a', 0xff]).expect("no NUL");
         let badly_named = WzDissectProtoFile {
+            struct_size: core::mem::size_of::<WzDissectProtoFile>(),
             name: bad_utf8.as_ptr(),
             ..entry
         };
@@ -11648,6 +11844,7 @@ mod tests {
             .iter()
             .zip(&names)
             .map(|((_, text), name)| WzDissectProtoFile {
+                struct_size: core::mem::size_of::<WzDissectProtoFile>(),
                 name: name.as_ptr(),
                 text: if text.is_empty() {
                     core::ptr::null()
@@ -11793,6 +11990,7 @@ mod tests {
         let questions: Vec<WzDissectValueQuestion> = paths
             .iter()
             .map(|path| WzDissectValueQuestion {
+                struct_size: core::mem::size_of::<WzDissectValueQuestion>(),
                 path: path.as_ptr(),
                 keyexpr: core::ptr::null(),
             })
@@ -11969,6 +12167,7 @@ mod tests {
             Err(WZ_DISSECT_ERR_INVALID_ARG)
         );
         let question = WzDissectValueQuestion {
+            struct_size: core::mem::size_of::<WzDissectValueQuestion>(),
             path: c"$.temp".as_ptr(),
             keyexpr: core::ptr::null(),
         };
@@ -12377,6 +12576,7 @@ mod tests {
         let root = CString::new("M").expect("no NUL");
         let values = CString::new("{}").expect("no NUL");
         let entry = WzDissectProtoFile {
+            struct_size: core::mem::size_of::<WzDissectProtoFile>(),
             name: c"a.proto".as_ptr(),
             text: schema.as_ptr(),
             text_len: schema.len(),
@@ -12442,6 +12642,7 @@ mod tests {
             "values that are not UTF-8 are the caller's bug, not text a person typed"
         );
         let hollow = WzDissectProtoFile {
+            struct_size: core::mem::size_of::<WzDissectProtoFile>(),
             text: core::ptr::null(),
             ..entry
         };
@@ -12457,17 +12658,18 @@ mod tests {
     #[test]
     fn the_proto_file_layout_is_pinned() {
         let word = core::mem::size_of::<usize>();
-        assert_eq!(core::mem::size_of::<WzDissectProtoFile>(), 3 * word, "size");
+        assert_eq!(core::mem::size_of::<WzDissectProtoFile>(), 4 * word, "size");
         assert_eq!(
             core::mem::align_of::<WzDissectProtoFile>(),
             word,
             "alignment"
         );
-        assert_eq!(core::mem::offset_of!(WzDissectProtoFile, name), 0);
-        assert_eq!(core::mem::offset_of!(WzDissectProtoFile, text), word);
+        assert_eq!(core::mem::offset_of!(WzDissectProtoFile, struct_size), 0);
+        assert_eq!(core::mem::offset_of!(WzDissectProtoFile, name), word);
+        assert_eq!(core::mem::offset_of!(WzDissectProtoFile, text), 2 * word);
         assert_eq!(
             core::mem::offset_of!(WzDissectProtoFile, text_len),
-            2 * word
+            3 * word
         );
     }
 
@@ -13328,6 +13530,7 @@ mod tests {
             .iter()
             .zip(&names)
             .map(|((_, text), name)| WzDissectProtoFile {
+                struct_size: core::mem::size_of::<WzDissectProtoFile>(),
                 name: name.as_ptr(),
                 text: if text.is_empty() {
                     core::ptr::null()
@@ -13624,6 +13827,7 @@ mod tests {
             .iter()
             .zip(&names)
             .map(|((_, text), name)| WzDissectProtoFile {
+                struct_size: core::mem::size_of::<WzDissectProtoFile>(),
                 name: name.as_ptr(),
                 text: if text.is_empty() {
                     core::ptr::null()
@@ -13741,6 +13945,7 @@ mod tests {
             WZ_DISSECT_ERR_INVALID_ARG
         );
         let entry = WzDissectProtoFile {
+            struct_size: core::mem::size_of::<WzDissectProtoFile>(),
             name: c"a.proto".as_ptr(),
             text: core::ptr::null(),
             text_len: 0,
@@ -14279,6 +14484,8 @@ mod tests {
     fn drain_live(handle: *mut live::LiveDissection, cap: usize) -> Vec<WzDissectRecord> {
         let mut buffer = vec![
             WzDissectRecord {
+                struct_size: core::mem::size_of::<WzDissectRecord>(),
+                reserved_size: [0; 8 - core::mem::size_of::<usize>()],
                 ts_ns: 0,
                 flow_id: 0,
                 list_id: 0,
@@ -14549,20 +14756,21 @@ mod tests {
     /// change the layout, which is the point.
     #[test]
     fn the_record_layout_is_the_one_the_header_declares() {
-        assert_eq!(core::mem::size_of::<WzDissectRecord>(), 56, "size");
+        assert_eq!(core::mem::size_of::<WzDissectRecord>(), 64, "size");
         assert_eq!(core::mem::align_of::<WzDissectRecord>(), 8, "alignment");
-        assert_eq!(core::mem::offset_of!(WzDissectRecord, ts_ns), 0);
-        assert_eq!(core::mem::offset_of!(WzDissectRecord, flow_id), 8);
-        assert_eq!(core::mem::offset_of!(WzDissectRecord, list_id), 16);
-        assert_eq!(core::mem::offset_of!(WzDissectRecord, anchor), 24);
-        assert_eq!(core::mem::offset_of!(WzDissectRecord, unit_len), 32);
-        assert_eq!(core::mem::offset_of!(WzDissectRecord, batch_index), 40);
-        assert_eq!(core::mem::offset_of!(WzDissectRecord, unit_offset), 44);
-        assert_eq!(core::mem::offset_of!(WzDissectRecord, direction), 48);
-        assert_eq!(core::mem::offset_of!(WzDissectRecord, anchor_space), 49);
-        assert_eq!(core::mem::offset_of!(WzDissectRecord, origin), 50);
-        assert_eq!(core::mem::offset_of!(WzDissectRecord, kind), 51);
-        assert_eq!(core::mem::offset_of!(WzDissectRecord, flags), 52);
+        assert_eq!(core::mem::offset_of!(WzDissectRecord, struct_size), 0);
+        assert_eq!(core::mem::offset_of!(WzDissectRecord, ts_ns), 8);
+        assert_eq!(core::mem::offset_of!(WzDissectRecord, flow_id), 16);
+        assert_eq!(core::mem::offset_of!(WzDissectRecord, list_id), 24);
+        assert_eq!(core::mem::offset_of!(WzDissectRecord, anchor), 32);
+        assert_eq!(core::mem::offset_of!(WzDissectRecord, unit_len), 40);
+        assert_eq!(core::mem::offset_of!(WzDissectRecord, batch_index), 48);
+        assert_eq!(core::mem::offset_of!(WzDissectRecord, unit_offset), 52);
+        assert_eq!(core::mem::offset_of!(WzDissectRecord, flags), 56);
+        assert_eq!(core::mem::offset_of!(WzDissectRecord, direction), 60);
+        assert_eq!(core::mem::offset_of!(WzDissectRecord, anchor_space), 61);
+        assert_eq!(core::mem::offset_of!(WzDissectRecord, origin), 62);
+        assert_eq!(core::mem::offset_of!(WzDissectRecord, kind), 63);
     }
 
     /// R2102 — THE HANDLE OUTLIVES THE CALL, WHICH IS THE WHOLE POINT: three
@@ -16294,16 +16502,16 @@ mod tests {
         );
     }
 
-    /// The record's layout is the header's: 48 bytes, the three `uint64_t`
-    /// first.
+    /// The record's layout is the header's: 56 bytes, its size and the three
+    /// `uint64_t` first.
     #[test]
-    fn the_raw_packet_record_is_48_bytes_in_order() {
-        assert_eq!(core::mem::size_of::<WzDissectRawPacket>(), 48);
+    fn the_raw_packet_record_is_56_bytes_in_order() {
+        assert_eq!(core::mem::size_of::<WzDissectRawPacket>(), 56);
         assert_eq!(core::mem::align_of::<WzDissectRawPacket>(), 8);
-        assert_eq!(core::mem::offset_of!(WzDissectRawPacket, offset), 16);
-        assert_eq!(core::mem::offset_of!(WzDissectRawPacket, len), 24);
-        assert_eq!(core::mem::offset_of!(WzDissectRawPacket, flags), 36);
-        assert_eq!(core::mem::offset_of!(WzDissectRawPacket, has_flags), 40);
+        assert_eq!(core::mem::offset_of!(WzDissectRawPacket, offset), 24);
+        assert_eq!(core::mem::offset_of!(WzDissectRawPacket, len), 32);
+        assert_eq!(core::mem::offset_of!(WzDissectRawPacket, flags), 44);
+        assert_eq!(core::mem::offset_of!(WzDissectRawPacket, has_flags), 48);
     }
 
     /// `wz_dissect_pcap_custom_options_of_link_type` the way C calls it: once to
@@ -16888,40 +17096,40 @@ mod tests {
         assert_eq!((rc, needed, malformed, partial), (WZ_DISSECT_OK, 0, 0, 0));
     }
 
-    /// The record's layout is the header's: 32 bytes, the two `uint64_t` first,
+    /// The record's layout is the header's: 40 bytes, its size and the two `uint64_t` first,
     /// the byte order after the code, and five zero bytes to the end.
     #[test]
-    fn the_local_option_record_is_32_bytes_in_order() {
-        assert_eq!(core::mem::size_of::<WzDissectLocalOption>(), 32);
+    fn the_local_option_record_is_40_bytes_in_order() {
+        assert_eq!(core::mem::size_of::<WzDissectLocalOption>(), 40);
         assert_eq!(core::mem::align_of::<WzDissectLocalOption>(), 8);
-        assert_eq!(core::mem::offset_of!(WzDissectLocalOption, packet), 0);
-        assert_eq!(core::mem::offset_of!(WzDissectLocalOption, offset), 8);
-        assert_eq!(core::mem::offset_of!(WzDissectLocalOption, len), 16);
-        assert_eq!(core::mem::offset_of!(WzDissectLocalOption, index), 20);
-        assert_eq!(core::mem::offset_of!(WzDissectLocalOption, code), 24);
-        assert_eq!(core::mem::offset_of!(WzDissectLocalOption, big_endian), 26);
-        assert_eq!(core::mem::offset_of!(WzDissectLocalOption, reserved), 27);
+        assert_eq!(core::mem::offset_of!(WzDissectLocalOption, packet), 8);
+        assert_eq!(core::mem::offset_of!(WzDissectLocalOption, offset), 16);
+        assert_eq!(core::mem::offset_of!(WzDissectLocalOption, len), 24);
+        assert_eq!(core::mem::offset_of!(WzDissectLocalOption, index), 28);
+        assert_eq!(core::mem::offset_of!(WzDissectLocalOption, code), 32);
+        assert_eq!(core::mem::offset_of!(WzDissectLocalOption, big_endian), 34);
+        assert_eq!(core::mem::offset_of!(WzDissectLocalOption, reserved), 35);
     }
 
-    /// The record's layout is the header's: 40 bytes, the two `uint64_t` first
-    /// and the byte order after the flags, with seven zero bytes to the end.
+    /// The record's layout is the header's: 48 bytes, its size and the two
+    /// `uint64_t` first and the byte order after the flags, with seven zero bytes to the end.
     #[test]
-    fn the_custom_option_record_is_40_bytes_in_order() {
-        assert_eq!(core::mem::size_of::<WzDissectCustomOption>(), 40);
+    fn the_custom_option_record_is_48_bytes_in_order() {
+        assert_eq!(core::mem::size_of::<WzDissectCustomOption>(), 48);
         assert_eq!(core::mem::align_of::<WzDissectCustomOption>(), 8);
-        assert_eq!(core::mem::offset_of!(WzDissectCustomOption, packet), 0);
-        assert_eq!(core::mem::offset_of!(WzDissectCustomOption, offset), 8);
-        assert_eq!(core::mem::offset_of!(WzDissectCustomOption, len), 16);
+        assert_eq!(core::mem::offset_of!(WzDissectCustomOption, packet), 8);
+        assert_eq!(core::mem::offset_of!(WzDissectCustomOption, offset), 16);
+        assert_eq!(core::mem::offset_of!(WzDissectCustomOption, len), 24);
         assert_eq!(
             core::mem::offset_of!(WzDissectCustomOption, organization),
-            20
+            28
         );
-        assert_eq!(core::mem::offset_of!(WzDissectCustomOption, index), 24);
-        assert_eq!(core::mem::offset_of!(WzDissectCustomOption, code), 28);
-        assert_eq!(core::mem::offset_of!(WzDissectCustomOption, copyable), 30);
-        assert_eq!(core::mem::offset_of!(WzDissectCustomOption, text), 31);
-        assert_eq!(core::mem::offset_of!(WzDissectCustomOption, big_endian), 32);
-        assert_eq!(core::mem::offset_of!(WzDissectCustomOption, reserved), 33);
+        assert_eq!(core::mem::offset_of!(WzDissectCustomOption, index), 32);
+        assert_eq!(core::mem::offset_of!(WzDissectCustomOption, code), 36);
+        assert_eq!(core::mem::offset_of!(WzDissectCustomOption, copyable), 38);
+        assert_eq!(core::mem::offset_of!(WzDissectCustomOption, text), 39);
+        assert_eq!(core::mem::offset_of!(WzDissectCustomOption, big_endian), 40);
+        assert_eq!(core::mem::offset_of!(WzDissectCustomOption, reserved), 41);
     }
 
     /// The `health` key of a live handle's document is the summary's `health`
@@ -17351,21 +17559,21 @@ mod tests {
     /// its place.
     #[test]
     fn the_selected_packets_summary_is_ten_counts_in_order() {
-        assert_eq!(core::mem::size_of::<WzDissectSelectedPackets>(), 80);
+        assert_eq!(core::mem::size_of::<WzDissectSelectedPackets>(), 88);
         assert_eq!(core::mem::align_of::<WzDissectSelectedPackets>(), 8);
-        assert_eq!(core::mem::offset_of!(WzDissectSelectedPackets, rows_yes), 0);
+        assert_eq!(core::mem::offset_of!(WzDissectSelectedPackets, rows_yes), 8);
         assert_eq!(
             core::mem::offset_of!(WzDissectSelectedPackets, rows_unjudged),
-            24
+            32
         );
         assert_eq!(
             core::mem::offset_of!(WzDissectSelectedPackets, rows_trimmed),
-            32
+            40
         );
-        assert_eq!(core::mem::offset_of!(WzDissectSelectedPackets, packets), 56);
+        assert_eq!(core::mem::offset_of!(WzDissectSelectedPackets, packets), 64);
         assert_eq!(
             core::mem::offset_of!(WzDissectSelectedPackets, context_unplaced),
-            72
+            80
         );
     }
 
@@ -21646,6 +21854,8 @@ mod tests {
             handle.push(LINKTYPE_ETHERNET, i * 1_000_000, &scout);
         }
         let blank = WzDissectRecord {
+            struct_size: core::mem::size_of::<WzDissectRecord>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             ts_ns: 0,
             flow_id: 0,
             list_id: 0,
@@ -21875,6 +22085,8 @@ mod tests {
         }
 
         let mut buffer = [WzDissectRecord {
+            struct_size: core::mem::size_of::<WzDissectRecord>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             ts_ns: 0,
             flow_id: 0,
             list_id: 0,
@@ -22099,6 +22311,8 @@ mod tests {
             (
                 "list_id",
                 WzDissectRecord {
+                    struct_size: core::mem::size_of::<WzDissectRecord>(),
+                    reserved_size: [0; 8 - core::mem::size_of::<usize>()],
                     list_id: good.list_id.wrapping_add(1000),
                     ..good
                 },
@@ -22106,6 +22320,8 @@ mod tests {
             (
                 "anchor",
                 WzDissectRecord {
+                    struct_size: core::mem::size_of::<WzDissectRecord>(),
+                    reserved_size: [0; 8 - core::mem::size_of::<usize>()],
                     anchor: good.anchor.wrapping_add(1),
                     ..good
                 },
@@ -22113,6 +22329,8 @@ mod tests {
             (
                 "batch_index",
                 WzDissectRecord {
+                    struct_size: core::mem::size_of::<WzDissectRecord>(),
+                    reserved_size: [0; 8 - core::mem::size_of::<usize>()],
                     batch_index: good.batch_index.wrapping_add(1),
                     ..good
                 },
@@ -22120,6 +22338,8 @@ mod tests {
             (
                 "direction",
                 WzDissectRecord {
+                    struct_size: core::mem::size_of::<WzDissectRecord>(),
+                    reserved_size: [0; 8 - core::mem::size_of::<usize>()],
                     direction: 1 - good.direction,
                     ..good
                 },
@@ -22127,6 +22347,8 @@ mod tests {
             (
                 "direction (out of range)",
                 WzDissectRecord {
+                    struct_size: core::mem::size_of::<WzDissectRecord>(),
+                    reserved_size: [0; 8 - core::mem::size_of::<usize>()],
                     direction: 9,
                     ..good
                 },
@@ -22392,6 +22614,8 @@ mod tests {
         records
             .iter()
             .map(|r| WzDissectRecord {
+                struct_size: core::mem::size_of::<WzDissectRecord>(),
+                reserved_size: [0; 8 - core::mem::size_of::<usize>()],
                 list_id: seat(&mut lists, r.list_id),
                 flow_id: seat(&mut flows, r.flow_id),
                 ..*r

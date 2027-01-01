@@ -158,7 +158,7 @@ fn kind_of_refused(refused: FanoutError) -> wz_session_core::link::LinkCauseKind
         #[cfg(feature = "publish-retry")]
         FanoutError::RetrySpent => LinkCauseKind::SendRoom,
         #[cfg(feature = "replay-cache")]
-        FanoutError::ComesBack => LinkCauseKind::SendRoom,
+        FanoutError::ComesBack | FanoutError::NotBegun => LinkCauseKind::SendRoom,
         FanoutError::NotHonoured(_)
         | FanoutError::RetriedChain
         | FanoutError::NoPush
@@ -183,9 +183,10 @@ fn code_of_refused(refused: FanoutError) -> ZResult {
         #[cfg(feature = "publish-retry")]
         FanoutError::RetrySpent => crate::result::ZEXT_ERR_BUSY,
         // Only a write of a run that puts what waited for an answer is answered so
-        // (`ZEXT_AFTER_ANSWER_PUTS`): the run comes again for it.
+        // (`ZEXT_AFTER_ANSWER_PUTS`): the run comes again for it. The write's report tells the one a
+        // link had no room for from the one no link was asked to take.
         #[cfg(feature = "replay-cache")]
-        FanoutError::ComesBack => crate::result::ZEXT_ERR_BUSY,
+        FanoutError::ComesBack | FanoutError::NotBegun => crate::result::ZEXT_ERR_BUSY,
         // Its publisher was undeclared, its caller keeping a copy of the handle: refused as a second
         // undeclaration of it is, and never the `Z_OK` of a write nobody subscribed to.
         FanoutError::EntityGone => crate::result::Z_ERR_ENTITY_UNKNOWN,
@@ -391,6 +392,7 @@ mod publish_code_tests {
             Err(FanoutError::HeldConduit),
             Err(FanoutError::NoRoom),
             Err(FanoutError::ComesBack),
+            Err(FanoutError::NotBegun),
             Err(FanoutError::EntityGone),
             Err(FanoutError::SessionClosed),
             Err(FanoutError::ExceedsCapacity),

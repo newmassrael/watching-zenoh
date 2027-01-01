@@ -108,30 +108,6 @@ pub(crate) fn is_a_value(text: &str) -> bool {
     matches!(pieces.next(), Some(Ok(Piece::Named(_)))) && pieces.next().is_none()
 }
 
-/// A text on the heap. A heap with no room is the one thing a write of it fails for.
-#[cfg(any(
-    test,
-    feature = "key-wire-forms",
-    feature = "link-settings",
-    feature = "session-groups",
-    feature = "open-table-tool"
-))]
-#[derive(Default)]
-pub(super) struct HeapText(pub(super) alloc::string::String);
-
-#[cfg(any(
-    test,
-    feature = "key-wire-forms",
-    feature = "link-settings",
-    feature = "session-groups",
-    feature = "open-table-tool"
-))]
-impl Write for HeapText {
-    fn write_str(&mut self, piece: &str) -> fmt::Result {
-        wz_session_core::bounded::push_heap_text(&mut self.0, piece).map_err(|_| fmt::Error)
-    }
-}
-
 /// Where a text is filled to be judged alone.
 struct Nowhere;
 
@@ -267,9 +243,10 @@ impl<'v> Values<'v> {
         if place_of(text, OPEN).is_none() {
             return Ok(Cow::Borrowed(text));
         }
-        let mut made = HeapText::default();
+        let mut made = wz_session_core::text_out::HeapText::new();
         self.fill(text, &mut made)?;
-        Ok(Cow::Owned(made.0))
+        let made = made.finish();
+        made.map(Cow::Owned).map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)
     }
 
     /// Every value brought was named by the table: `Z_ERR_CONFIG_INVALID_VALUE` for one that was not,

@@ -42,6 +42,46 @@ use core::ffi::c_void;
 #[path = "e2e/handle_word.rs"]
 mod handle_word;
 
+// The doors over sessions of the simulated world: the tests of each turn it by what they need of it.
+#[cfg(all(
+    test,
+    not(wz_additional_apart),
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "config-policy",
+    any(
+        feature = "replay-cache",
+        all(
+            feature = "multi-thread",
+            feature = "transfer-endpoint",
+            feature = "publication-fallback",
+            feature = "face-send-places",
+            feature = "link-peer"
+        )
+    )
+))]
+#[allow(dead_code)]
+#[path = "e2e/door_world.rs"]
+pub(crate) mod door_world;
+
+// Of the one library, whose tests run on the heap that refuses.
+#[cfg(all(
+    test,
+    not(wz_additional_library),
+    any(
+        feature = "e2e-sender",
+        feature = "e2e-receiver",
+        feature = "message-payload",
+        feature = "instance-key"
+    )
+))]
+#[path = "e2e/heap_refusal_tests.rs"]
+mod heap_refusal_tests;
+
 #[cfg(feature = "transfer-endpoint")]
 pub(crate) use handle_word::adopt_in;
 pub(crate) use handle_word::{behind, bytes_arg, free_held, locked, utf8_arg};
@@ -184,7 +224,7 @@ fn cell_values(
     feature = "message-payload"
 ))]
 pub(crate) fn adopt<T>(word: &mut *mut c_void, value: T) -> crate::result::ZResult {
-    match wz_session_core::bounded::heap_box(|| ThreadsMutex::for_threads(value)) {
+    match wz_heap::heap_box(|| ThreadsMutex::for_threads(value)) {
         Ok(held) => {
             *word = Box::into_raw(held).cast::<c_void>();
             crate::result::Z_OK
@@ -196,8 +236,8 @@ pub(crate) fn adopt<T>(word: &mut *mut c_void, value: T) -> crate::result::ZResu
 /// A share of a state, as the context a callback of the core is handed: [`share_of`] takes it back,
 /// once.
 #[cfg(feature = "replay-cache")]
-pub(crate) fn share_out<T>(share: wz_session_core::kept::Shared<T>) -> *mut c_void {
-    wz_session_core::kept::Shared::into_raw(share)
+pub(crate) fn share_out<T>(share: wz_heap::kept::Shared<T>) -> *mut c_void {
+    wz_heap::kept::Shared::into_raw(share)
         .as_ptr()
         .cast::<c_void>()
 }
@@ -207,9 +247,9 @@ pub(crate) fn share_out<T>(share: wz_session_core::kept::Shared<T>) -> *mut c_vo
 /// # Safety
 /// `context` is what `share_out` answered for a share of a `T`, taken back here once.
 #[cfg(feature = "replay-cache")]
-pub(crate) unsafe fn share_of<T>(context: *mut c_void) -> wz_session_core::kept::Shared<T> {
+pub(crate) unsafe fn share_of<T>(context: *mut c_void) -> wz_heap::kept::Shared<T> {
     let state = core::ptr::NonNull::new_unchecked(context.cast::<T>());
-    wz_session_core::kept::Shared::from_raw(state)
+    wz_heap::kept::Shared::from_raw(state)
 }
 
 /// The text of a loaned key expression, read through the pico ABI; `None` for the gravestone and

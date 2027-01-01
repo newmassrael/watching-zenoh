@@ -1,0 +1,9 @@
+summary = '''
+`ZEXT_AFTER_ANSWER_LINE`, a value of `awaits` of the extension interface (`zext_spi.h`), version 3.0: the call
+of `zext_interface_after_answer` exchanges the query its `context` names with the one a kept query names for
+whoever keeps it. By it a replay publisher in a library built apart from the core has a query that comes
+while 32 answers go on wait for its place, as `zext/replay.h` says and as the one library did; before, such a
+library answered it with an error at once. No function is added, and a program hands this value to none. By the
+judgment of the owner's delegate of 2027-01-01.
+'''
+change = "addition"

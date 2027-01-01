@@ -585,7 +585,7 @@
 # `pub mod additional`, whose public item is wz's own door `zext_additional_interface`.
 # Each of the following gates wz's own doors, declared in `zext.h` and off by default, as
 # upstream has no such doors, and the types and constants they take: `encoding-parts`
-# `pub mod encoding_parts` (`zext_encoding_get_parts`, `zext_encoding_name`); `key-set-closed` `pub mod key_set`
+# `pub mod encoding_parts` (`zext_encoding_get_parts`, `zext_encoding_get_name`); `key-set-closed` `pub mod key_set`
 # (`zext_config_set_key_set`); `link-facts` `pub mod link_facts` (`zext_link_get_facts`,
 # `zext_session_get_links`); `link-peer` `pub mod link_peer` (`zext_sample_get_link_peer`,
 # `zext_query_get_link_peer`, `zext_reply_get_link_peer`); `link-settings`
@@ -686,7 +686,7 @@
 "off_axis wz-capi-pico config-policy" = ""
 
 # `conformance-digest` gates `pub mod conformance`, whose public item is wz's own door
-# `zext_conformance_digest`, declared in `zext.h`; off by default, as upstream has no such door.
+# `zext_library_get_conformance_digest`, declared in `zext.h`; off by default, as upstream has no such door.
 "off_axis wz-capi-pico conformance-digest" = ""
 
 # `connectivity` gates `pub mod connectivity`, zenoh-pico's own connectivity doors, which its
@@ -1022,6 +1022,7 @@
 "off_axis wz-capi-pico-ext instance-key" = ""
 "off_axis wz-capi-pico-ext link-peer" = ""
 "off_axis wz-capi-pico-ext locality-options-sub" = ""
+"off_axis wz-capi-pico-ext log-sink" = ""
 "off_axis wz-capi-pico-ext message-catalog" = ""
 "off_axis wz-capi-pico-ext message-payload" = ""
 "off_axis wz-capi-pico-ext proto-text" = ""
@@ -1072,7 +1073,7 @@
 "off_axis wz-ext-pubsub owed-answers" = ""
 "off_axis wz-ext-pubsub publisher-host" = ""
 "off_axis wz-ext-pubsub transport-shm" = ""
-"off_axis wz-heap" = "the one body every block of the session core, the cooperative runtime and the engine is taken through, and the one form every pool of fixed blocks takes, below the diagnostic axis: no consumer names it. `commit-rows` gates the late commits of a reserved block and of a table of chunks laid in it; `test-doors` gates the door a test's memory commits through, which only tests name"
+"off_axis wz-heap" = "the one body every block of the session core, the cooperative runtime and the engine is taken through, and the one form every pool of fixed blocks takes, below the diagnostic axis: no consumer names it. `commit-rows` gates the late commits of a reserved block and of a table of chunks laid in it; `test-doors` gates the door a test's memory commits through and the allocator a test binary counts and refuses by, which only tests name"
 "off_axis wz-heap commit-rows" = ""
 "off_axis wz-heap test-doors" = ""
 "off_axis wz-host-net" = "the host's network facts and the multicast sockets built from them, reached through the tokio runtime's `link-interfaces` and `locator-iface` (which forward here) and by the cooperative host; it is not a surface the analyzer's diagnostic axis probes, and its one feature, `locator-iface`, is run by this crate's own tests on the host's interface table"

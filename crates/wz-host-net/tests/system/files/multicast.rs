@@ -7,12 +7,11 @@
 //! none of.
 
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 
 use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_host_net::multicast::{
-    bind_joined, bind_sender, mark_traffic_class, raw_handle, wait_readable, wait_writable, RxBind,
-    SocketConfig,
+    bind_joined, bind_sender, raw_handle, wait_readable, wait_writable, RxBind, SocketConfig,
 };
 
 /// A group nothing else on this host is expected to use, so two cases in one test binary do not
@@ -428,6 +427,9 @@ fn a_link_bound_by_bind_leaves_by_the_address_it_binds() {
 #[test]
 fn a_traffic_class_is_set_in_the_option_of_the_groups_family() {
     use socket2::{Domain, Protocol, Socket, Type};
+    use std::net::Ipv6Addr;
+    use wz_host_net::multicast::mark_traffic_class;
+
     let v4 = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).expect("an IPv4 socket");
     mark_traffic_class(&v4, &SocketAddr::from((GROUP, 0)), 0x28).expect("IP_TOS is set");
     assert_eq!(v4.tos_v4().expect("IP_TOS reads back"), 0x28);

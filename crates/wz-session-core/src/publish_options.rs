@@ -43,6 +43,7 @@ use crate::sample::EncodingHint;
 use crate::sample::{
     EncodingRef, QosLevel, Reliability, SampleKind, SourceInfo, SourceRef, TimestampHint,
 };
+pub use crate::send_as::SendAs;
 use crate::send_wire_error::SendWireError;
 #[cfg(feature = "publish-statements")]
 use crate::session_zid::SessionZid;
@@ -1052,31 +1053,6 @@ impl<'a> PublishOptions<'a> {
 /// the plain lane) reads the build from here and not from a `cfg` of its own, which would be a
 /// second copy of the condition.
 pub const SENDS_PLAIN_PUTS: bool = cfg!(feature = "codec-push");
-
-/// How a publication is sent (`session_actions::SessionLinkActions::send_plain_put_qos` and its
-/// twins): on the reliable or the best-effort channel of `priority`'s conduit, and flushed at once
-/// when `express`, past the batching window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SendAs {
-    /// The reliable channel, or the best-effort one.
-    pub reliable: bool,
-    /// Sent at once, past the batching window.
-    pub express: bool,
-    /// The conduit's priority.
-    pub priority: Priority,
-}
-
-impl SendAs {
-    /// On `priority`'s conduit, for a sender that states its express flag in the message's own `qos`
-    /// alone.
-    pub const fn by_qos(qos: crate::sample::QosLevel, reliable: bool, priority: Priority) -> Self {
-        Self {
-            reliable,
-            express: qos.is_express(),
-            priority,
-        }
-    }
-}
 
 /// What a write of a declared entity brings of its own where all of it follows the key: its kind and
 /// the fields of its body. None of it says where the write goes or how it rides, which are the

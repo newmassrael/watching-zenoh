@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `zext_version_info`: which library a program runs on (rule V4 of
+//! `zext_library_get_version_info`: which library a program runs on (rule V4 of
 //! `docs/design/zext-conventions.md`).
 //!
 //! The header a program compiled against says what it was built for (`ZEXT_ABI_MAJOR`,
@@ -83,7 +83,7 @@ pub const LAYOUT: zext_layout_t = bit_if(LAYOUT_SWITCHES[0].1, ZEXT_LAYOUT_MULTI
 /// # Safety
 /// `out` is null or valid and writable for `struct_size` bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_version_info(out: *mut zext_version_info_t) -> ZResult {
+pub unsafe extern "C" fn zext_library_get_version_info(out: *mut zext_version_info_t) -> ZResult {
     guarded(|| {
         // SAFETY: the caller's: `out` is null or a struct of `struct_size` writable bytes.
         let out = match unsafe { Out::of(out) } {
@@ -299,7 +299,7 @@ mod tests {
             reserved: [0xFF; core::mem::size_of::<usize>() - 4],
         };
         // SAFETY: `info` is a live struct of its stated size.
-        assert_eq!(unsafe { zext_version_info(&mut info) }, Z_OK);
+        assert_eq!(unsafe { zext_library_get_version_info(&mut info) }, Z_OK);
         assert_eq!(
             info,
             zext_version_info_t {
@@ -356,7 +356,7 @@ mod tests {
             later: 0xA5A5,
         };
         // SAFETY: `held` holds `struct_size` bytes from its first field on.
-        let code = unsafe { zext_version_info(core::ptr::addr_of_mut!(held).cast()) };
+        let code = unsafe { zext_library_get_version_info(core::ptr::addr_of_mut!(held).cast()) };
         assert_eq!(code, Z_OK);
         assert_eq!(held.info.struct_size, size_of::<zext_version_info_t>());
         assert_eq!(held.info.revision, WZ_CAPI_PICO_ABI_REVISION);
@@ -370,13 +370,13 @@ mod tests {
         crate::sized::a_short_struct_is_refused_untouched::<zext_version_info_t, _>(
             |at| {
                 // SAFETY: the helper hands a live struct of this build's size.
-                unsafe { zext_version_info(at) }
+                unsafe { zext_library_get_version_info(at) }
             },
             Z_EINVAL,
         );
         // SAFETY: a null pointer is the case under test.
         assert_eq!(
-            unsafe { zext_version_info(core::ptr::null_mut()) },
+            unsafe { zext_library_get_version_info(core::ptr::null_mut()) },
             Z_ERR_NULL
         );
     }

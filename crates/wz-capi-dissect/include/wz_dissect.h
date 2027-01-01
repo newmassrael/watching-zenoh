@@ -30,11 +30,32 @@
  *     wz_dissect_lifecycle_answer does: spelled once in its read-only data, valid
  *     for as long as the library is loaded, never freed, never written.
  *
- * MOST STRUCTS HERE CARRY NO SIZE, unlike those of wz_capi_c.h and zext.h:
- * comparing wz_dissect_abi_version with WZ_DISSECT_ABI_REVISION is what tells a
- * program its layouts are the library's. Two are sized, because a later revision
- * may append to them: wz_dissect_lifecycle_answer, which is wz_capi_c.h's struct,
- * and wz_dissect_live_options.
+ * EVERY PUBLIC STRUCT STATES ITS SIZE: `struct_size`, its first member, a size_t
+ * you set to your sizeof of the struct. A field is only ever added at the end.
+ *
+ *   - A struct the library READS is read no further than this library's own, is
+ *     refused with WZ_DISSECT_ERR_INVALID_ARG where it states less than the
+ *     struct had when it took the member, and where it states more with a byte
+ *     set past this library's struct, since a program that sets a field expects
+ *     it to act;
+ *   - A struct the library WRITES alone is written no further than your size,
+ *     which comes back as the bytes written. One that states less than the
+ *     struct had when it took the member is refused with
+ *     WZ_DISSECT_ERR_INVALID_ARG and nothing is written to it;
+ *   - AN ARRAY is strided by what its elements state. In an array you hand in,
+ *     every element states the same size. In an array the library writes, you
+ *     state it in the FIRST element before the call; the rows follow at that
+ *     stride, each row written states it again, so the same buffer is used again
+ *     as it is, and what a row holds past this library's struct is zero. In
+ *     either direction, elements that state less than the struct had when it
+ *     took the member, or a size that is not a multiple of the struct's
+ *     alignment, are refused with WZ_DISSECT_ERR_INVALID_ARG, and an array to
+ *     be written is left untouched.
+ *
+ * A struct with a uint64_t member holds `reserved_size` after `struct_size` on a
+ * 32-bit target, zero, so every later member lies at one place on every target.
+ * wz_dissect_lifecycle_answer is wz_capi_c.h's struct, and
+ * wz_dissect_live_options is its own.
  *
  * THE LIVE RECORDS ARE BINARY, alone among this library's outputs. That is
  * not a retreat from the self-describing-document design below: these
@@ -2440,7 +2461,7 @@ typedef uint8_t wz_dissect_limits_t;
  * define, calls the function, and refuses when the two disagree.
  *
  * @unknown ABI not-an-enumeration */
-#define WZ_DISSECT_ABI_REVISION 77
+#define WZ_DISSECT_ABI_REVISION 78
 
 /* Symbol/memory-contract revision. Not a JSON-shape revision. This is the
  * revision the LOADED library reports; the block above says why it exists
@@ -5645,12 +5666,11 @@ typedef struct wz_dissect_lifecycle_answer {
 int wz_dissect_lifecycle_read(const uint8_t *bytes, size_t len,
                               wz_dissect_lifecycle_answer *out);
 
-/* One file of the schema wz_dissect_declarations_from_proto reads. 24 bytes on
- * a 64-bit target, 8-aligned, and like wz_dissect_record it is raw memory a
- * consumer fills by OFFSET, so a change to it is a new struct and a new function,
- * never a new meaning for this one. The library's own tests, one of
- * them an offsetof block compiled from this header, hold the layout. */
+/* One file of the schema wz_dissect_declarations_from_proto reads. 32 bytes on
+ * a 64-bit target, 8-aligned. The library's own tests, one of them an offsetof
+ * block compiled from this header, hold the layout. */
 typedef struct wz_dissect_proto_file {
+    size_t struct_size; /* sizeof this struct, set by the program, the same in every element */
     /* NUL-terminated UTF-8: the name the other files import this one by, and
      * the name a diagnostic carries. Unique within the list. */
     const char *name;
@@ -5665,6 +5685,7 @@ typedef struct wz_dissect_proto_file {
  * message its payloads carry. Both are read during the call and neither is
  * retained. */
 typedef struct wz_dissect_proto_binding {
+    size_t struct_size; /* sizeof this struct, set by the program, the same in every element */
     /* NUL-terminated UTF-8: a key expression as its author means it, not
      * declaration text. The characters that dialect reserves are quoted for
      * you. */
@@ -6390,7 +6411,7 @@ int wz_dissect_proto_encode(const char *root_message,
  *     int rc = wz_dissect_proto_schema_open(files, file_count, 0, &schema,
  *                                           &refusal);
  *     if (rc == WZ_DISSECT_OK && schema != NULL) {
- *         wz_dissect_bytes image = { pixels, pixels_len };
+ *         wz_dissect_bytes image = { sizeof image, pixels, pixels_len };
  *         rc = wz_dissect_proto_plan_make(schema, "cam.Frame",
  *                                         "{\"id\":7,\"image\":{\"@lent\":0}}",
  *                                         &image, 1, &plan, &length, &refusal);
@@ -6437,9 +6458,10 @@ typedef struct wz_dissect_proto_schema wz_dissect_proto_schema;
 /* One message whose values have been judged and whose length is known. */
 typedef struct wz_dissect_proto_plan wz_dissect_proto_plan;
 
-/* Some bytes and how many: what you lend to a plan. 16 bytes on a
+/* Some bytes and how many: what you lend to a plan. 24 bytes on a
  * 64-bit target, 8-aligned. `bytes` may be NULL only when `len` is zero. */
 typedef struct wz_dissect_bytes {
+    size_t struct_size; /* sizeof this struct, set by the program, the same in every element */
     const unsigned char *bytes;
     size_t len;
 } wz_dissect_bytes;
@@ -7506,6 +7528,7 @@ int wz_dissect_readable_surfaces(char **out);
  *     for (;;) {
  *         wz_dissect_live_push(h, link_type, ts_ns, pkt, pkt_len);
  *         wz_dissect_record buf[256];
+ *         buf[0].struct_size = sizeof buf[0];     // the stride of the rows
  *         size_t n;
  *         while (!wz_dissect_live_drain(h, buf, 256, &n) && n) {
  *             ...                        // render buf[0..n]
@@ -7652,16 +7675,19 @@ typedef uint8_t wz_dissect_anchor_t;
 
 /* ONE decoded transport message.
  *
- * 56 bytes, 8-aligned, with every field explicitly sized. Both sides assert
+ * 64 bytes, 8-aligned, with every field explicitly sized. Both sides assert
  * that -- the library in its own tests, and a sizeof/offsetof block compiled
  * from this header -- because
  * this is the one output of this library that is raw memory rather than
  * text: a field inserted or widened gives a consumer plausible garbage (an
  * anchor that is half a timestamp) with no error anywhere.
  *
- * A field read by OFFSET cannot tolerate an unknown one, so a layout change moves
- * the ABI revision and never passes silently. */
+ * A field is only ever added at the end, and the ABI revision moves with it. */
 typedef struct wz_dissect_record {
+    size_t struct_size; /* sizeof this struct; see the size rule at the top of this header */
+#if SIZE_MAX == 0xFFFFFFFFu
+    uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
     /* When this message was CAPTURED, in nanoseconds: the instant of the packet
      * that carried its first byte (the byte its field row's `first_byte`
      * names), or WZ_DISSECT_NO_TIMESTAMP if no clock was ever set. Three
@@ -7717,6 +7743,8 @@ typedef struct wz_dissect_record {
     uint32_t batch_index;
     /* Byte offset of this message within its framing unit. */
     uint32_t unit_offset;
+    /* WZ_DISSECT_FLAG_* bits, or zero. */
+    uint32_t flags;
     /* 0 = direction A, the half that travels from the flow's lower endpoint to
      * its higher one; 1 = B, the other half. Not a role: the initiator's half
      * is A or B according to which end sorts lower. See "WHICH HALF IS `a`". */
@@ -7727,8 +7755,6 @@ typedef struct wz_dissect_record {
     wz_dissect_origin_t origin;
     /* WZ_DISSECT_KIND_*. */
     wz_dissect_kind_t kind;
-    /* WZ_DISSECT_FLAG_* bits, or zero. */
-    uint32_t flags;
 } wz_dissect_record;
 
 /* OPEN A LIVE HANDLE UNDER OPTIONS: a limit preset, the ceilings you choose over
@@ -8168,6 +8194,7 @@ int wz_dissect_live_add_keylog(wz_dissect_live *h, const unsigned char *keylog,
  *         size_t upto = published_cursor();     // your writer's own figure
  *         if (wz_dissect_live_follow(h, mapped, upto)) { ... }
  *         wz_dissect_record buf[256]; size_t n;
+ *         buf[0].struct_size = sizeof buf[0];
  *         while (!wz_dissect_live_drain(h, buf, 256, &n) && n) { ... }
  *     }
  *
@@ -8293,8 +8320,7 @@ int wz_dissect_live_followed(const wz_dissect_live *h, size_t *out);
  * across containers, so no number is given twice; to find a packet in your own
  * file, subtract the `*first_packet` of the container it came in. That is the
  * number wz_dissect_pcap_frame_bytes takes for that file. A number restarted
- * per container would have needed the container on every record, and the
- * record's layout is fixed.
+ * per container would have needed the container on every record.
  *
  * WHAT THE FIELD DOCUMENTS READ AGAIN. The field documents of a moved handle
  * (wz_dissect_live_fields_where, _fields_since, _fields_since_window,
@@ -8754,8 +8780,12 @@ int wz_dissect_pcap_frame_bytes(const unsigned char *bytes, size_t len,
                                 size_t cap, size_t *needed);
 
 /* One packet of a capture container, as
- * wz_dissect_pcap_packets_of_link_type hands it out. 48 bytes, 8-aligned. */
+ * wz_dissect_pcap_packets_of_link_type hands it out. 56 bytes, 8-aligned. */
 typedef struct wz_dissect_raw_packet {
+    size_t struct_size; /* sizeof this struct; see the size rule at the top of this header */
+#if SIZE_MAX == 0xFFFFFFFFu
+    uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
     uint64_t packet;       /* its number in the container */
     uint64_t ts_ns;        /* epoch ns; WZ_DISSECT_NO_TIMESTAMP when none */
     uint64_t offset;       /* its bytes are bytes[offset .. offset + len] */
@@ -8788,6 +8818,7 @@ typedef struct wz_dissect_raw_packet {
  *     wz_dissect_pcap_packets_of_link_type(file, file_len, 147, NULL, 0, &n,
  *                                          &partial);                 // size
  *     wz_dissect_raw_packet *rows = malloc(n * sizeof *rows);
+ *     if (n) rows[0].struct_size = sizeof *rows;
  *     wz_dissect_pcap_packets_of_link_type(file, file_len, 147, rows, n, &n,
  *                                          &partial);                 // read
  *     // rows[i].flags & 3: 1 inbound, 2 outbound, 0 not known
@@ -8824,9 +8855,13 @@ int wz_dissect_pcap_packets_of_link_type(const unsigned char *bytes, size_t len,
                                          size_t *needed, int *partial);
 
 /* One Custom Option of one packet, as
- * wz_dissect_pcap_custom_options_of_link_type hands it out. 40 bytes, 8-aligned
+ * wz_dissect_pcap_custom_options_of_link_type hands it out. 48 bytes, 8-aligned
  * with no compiler padding. */
 typedef struct wz_dissect_custom_option {
+    size_t struct_size; /* sizeof this struct; see the size rule at the top of this header */
+#if SIZE_MAX == 0xFFFFFFFFu
+    uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
     uint64_t packet;       /* the packet's number: the same number
                             * wz_dissect_raw_packet.packet carries for it */
     uint64_t offset;       /* the data is bytes[offset .. offset + len] */
@@ -8887,6 +8922,7 @@ typedef struct wz_dissect_custom_option {
  *     wz_dissect_pcap_custom_options_of_link_type(file, file_len, 147, NULL, 0,
  *                                                 &n, &bad, &partial);   // size
  *     wz_dissect_custom_option *opts = malloc(n * sizeof *opts);
+ *     if (n) opts[0].struct_size = sizeof *opts;
  *     wz_dissect_pcap_custom_options_of_link_type(file, file_len, 147, opts, n,
  *                                                 &n, &bad, &partial);   // read
  *     // opts[i].packet joins wz_dissect_raw_packet.packet
@@ -8920,9 +8956,13 @@ int wz_dissect_pcap_custom_options_of_link_type(
     size_t *malformed, int *partial);
 
 /* One local-use option of one packet, as
- * wz_dissect_pcap_local_options_of_link_type hands it out. 32 bytes, 8-aligned,
+ * wz_dissect_pcap_local_options_of_link_type hands it out. 40 bytes, 8-aligned,
  * no compiler padding. */
 typedef struct wz_dissect_local_option {
+    size_t struct_size; /* sizeof this struct; see the size rule at the top of this header */
+#if SIZE_MAX == 0xFFFFFFFFu
+    uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
     uint64_t packet;       /* the packet's number: the same number
                             * wz_dissect_raw_packet.packet carries for it */
     uint64_t offset;       /* the value is bytes[offset .. offset + len] */
@@ -8981,6 +9021,7 @@ typedef struct wz_dissect_local_option {
  *     wz_dissect_pcap_local_options_of_link_type(file, file_len, 147, NULL, 0,
  *                                                &n, &bad, &partial);   // size
  *     wz_dissect_local_option *opts = malloc(n * sizeof *opts);
+ *     if (n) opts[0].struct_size = sizeof *opts;
  *     wz_dissect_pcap_local_options_of_link_type(file, file_len, 147, opts, n,
  *                                                &n, &bad, &partial);   // read
  *     // opts[i].packet joins wz_dissect_raw_packet.packet
@@ -9630,6 +9671,7 @@ int wz_dissect_live_fields_since(wz_dissect_live *h,
 /* One question of wz_dissect_live_field_values_since: a payload field path, and
  * the key it is asked about. */
 typedef struct wz_dissect_value_question {
+    size_t struct_size; /* sizeof this struct, set by the program, the same in every element */
     /* NUL-terminated UTF-8: the path, as a decoded field's `path` writes it. */
     const char *path;
     /* NUL-terminated UTF-8: the key expression whose messages it is asked of,
@@ -9647,7 +9689,8 @@ typedef struct wz_dissect_value_question {
  * writes the values and nothing else.
  *
  *     char *doc = NULL; uint64_t cursor = 0;
- *     static const wz_dissect_value_question ask[2] = {{"1", NULL}, {"2", NULL}};
+ *     static const wz_dissect_value_question ask[2] = {
+ *         {sizeof ask[0], "1", NULL}, {sizeof ask[0], "2", NULL}};
  *     wz_dissect_live_field_values_since(h, decls, "key == demo/pose", ask, 2,
  *                                        0, cursor, 0, &doc);
  *     ... read window.through_seq into cursor, then wz_dissect_string_free(doc)
@@ -9876,7 +9919,8 @@ typedef struct wz_dissect_value_question {
  * from its own key's messages, in one call.
  *
  *     static const wz_dissect_value_question ask[2] = {
- *         {"1", "demo/pose"}, {"4.1", "demo/image/front"}};
+ *         {sizeof ask[0], "1", "demo/pose"},
+ *         {sizeof ask[0], "4.1", "demo/image/front"}};
  *     wz_dissect_live_field_values_since(h, decls, "", ask, 2, 256, cursor, 0,
  *                                        &doc);
  *
@@ -10582,10 +10626,13 @@ int wz_dissect_live_selection_since(wz_dissect_live *h,
 #define WZ_DISSECT_SELECTED_ROWS_ONLY 0
 #define WZ_DISSECT_SELECTED_WITH_CONTEXT 1
 
-/* The summary beside the packet numbers: ten counts, 80 bytes,
- * 8-aligned, each at eight times its place. wz_dissect_live_selected_packets
- * says what each one counts. */
+/* The summary beside the packet numbers: its size and ten counts, 88 bytes,
+ * 8-aligned. wz_dissect_live_selected_packets says what each one counts. */
 typedef struct wz_dissect_selected_packets {
+    size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+    uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
     uint64_t rows_yes;         /* the picked rows */
     uint64_t rows_no;          /* rows the selector refused */
     uint64_t rows_undecided;   /* judged, and the capture could not decide */
@@ -10626,7 +10673,7 @@ typedef struct wz_dissect_selected_packets {
  * picked ResponseFinal's Request is picked with it, being one exchange. Any
  * other flags value is WZ_DISSECT_ERR_INVALID_ARG.
  *
- *     wz_dissect_selected_packets s;
+ *     wz_dissect_selected_packets s = { .struct_size = sizeof s };
  *     size_t n = 0;
  *     wz_dissect_live_selected_packets(h, "key == demo/a",
  *                                      WZ_DISSECT_SELECTED_WITH_CONTEXT,
@@ -11018,6 +11065,7 @@ void wz_dissect_live_close(wz_dissect_live *h);
  *     wz_dissect_live *h;
  *     if (wz_dissect_pcap_replay(bytes, len, WZ_DISSECT_LIMITS_NONE, &h)) {...}
  *     wz_dissect_record buf[256];
+ *     buf[0].struct_size = sizeof buf[0];
  *     size_t n;
  *     while (!wz_dissect_live_drain(h, buf, 256, &n) && n) { ... }
  *     wz_dissect_live_close(h);

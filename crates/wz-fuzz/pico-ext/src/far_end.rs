@@ -413,7 +413,7 @@ impl FarEnd {
             },
             count: declarations.len(),
             start: ZEXT_OPEN_START_NOW,
-            reserved: [0; core::mem::size_of::<usize>() - 4],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         };
         let rc = zext_open(
             &mut *session,
@@ -634,7 +634,7 @@ impl FarEnd {
             on_failure: ZEXT_CLOSE_CONTINUE,
             pending: ZEXT_CLOSE_PENDING_END,
             timeout_ms: 0,
-            reserved: [0; core::mem::size_of::<usize>() - 4],
+            reserved: [0; 2],
         };
         let rc = zext_close(
             z_session_loan_mut(&mut *self.session),

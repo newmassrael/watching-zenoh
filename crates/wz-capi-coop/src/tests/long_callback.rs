@@ -160,7 +160,7 @@ fn waited_ms(seed: u64, flood: Flood, handed: bool) -> u64 {
     }
     assert_eq!(engine.faces_up(), 2, "{flood:?}");
     for link in [0, 1] {
-        sim.keeps_alive(link, from_us, LEASE_MS);
+        sim.keeps_alive(link, from_us, LEASE_MS, LASTS_MS * 1_000);
     }
     let heard = heard.lock().unwrap();
     let late = heard.1.iter().zip(&puts).map(|(at, put)| at - put);

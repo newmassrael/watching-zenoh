@@ -33,13 +33,13 @@ mod world;
 
 use std::ffi::c_void;
 
-use wz_capi_pico::result::{Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
+use wz_capi_pico::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 use wz_capi_pico::snapshot::{
     zext_resource_reading_t, zext_snapshot_get_size, zext_snapshot_poll, zext_snapshot_read,
     zext_snapshot_set_source, ZEXT_SNAPSHOT_HAS_CPU, ZEXT_SNAPSHOT_HAS_HEAP,
     ZEXT_SNAPSHOT_HAS_TASKS,
 };
-use wz_capi_pico::{z_config_default, z_owned_config_t, z_session_loan};
+use wz_capi_pico::{z_config_default, z_loaned_session_t, z_owned_config_t, z_session_loan};
 use wz_session_core::caps::{SNAPSHOT_HISTOGRAM_BUCKETS, SNAPSHOT_PERIOD_MS};
 use wz_session_core::resource_snapshot::{
     feature_bits, Snapshot, HAS_CPU, HAS_EVENTS, HAS_HEAP, HAS_TASKS, LAYOUT_VERSION,
@@ -58,6 +58,13 @@ unsafe fn config() -> z_owned_config_t {
 }
 
 /// The latest snapshot as the door writes it, decoded.
+/// What one poll says of `session`: its code and whether it took a snapshot, read over `true`.
+unsafe fn polled(session: *const z_loaned_session_t) -> (ZResult, bool) {
+    let mut taken = true;
+    let code = zext_snapshot_poll(session, &mut taken);
+    (code, taken)
+}
+
 unsafe fn read_latest() -> Decoded {
     let mut bytes = vec![0u8; zext_snapshot_get_size()];
     let mut length = 0usize;
@@ -115,7 +122,11 @@ fn arms() {
             Z_ERR_GENERIC,
             "no snapshot yet"
         );
-        assert_eq!(zext_snapshot_poll(std::ptr::null()), Z_ERR_NULL);
+        assert_eq!(polled(std::ptr::null()), (Z_ERR_NULL, false));
+        assert_eq!(
+            zext_snapshot_poll(std::ptr::null(), std::ptr::null_mut()),
+            Z_ERR_NULL
+        );
 
         // The listening session receives the handshake of the one that dials it: the dialler's
         // link is up once the listener has answered the last of it.
@@ -134,8 +145,8 @@ fn arms() {
             Z_OK
         );
         assert_eq!(drops, 0, "CONTROL: held");
-        assert_eq!(zext_snapshot_poll(z_session_loan(&*listener)), 1);
-        assert_eq!(zext_snapshot_poll(z_session_loan(&*listener)), 0);
+        assert_eq!(polled(z_session_loan(&*listener)), (Z_OK, true));
+        assert_eq!(polled(z_session_loan(&*listener)), (Z_OK, false));
         let first = read_latest();
         // The ring's loss count is the library's to state, so it is measured exactly when the
         // build has the ring, whatever the program's source answers.
@@ -206,7 +217,7 @@ fn arms() {
             Z_OK
         );
         assert_eq!(drops, 1, "the source cleared is let go of");
-        assert_eq!(zext_snapshot_poll(z_session_loan(&*listener)), 1);
+        assert_eq!(polled(z_session_loan(&*listener)), (Z_OK, true));
         let second = read_latest();
         assert_eq!(second.sequence, first.sequence.wrapping_add(1));
         assert_eq!(

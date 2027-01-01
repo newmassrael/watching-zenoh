@@ -70,8 +70,10 @@ use wz_host_sync::{Mutex, MutexGuard};
 use wz_capture::e2e_sender::{Rollover, Sender};
 
 use crate::abi::{z_owned_string_t, Handle};
-use crate::ffi::guarded;
-use crate::result::{ZResult, WZ_CAPI_C_E_FULL, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
+use crate::ffi::{guarded, value_into};
+use crate::result::{
+    ZResult, WZ_CAPI_C_E_FULL, WZ_CAPI_C_E_NOT_FOUND, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK,
+};
 use crate::string::{copy_into, null_string};
 
 /// What the counter does after the frame that carried its largest value.
@@ -266,9 +268,9 @@ pub unsafe extern "C" fn wz_capi_c_e2e_sender_protect(
     })
 }
 
-/// The value the next frame carries. Returns `false`, and writes nothing, when
-/// the largest value was sent and the sender does not wrap, or when `this_` or
-/// `out` is null.
+/// The value the next frame carries, written to `out`. `WZ_CAPI_C_E_NOT_FOUND`
+/// when the largest value was sent and the sender does not wrap, `Z_ENULL` for a
+/// null argument; zeroed on every error.
 ///
 /// # Safety
 /// `this_` null or a valid loaned sender; `out` null or writable.
@@ -276,20 +278,15 @@ pub unsafe extern "C" fn wz_capi_c_e2e_sender_protect(
 pub unsafe extern "C" fn wz_capi_c_e2e_sender_get_next(
     this_: *const wz_capi_c_loaned_e2e_sender_t,
     out: *mut u64,
-) -> bool {
-    if out.is_null() {
-        return false;
-    }
-    // SAFETY: the caller's contract.
-    let Some(sender) = (unsafe { sender_of(this_) }) else {
-        return false;
-    };
-    let Some(next) = locked(sender).next() else {
-        return false;
-    };
-    // SAFETY: checked non-null above.
-    unsafe { *out = next };
-    true
+) -> ZResult {
+    guarded(|| {
+        // SAFETY: the caller's contract.
+        let next = unsafe { sender_of(this_) }
+            .ok_or(Z_ENULL)
+            .and_then(|sender| locked(sender).next().ok_or(WZ_CAPI_C_E_NOT_FOUND));
+        // SAFETY: the caller's contract.
+        unsafe { value_into(out, next) }
+    })
 }
 
 /// Make `value` the one the next frame carries. A value past the counter field's

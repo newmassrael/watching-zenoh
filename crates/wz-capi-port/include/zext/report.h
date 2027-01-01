@@ -46,7 +46,11 @@ typedef uint8_t zext_send_outcome_t;
  * A write that may not be dropped
  * (Z_CONGESTION_CONTROL_BLOCK) and whose wait for room is spent in a session
  * whose tx-expiry-keeps-session policy is off answers Z_OK in every mode, as
- * its link is closed for it: the code tells no drop, and this report does. */
+ * its link is closed for it: the code tells no drop, and this report does.
+ * Since revision @abi-revision(report-of-a-put-that-comes-again) a put answered
+ * ZEXT_ERR_BUSY behind an answer, which is to be made again
+ * (zext_interface_after_answer), reads so too where a link had no room for it,
+ * whatever others took it, and ZEXT_SEND_REFUSED where no link was asked. */
 #define ZEXT_SEND_DROPPED ((zext_send_outcome_t)3)
 /* Refused, as the code says; nothing sent. Where the code says the links took
  * none, link_report tells a lack of room (an entry reads ZEXT_SEND_DROPPED)
