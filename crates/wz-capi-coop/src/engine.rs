@@ -4784,6 +4784,10 @@ pub(crate) struct Takes {
     /// the session's send lock held and waited for their turn on it (`Session::send_to_publish`).
     #[cfg(any(wz_place_turns, wz_lock_turns))]
     pub(crate) puts_found_held: core::sync::atomic::AtomicUsize,
+    /// What the turns of droppable publishes on the send places they found held were given to wait, in
+    /// microseconds, all of them together (`direct::Session::place_in_turn`).
+    #[cfg(all(wz_place_turns, not(wz_put_marks)))]
+    pub(crate) turns_given_us: core::sync::atomic::AtomicU64,
     /// The walks' takes of a face's send place to send what is owed there, each counted before the
     /// wait for it (`Session::send_owed_at`).
     #[cfg(wz_owes_answers)]

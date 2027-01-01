@@ -27,11 +27,49 @@ const LOOK_US: u64 = 2_000;
 /// More puts than a link keeps of its own before one waits.
 const MOST: usize = 4_096;
 
-/// The member, and a peer on each of its links with the end of its stream the session writes to.
+/// A peer on each link of a member, with the end of its stream the member's session writes to.
+type Peers = Vec<(StandIn, SocketAddr)>;
+
+/// A member of `sim` beside `links` peers that dialled it, its config changed by `tune`, under the
+/// policy `select` leaves.
+pub(super) fn member_beside(
+    sim: &Sim,
+    links: u8,
+    tune: impl FnOnce(&mut Stated),
+    select: impl FnOnce(&mut SessionPolicy),
+) -> (EngineHold<MemberEngine>, Peers) {
+    let to = SocketAddr::new(SESSION_HOST, 7447);
+    let member = filling_member_of(
+        sim,
+        |config| {
+            config.lease_ms = 60_000;
+            config.max_faces = usize::from(links.max(1));
+            config.set_listen(vec![format!("tcp/{to}")]);
+            tune(config);
+        },
+        select,
+    );
+    let peers = (0..links)
+        .map(|at| {
+            let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3 + at));
+            let peer = sim.tcp_stand_in_dialling(host, to, 0xc1 + at, WhatAmI::Client);
+            sim.reads_until(&member, "the peer's link", || {
+                peer.established() && member.faces_up() == usize::from(at) + 1
+            });
+            let at = sim.dialled_from(host, to).expect("the peer dialled");
+            (peer, at)
+        })
+        .collect();
+    // A wait nothing ends spends the world's clock, as a host's does.
+    sim.spend_idle_waits();
+    (member, peers)
+}
+
+/// The member, and a peer on each of its links.
 struct Scene {
     sim: Sim,
     member: EngineHold<MemberEngine>,
-    peers: Vec<(StandIn, SocketAddr)>,
+    peers: Peers,
 }
 
 impl Scene {
@@ -56,30 +94,7 @@ impl Scene {
         select: impl FnOnce(&mut SessionPolicy),
     ) -> Self {
         let sim = Sim::new(seed);
-        let to = SocketAddr::new(SESSION_HOST, 7447);
-        let member = filling_member_of(
-            &sim,
-            |config| {
-                config.lease_ms = 60_000;
-                config.max_faces = usize::from(links.max(1));
-                config.set_listen(vec![format!("tcp/{to}")]);
-                tune(config);
-            },
-            select,
-        );
-        let peers = (0..links)
-            .map(|at| {
-                let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3 + at));
-                let peer = sim.tcp_stand_in_dialling(host, to, 0xc1 + at, WhatAmI::Client);
-                sim.reads_until(&member, "the peer's link", || {
-                    peer.established() && member.faces_up() == usize::from(at) + 1
-                });
-                let at = sim.dialled_from(host, to).expect("the peer dialled");
-                (peer, at)
-            })
-            .collect();
-        // A wait nothing ends spends the world's clock, as a host's does.
-        sim.spend_idle_waits();
+        let (member, peers) = member_beside(&sim, links, tune, select);
         Self { sim, member, peers }
     }
 

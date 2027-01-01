@@ -31446,6 +31446,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if wait_us == 0 {
             return Err(NoPlace::Held);
         }
+        #[cfg(test)]
+        self.takes
+            .turns_given_us
+            .fetch_add(wait_us, Ordering::Relaxed);
         match row
             .site
             .hold_send_within(Waiter::Program, wait_us.saturating_mul(1_000))

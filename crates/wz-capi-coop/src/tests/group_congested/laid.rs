@@ -145,6 +145,118 @@ fn a_put_that_finds_the_groups_place_taken_is_answered_in_its_wait() {
     );
 }
 
+/// A droppable put that finds the place of its group held and then that of the link beside it, each until
+/// the put answered, is given one wait before a drop for the two and a look for the second, and not a
+/// wait for each: it is answered as sent and laid for both, and both hear it. What is read is how long
+/// its turns were given, and no clock. CONTROL: it found both places held. Turned red by a wait its
+/// groups' legs begin and its links' are not told of (`Session::put_on_group_rows`).
+#[cfg(all(feature = "multicast-beside-unicast", wz_peer_progress))]
+#[test]
+fn a_put_kept_out_of_its_groups_place_and_its_links_waits_once_in_all() {
+    use core::sync::atomic::Ordering;
+    use wz_host_sync::Parker;
+    use wz_runtime_coop::session_drive::LOOK_US;
+
+    drawn_schedules(|sim| {
+        let (member, peers) = super::one_limit::member_beside(sim, 1, |_| {}, |_| {});
+        let member: &MemberEngine = &member;
+        let mut reader = group_reader();
+        let clock = sim.clock();
+        let (group_taken, link_taken) = (Parker::new(), Parker::new());
+        let (group_ends, link_ends) = (Parker::new(), Parker::new());
+        let own = scope(|threads| {
+            let group = threads.spawn(|| {
+                member
+                    .holding_the_group_place(|| {
+                        group_taken.unpark();
+                        // The put waits on this place by now: its wait goes by on the session's clock
+                        // as it does on the host's.
+                        Parker::new().park_timeout_ns(1_000_000);
+                        clock.advance_ms(DROP_WAIT / 1_000);
+                        group_ends.park();
+                    })
+                    .expect("the group's row holds its send part");
+            });
+            let link = threads.spawn(|| {
+                member
+                    .holding_the_send_place_of(0, || {
+                        link_taken.unpark();
+                        link_ends.park();
+                    })
+                    .expect("the peer's face holds its link at the first place");
+            });
+            group_taken.park();
+            link_taken.park();
+            let own = put(member, 7, CongestionControl::Drop);
+            group_ends.unpark();
+            link_ends.unpark();
+            group.join();
+            link.join();
+            own
+        });
+        assert_eq!(own, Ok(0), "answered as sent");
+        let found = member.takes.puts_found_held.load(Ordering::SeqCst);
+        assert_eq!(found, 2, "CONTROL: both places were held");
+        let given_us = member.takes.turns_given_us.load(Ordering::SeqCst);
+        assert_eq!(given_us, DROP_WAIT + LOOK_US, "one wait, and a look");
+        SessionDrive::read(member, false).expect("the session reads");
+        assert_eq!(marks_read(&mut reader), [7]);
+        assert_eq!(member.messages_lost_on_the_books(), 0);
+        drop(peers);
+        SessionDrive::close(member);
+    });
+}
+
+/// A droppable put that waits for the room of its group beside a link that took it, and finds the
+/// group's place held by a thread that runs no more once it comes back to it, is answered within what is
+/// left of its one wait. CONTROL: it waited for the room, and found the place held. Turned red by a pass
+/// after the first that waits for the place with no bound (`GroupsBehind::of`), which leaves the two
+/// threads waiting for each other.
+#[cfg(all(feature = "multicast-beside-unicast", wz_peer_progress))]
+#[test]
+fn a_put_back_from_a_wait_beside_its_link_waits_for_its_groups_place_in_what_is_left() {
+    use core::sync::atomic::Ordering;
+    use std::sync::Arc;
+    use wz_host_sync::Parker;
+
+    drawn_schedules(|sim| {
+        let (member, peers) = super::one_limit::member_beside(sim, 1, |_| {}, |_| {});
+        let member: &MemberEngine = &member;
+        sim.fill_group(GROUP_AT);
+        let (waits, held) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+        let answered = Parker::new();
+        sim.beside_idle_wait(|| true, {
+            let (waits, held) = (Arc::clone(&waits), Arc::clone(&held));
+            move || {
+                waits.unpark();
+                held.park();
+            }
+        });
+        let own = scope(|threads| {
+            let holder = threads.spawn(|| {
+                waits.park();
+                member
+                    .holding_the_group_place(|| {
+                        held.unpark();
+                        answered.park();
+                    })
+                    .expect("the group's row holds its send part");
+            });
+            let own = put(member, 7, CongestionControl::Drop);
+            answered.unpark();
+            holder.join();
+            own
+        });
+        assert_eq!(own, Ok(0), "the link took it");
+        let found = member.takes.puts_found_held.load(Ordering::SeqCst);
+        assert!(found > 0, "CONTROL: the place was held");
+        let given_us = member.takes.turns_given_us.load(Ordering::SeqCst);
+        assert!(given_us <= DROP_WAIT, "given {given_us} us more");
+        drop(peers);
+        SessionDrive::close(member);
+    });
+}
+
 /// A put made once the holder let go leaves behind the one laid before it, whichever thread made either.
 /// Turned red by a send on the group that offers its own first (`GroupTx::owed_first`).
 #[test]

@@ -685,6 +685,76 @@ mod searches {
         });
     }
 
+    /// A droppable put that waited for its link's room, and finds the link's place held by a thread
+    /// that runs no more once it comes back to it, is answered within what is left of its one wait, laid for
+    /// the link and heard there once, whether its link keeps the rest of its fragments or none left.
+    /// CONTROL: it waited for the room, and found the place held. Turned red by a pass after the first that
+    /// waits for the place with no bound (`Session::pass_of`), which leaves the two threads waiting for
+    /// each other, or by one that lays nothing.
+    #[cfg(wz_lays_puts)]
+    #[test]
+    fn a_droppable_put_back_from_a_wait_for_room_waits_for_its_turn_in_what_is_left() {
+        use wz_runtime_coop::ClockSource;
+
+        const WAIT_US: u64 = 10_000;
+        const BATCH: u16 = 2_048;
+        static LONG: [u8; 6 * BATCH as usize] = [b'l'; 6 * BATCH as usize];
+        for bytes in [usize::from(BATCH) / 2, LONG.len()] {
+            drawn_schedules(move |sim| {
+                let world = Linked::up_with(sim, 1, HeldPublishDrop::HeldFaces, |config| {
+                    config.batch_size = BATCH;
+                    config.tx_queue.wait_before_drop_us = WAIT_US;
+                    config.tx_queue.sizes = [2; wz_session_core::qos::Priority::NUM];
+                });
+                let listener: &IpEngine = &world.listener;
+                let order = order_heard(&world.clients[0]);
+                sim.turns_to_rest();
+                let port = (world.endpoint.trim_start_matches("tcp/").parse()).expect("an address");
+                let client = sim
+                    .dialled_from(super::super::sim::host(3), port)
+                    .expect("the client dialled");
+                sim.withhold_room(client);
+                let (waits, held) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+                let waited = Arc::new(AtomicUsize::new(0));
+                sim.beside_withheld_room({
+                    let (waits, held) = (Arc::clone(&waits), Arc::clone(&held));
+                    let waited = Arc::clone(&waited);
+                    move || {
+                        waited.fetch_add(1, Ordering::SeqCst);
+                        waits.unpark();
+                        held.park();
+                    }
+                });
+                sim.room_again_at(client, sim.clock().now_us() + 100);
+                let answered = Parker::new();
+                let puts = scope(|threads| {
+                    let holder = threads.spawn(|| {
+                        waits.park();
+                        holding(listener, || {
+                            held.unpark();
+                            answered.park();
+                        });
+                    });
+                    let mut puts = 0;
+                    while waited.load(Ordering::SeqCst) == 0 {
+                        assert!(puts < 64, "CONTROL: a put waited");
+                        let own = put_of(listener, &LONG[..bytes], CongestionControl::Drop);
+                        assert_eq!(own, Ok(0), "put {puts} of {bytes}");
+                        puts += 1;
+                    }
+                    answered.unpark();
+                    holder.join();
+                    puts
+                });
+                assert!(found_held(listener) > 0, "CONTROL: the place was held");
+                let given_us = listener.takes.turns_given_us.load(Ordering::SeqCst);
+                assert!(given_us <= WAIT_US, "{bytes}: given {given_us} us more");
+                sim.turns_to_rest();
+                assert_eq!(*order.lock(), vec![(b'l', bytes); puts], "{bytes}");
+            });
+        }
+    }
+
     /// A droppable put's wait for its turn ends at its own wait before a drop, the place still
     /// held; one that states no wait ends it at once. The put is then laid for the link and answered as
     /// sent, or, in a build that lays none, dropped and its caller told. Turned red by a wait
