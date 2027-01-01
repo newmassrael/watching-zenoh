@@ -339,11 +339,12 @@ there. `declare::remote`, `table_view` and `KeyMeets` serve links too and are le
 ### 7.3 The old bodies left
 
 Names the group's node machine deletes (register row `group-node-machine`, branch
-`group-step2-code-b-1231` at 4f134802f35): `NodeDebt`, `AskAgain`, `began_again` and `first_to_lapse`
+`group-step2-code-b-1231` at 0b327ef2cc4): `NodeDebt`, `AskAgain`, `began_again` and `first_to_lapse`
 have no definition, field or use left; the definitions still found by `resumes`, `takes_back` and
 `ask_tokens_again` are other types' and free functions. Two small judgements stay in the table beside
-the machine, in `multicast_dispatch/nodes.rs`: `judge_head` judges a frame from an address the node was
-not met at last without the machine, and `node_due_ms` drops a due ask where members are not scoped.
+the machine, in `multicast_dispatch/nodes.rs`: a frame's head that says nothing of its node is gated
+by the row without it (`admit_member_head`, and `judge_head` for one from an address the node was not
+met at last), and `node_due_ms` drops a due ask where members are not scoped.
 
 What the steps of section 4 still delete, as read in the tip's MT library (before step 2 moves any of
 them):
@@ -381,7 +382,12 @@ followed.
 
 ### 7.6 Order and owners
 
-The node machine (step 2 of the group-knowledge design, register row `group-node-machine`) lands first.
+The design is read on the node machine's branch, `group-step2-code-b-1231` at 0b327ef2cc4, where its old
+bodies are deleted; the byte tables of 7.2 are of a tip without it. The node machine (step 2 of the
+group-knowledge design, register row `group-node-machine`) lands first, and its owner holds
+`multicast_dispatch.rs`, `multicast_dispatch/nodes.rs`, `peer_row.rs` and `declare/remote.rs` of the
+core and `engine/direct.rs`, `group.rs`, `pinned.rs` and `registry.rs` of the coop engine, most of
+which the steps here touch too.
 The receive half of step 2 here comes after it and moves the reading into the link's receive; it calls
 `MulticastDispatcher::meet_join_*` and `judge_head` as the "kind's own half" of section 3.1 and judges no
 life itself. Steps 3 to 5 follow. No step leaves its old path beside the new one.
