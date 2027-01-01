@@ -27408,7 +27408,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.keeps_chain_of(&wz_session_core::tx_deadline::names_an_answer)
     }
 
-    /// Whether a link of the session keeps a chain under a name `of` answers for.
+    /// Whether a link of the session, a group's among them, keeps a chain under a name `of` answers
+    /// for.
     #[cfg(all(
         test,
         feature = "std",
@@ -27428,10 +27429,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let turn = self.place_turn();
             let mut send = face.site.hold_send_under(turn.key().waiting(Waiter::Link));
             let tx = send.as_mut().and_then(|send| send.tx());
-            matches!(tx, Some(RowSend { part: RowTx::Link(session) }) if session
-                .actions
-                .keeps_chain_of(of))
+            tx.is_some_and(|tx| match &tx.part {
+                RowTx::Link(session) => session.actions.keeps_chain_of(of),
+                #[cfg(feature = "group")]
+                RowTx::Group(group) => group.keeps_chain_of(of),
+            })
         })
+    }
+
+    /// Whether a link of the session keeps a chain under the name of a send whose call waits itself
+    /// (`room_wait::waits_itself`): between two calls none does, as such a send is not come back with.
+    /// Built where its reader is (`group_congested::refused::host`).
+    #[cfg(all(
+        test,
+        feature = "std",
+        wz_face_places,
+        wz_send_waits,
+        feature = "group",
+        feature = "query",
+        feature = "queryable",
+        any(feature = "threads", feature = "link-facts"),
+        feature = "udp-listen"
+    ))]
+    pub(crate) fn keeps_a_calls_chain(&self) -> bool {
+        self.keeps_chain_of(&super::room_wait::waits_itself)
     }
 
     /// Have the chain the link of `generation` keeps under a name `of` answers for be kept under
@@ -32051,34 +32072,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             group.asks_no_more(sender);
         }
         sent
-    }
-
-    /// Whether a group's link keeps a chain under the name of a send whose call waits itself
-    /// (`room_wait::waits_itself`): between two calls none does, as such a send is not come back with.
-    /// Built where its reader is (`group_congested::refused::host`).
-    #[cfg(all(
-        test,
-        wz_face_places,
-        wz_send_waits,
-        feature = "group",
-        feature = "push",
-        feature = "query",
-        feature = "queryable",
-        any(feature = "threads", feature = "link-facts"),
-        feature = "udp-listen"
-    ))]
-    pub(crate) fn groups_keep_a_calls_chain(&self) -> bool {
-        #[cfg(feature = "multicast-beside-unicast")]
-        let mut rows = self.direct.group_rows();
-        #[cfg(not(feature = "multicast-beside-unicast"))]
-        let mut rows = (self.direct.get(super::GROUP_PLACE).into_iter()).map(|row| (0, row));
-        rows.any(|(_, row)| {
-            let mut send = row.site.hold_send(Waiter::Program);
-            send.as_mut()
-                .and_then(|send| send.tx())
-                .and_then(|tx| tx.group())
-                .is_some_and(|group| group.keeps_a_calls_chain())
-        })
     }
 
     /// The hold `Self::group_leg` sends under, or what the put comes to on the row with none.

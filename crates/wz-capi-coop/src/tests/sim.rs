@@ -788,9 +788,14 @@ struct NetState {
         feature = "group",
         feature = "push",
         feature = "query",
-        feature = "queryable",
-        any(feature = "threads", feature = "link-facts"),
-        feature = "udp-listen"
+        any(
+            wz_request_waits,
+            all(
+                feature = "queryable",
+                any(feature = "threads", feature = "link-facts"),
+                feature = "udp-listen"
+            )
+        )
     ))]
     fills_behind: Option<(SocketAddr, usize, u64)>,
     /// The hosts whose datagram sockets have no room for a datagram, each with the time of the clock
@@ -4510,9 +4515,14 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
                 feature = "group",
                 feature = "push",
                 feature = "query",
-                feature = "queryable",
-                any(feature = "threads", feature = "link-facts"),
-                feature = "udp-listen"
+                any(
+                    wz_request_waits,
+                    all(
+                        feature = "queryable",
+                        any(feature = "threads", feature = "link-facts"),
+                        feature = "udp-listen"
+                    )
+                )
             ))]
             if let Some((group, takes, us)) = state.fills_behind.filter(|at| at.0 == sender.group) {
                 let left = takes - 1;
@@ -8263,9 +8273,14 @@ impl Sim {
         feature = "group",
         feature = "push",
         feature = "query",
-        feature = "queryable",
-        any(feature = "threads", feature = "link-facts"),
-        feature = "udp-listen"
+        any(
+            wz_request_waits,
+            all(
+                feature = "queryable",
+                any(feature = "threads", feature = "link-facts"),
+                feature = "udp-listen"
+            )
+        )
     ))]
     pub(super) fn fill_group_behind(&self, group: SocketAddr, datagrams: usize, us: u64) {
         if datagrams == 0 {

@@ -5367,20 +5367,24 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         self.actions.kept_chain_sent(sender)
     }
 
-    /// Whether the group's link keeps a chain under the name of a send whose call waits itself. Built
-    /// where its reader is (`group_congested::refused::host`).
+    /// Whether the group's link keeps a chain under a name `of` answers for. Built where its reader is
+    /// (`Session::keeps_chain_of`).
     #[cfg(all(
         test,
-        wz_face_places,
-        wz_send_waits,
-        feature = "push",
-        feature = "query",
-        feature = "queryable",
-        any(feature = "threads", feature = "link-facts"),
-        feature = "udp-listen"
+        feature = "std",
+        any(
+            wz_request_waits,
+            all(
+                wz_owes_answers,
+                any(
+                    wz_runtime_link_owes,
+                    all(feature = "replay-cache", feature = "link-facts")
+                )
+            )
+        )
     ))]
-    pub(super) fn keeps_a_calls_chain(&self) -> bool {
-        self.actions.keeps_chain_of(&super::room_wait::waits_itself)
+    pub(super) fn keeps_chain_of(&self, of: &dyn Fn(u64) -> bool) -> bool {
+        self.actions.keeps_chain_of(of)
     }
 
     /// Whether the group's link keeps a chain of the send `sender` names, which it goes on with.

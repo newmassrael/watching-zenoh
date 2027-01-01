@@ -237,7 +237,7 @@ mod host {
                 };
                 #[cfg(all(wz_face_places, wz_send_waits))]
                 assert!(
-                    !member.groups_keep_a_calls_chain(),
+                    !member.keeps_a_calls_chain(),
                     "{self:?}: put {nth}, answered {said:?}, left a chain no one comes back for"
                 );
                 said
