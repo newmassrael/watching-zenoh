@@ -6001,6 +6001,8 @@ enum Unnamed {
     Live(u8),
     /// The publisher's token, which asks its cache.
     Token,
+    /// The token of a publisher of the session whose time the values bear, which asks that one's.
+    TokenOfTheTime,
     /// The cache's answer to the get asked last, whole: these values, each so many times.
     Answer(core::ops::RangeInclusive<u8>, usize),
 }
@@ -6012,11 +6014,11 @@ enum Unnamed {
 /// go of and counted by none, by a count of each answer's, or by a count of what was heard.
 #[test]
 fn what_nothing_names_its_publisher_by_is_counted_where_it_was_never_heard() {
-    use Unnamed::{Answer, Live, Token};
+    use Unnamed::{Answer, Live, Token, TokenOfTheTime};
     let by = NamedBy::AnothersTime;
     let options = AdvancedSubscriberOptions::new()
         .with_history(HistoryConfig::new().detect_late_publishers());
-    let scenes: [(&str, &[Unnamed], &[u8], u64); 9] = [
+    let scenes: [(&str, &[Unnamed], &[u8], u64); 13] = [
         ("ahead", &[Live(4), Token, Answer(1..=3, 1)], &[4], 3),
         ("behind", &[Token, Live(4), Answer(1..=3, 1)], &[4], 3),
         ("twice each", &[Live(4), Token, Answer(1..=3, 2)], &[4], 3),
@@ -6043,6 +6045,62 @@ fn what_nothing_names_its_publisher_by_is_counted_where_it_was_never_heard() {
             "one older comes later",
             &[Live(4), Token, Answer(2..=3, 1), Token, Answer(1..=4, 1)],
             &[4],
+            3,
+        ),
+        (
+            "another's come later",
+            &[
+                Live(7),
+                Token,
+                Answer(1..=3, 1),
+                Token,
+                Answer(4..=6, 1),
+                Token,
+                Answer(1..=6, 1),
+            ],
+            &[7],
+            6,
+        ),
+        (
+            "what came between two comes later",
+            &[
+                Live(7),
+                Token,
+                Answer(1..=3, 1),
+                Token,
+                Answer(5..=6, 1),
+                Token,
+                Answer(4..=6, 1),
+            ],
+            &[7],
+            6,
+        ),
+        (
+            "waits for its own after",
+            &[
+                Live(4),
+                Token,
+                Answer(1..=3, 1),
+                TokenOfTheTime,
+                Live(9),
+                Answer(1..=8, 1),
+                Token,
+                Answer(1..=9, 1),
+            ],
+            &[4, 5, 6, 7, 8, 9],
+            3,
+        ),
+        (
+            "its own brings older",
+            &[
+                Live(4),
+                Token,
+                Answer(2..=3, 1),
+                TokenOfTheTime,
+                Live(6),
+                Answer(1..=5, 1),
+            ],
+            &[4, 5, 6],
             3,
         ),
         (
@@ -6077,9 +6135,13 @@ fn what_nothing_names_its_publisher_by_is_counted_where_it_was_never_heard() {
                         let over = SessionZid::new(&[ROUTER]).ok();
                         script.callback(0)(&record.stating_link_peer(over));
                     }
-                    Token => {
+                    Token | TokenOfTheTime => {
                         let asked = script.get_count();
-                        token_told(script, LivelinessSampleKind::Put, &by.token());
+                        let token = match come {
+                            Token => by.token(),
+                            _ => format!("demo/data/@adv/pub/{}/uhlc/_", hex_of(0x05)),
+                        };
+                        token_told(script, LivelinessSampleKind::Put, &token);
                         assert!(
                             script.get_count() > asked,
                             "CONTROL: {name}: its cache is asked"
