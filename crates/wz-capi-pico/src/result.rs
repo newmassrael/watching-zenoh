@@ -104,6 +104,7 @@ code_table! {
     PayloadAbsent => -44;
     PayloadWire => -45;
     LogReentered => -49;
+    BehaviourUnnamed => -53;
     ProcessNotOpen => -57;
     ProcessReleased => -58;
 }
@@ -551,6 +552,13 @@ pub const ZEXT_ERR_PAYLOAD_WIRE: ZResult = code(ResultKind::PayloadWire);
 /// inside the program's sink, its `write` or its `drop`: nothing changed. The sink and the level
 /// are changed between two deliveries only, so a record is never handed to a sink being replaced.
 pub const ZEXT_ERR_LOG_REENTERED: ZResult = code(ResultKind::LogReentered);
+
+// -53 to -56: a session's open, continued.
+
+/// `zext_open_named` or `zext_open_from_named`: the config asks for a behaviour the program did not
+/// name. Nothing was bound, dialled or joined.
+#[cfg(feature = "open-named")]
+pub const ZEXT_ERR_BEHAVIOUR_UNNAMED: ZResult = code(ResultKind::BehaviourUnnamed);
 
 // -57 to -60: the process's instruments.
 
