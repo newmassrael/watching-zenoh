@@ -23664,6 +23664,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if facts.owes_write() {
                 return true;
             }
+            // The read tells its wait for a rest's room at its next step.
+            #[cfg(not(wz_runtime_link_owes))]
+            if face.words.owes.word().leaves_rest() {
+                return true;
+            }
             facts.read().waits_for_room
         };
         #[cfg(any(feature = "listen", feature = "group"))]
