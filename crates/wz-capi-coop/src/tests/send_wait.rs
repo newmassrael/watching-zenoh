@@ -195,6 +195,37 @@ fn a_wait_beside_a_reader_ends_with_the_pass_that_wrote_what_it_waits_for() {
     });
 }
 
+/// A wait sleeps in no step of its own once another thread's pass wrote what it waits for between the
+/// look and the step: the link has room from the first, so none of the world's time passes. The CONTROL is
+/// the put, heard. Turned red by a step that waits by what was read before it sat in the reader's seat.
+#[test]
+fn a_wait_sleeps_in_no_step_once_another_pass_wrote_what_it_waits_for() {
+    if !KEEPS_REST {
+        return;
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim);
+        sim.withhold_room(STAND_IN_AT);
+        put(&engine);
+        sim.give_room(STAND_IN_AT);
+        let began_us = sim.clock().now_us();
+        let waited = engine.send_wait(GIVEN_MS, &|most_ms| {
+            SessionDrive::step_once(&*engine, 0).expect("the pass of another thread");
+            SessionDrive::step_once(&*engine, most_ms)
+        });
+        assert_eq!(waited, Some(0), "seed {seed:#x}");
+        let took_us = sim.clock().now_us() - began_us;
+        sim.turns_to_rest();
+        assert_eq!(heard(&router), 1, "CONTROL seed {seed:#x}");
+        assert_eq!(
+            took_us, 0,
+            "seed {seed:#x}: asleep with nothing left to write"
+        );
+        SessionDrive::close(&*engine);
+    });
+}
+
 /// A wait whose steps a read task refused steps the session itself once the task's run is over, with no
 /// pass to tell it. The CONTROL is the put, heard. Turned red by a run that ends and rings no wait
 /// (`Session::run_ended`).
