@@ -10269,9 +10269,7 @@ mod link_gates {
 
     /// Hand `sample` to `live` as one that came over the link of `node`.
     fn over(live: &mut SampleFn, sample: &Sample, node: SessionZid) {
-        let mut record = sample.record();
-        record.link_peer = Some(node);
-        live(&record);
+        live(&sample.record().stating_link_peer(Some(node)));
     }
 
     /// A subscriber that asks the history of each new link, on an engine that tells its faces, with
@@ -10666,7 +10664,7 @@ mod link_gates {
             "demo/data",
             AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
             move |s: Delivery<'_>| {
-                let peer = s.with_view(|view| view.link_peer);
+                let peer = s.with_view(|view| view.stated_link_peer());
                 into.lock().unwrap().push((first_byte(&s), peer));
             },
             |_| (),

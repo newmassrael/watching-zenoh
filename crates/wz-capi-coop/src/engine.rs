@@ -11144,30 +11144,28 @@ fn link_peer_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
     FaceRec::facts(place)?.peer
 }
 
-/// [`link_peer_of`], and whether that node may still tell what it declared as the link came up
-/// (`SampleRef::link_untold`), which only an advanced subscriber asks.
+/// [`link_peer_of`] as a sample states it: with whether that node may still tell what it declared
+/// as the link came up (`LinkPeer::untold`), which only an advanced subscriber asks.
 #[cfg(all(feature = "link-peer", feature = "push"))]
 fn link_told_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     core: &EngineState<L, C, Abi>,
     face: registry::HeldFace,
-) -> (Option<SessionZid>, bool) {
-    let Some(place) = (core.faces.face(face.at())).filter(|place| place.id == face.id()) else {
-        return (None, false);
-    };
-    let peer = FaceRec::facts(place).and_then(|facts| facts.peer);
+) -> Option<wz_session_core::sink::LinkPeer> {
+    let place = (core.faces.face(face.at())).filter(|place| place.id == face.id())?;
+    let zid = FaceRec::facts(place).and_then(|facts| facts.peer)?;
     #[cfg(all(
         feature = "advanced",
         feature = "query",
         any(feature = "listen", feature = "group")
     ))]
-    let untold = peer.is_some() && may_still_declare(core.engine.config.whatami, place, true);
+    let untold = may_still_declare(core.engine.config.whatami, place, true);
     #[cfg(not(all(
         feature = "advanced",
         feature = "query",
         any(feature = "listen", feature = "group")
     )))]
     let untold = false;
-    (peer, untold)
+    Some(wz_session_core::sink::LinkPeer { zid, untold })
 }
 
 /// The pool of the links' receive buffers as a read asks it, off the session's lock, which buffer a
