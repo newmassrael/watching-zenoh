@@ -868,7 +868,17 @@ const MULTICAST_CLOSE_REASON: u8 = crate::close_reason::CloseReason::Generic as 
 /// by its reason, zenoh's going by GENERIC alone and zenoh-pico's by no Close, so a member that knows it
 /// reads the two as one (`crate::multicast_rx`). It carries no extension: zenoh-pico reads a Close by its
 /// reason alone, and what is left of it as another message.
-#[cfg(all(feature = "session-multicast", feature = "codec-close"))]
+// Where it is sent (`SessionLinkActions::join_group`) or read (`crate::multicast_rx`).
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile",
+    any(
+        feature = "codec-frame",
+        all(feature = "transport-keepalive", wz_data_send)
+    )
+))]
 pub(crate) const MULTICAST_FORMER_CLOSE: [u8; crate::close_reason::CLOSE_BYTES] = close_bytes(
     crate::close_reason::CloseReason::Expired as u8,
     MULTICAST_CLOSE_SESSION,
