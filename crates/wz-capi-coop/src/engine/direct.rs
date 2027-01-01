@@ -8047,14 +8047,16 @@ impl HoldersWait {
         missed
     }
 
-    /// Until when a stop of the session's threads is waited for, the session's clock reading `now_us`:
-    /// `None` for as long as it takes.
+    /// Until when a stop of the session's threads is waited for, the session's clock reading `now_us`.
     #[cfg(wz_close_hands_on)]
-    pub(in crate::engine) fn stops_by(&mut self, now_us: u64) -> Option<super::os::Deadline> {
-        let left_us = self.lock_left_us(now_us).filter(|&left| left != u64::MAX)?;
+    pub(in crate::engine) fn stops_by(&mut self, now_us: u64) -> super::StopBy {
+        let left_us = self.lock_left_us(now_us).filter(|&left| left != u64::MAX);
         // None left is a deadline that is over, and not none.
-        let left_ms = u32::try_from(left_us.div_ceil(1_000)).unwrap_or(u32::MAX);
-        super::os::Deadline::after_ms(left_ms.max(1))
+        super::StopBy::within_ms(left_us.map_or(0, |left_us| {
+            u32::try_from(left_us.div_ceil(1_000))
+                .unwrap_or(u32::MAX)
+                .max(1)
+        }))
     }
 
     /// A wait made until [`Self::stops_by`] ended there, whatever the session's clock reads.
@@ -17870,7 +17872,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         run: Option<usize>,
         waits: bool,
-        by: Option<os::Deadline>,
+        by: &super::StopBy,
     ) -> bool {
         let (back, ended) = self
             .pool()
@@ -17898,7 +17900,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "task-deadlines"))]
         self.reclaim_owned(None, false);
         #[cfg(feature = "task-deadlines")]
-        let _ = self.reclaim_owned(None, false, None);
+        let _ = self.reclaim_owned(None, false, &super::StopBy::within_ms(0));
     }
 
     /// How many owners hold a face of the session now.

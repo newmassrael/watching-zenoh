@@ -10090,15 +10090,48 @@ pub(crate) type StopEnded = ();
 #[cfg(all(wz_path_tasks, feature = "task-deadlines"))]
 pub(crate) type StopEnded = bool;
 
+/// Until when a stop waits for the threads it ends. The deadline is the host's clock's, and made by the
+/// first wait that asks for it: a stop that finds no thread to wait for reads no clock.
+#[cfg(feature = "task-deadlines")]
+pub(crate) struct StopBy {
+    /// How long the stop waits, in milliseconds: 0 for as long as each thread takes.
+    left_ms: u32,
+    at: core::cell::Cell<Option<os::Deadline>>,
+}
+
+#[cfg(feature = "task-deadlines")]
+impl StopBy {
+    /// `left_ms` milliseconds from the first wait on, and no deadline for 0.
+    pub(crate) const fn within_ms(left_ms: u32) -> Self {
+        Self {
+            left_ms,
+            at: core::cell::Cell::new(None),
+        }
+    }
+
+    /// The deadline, for a wait about to be made: `None` for none.
+    pub(crate) fn deadline(&self) -> Option<os::Deadline> {
+        if self.at.get().is_none() {
+            self.at.set(os::Deadline::after_ms(self.left_ms));
+        }
+        self.at.get()
+    }
+
+    /// Whether it passed, asked by a wait about to be made.
+    pub(crate) fn passed(&self) -> bool {
+        self.deadline().is_some_and(|by| by.passed())
+    }
+}
+
 /// Wait on `ended` under `guard` until notified, or until `by` passes: the caller reads its own
 /// condition and its own deadline again.
 #[cfg(feature = "task-deadlines")]
 pub(crate) fn wait_by<'a, T>(
     ended: &os::Condvar,
     guard: MutexGuard<'a, T>,
-    by: Option<os::Deadline>,
+    by: &StopBy,
 ) -> MutexGuard<'a, T> {
-    match by {
+    match by.deadline() {
         None => ended.wait(guard),
         Some(by) => ended.wait_timeout_ms(guard, by.left_ms()).0,
     }
@@ -31029,7 +31062,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     fn past_a_stop(
         &self,
-        #[cfg(feature = "task-deadlines")] by: Option<os::Deadline>,
+        #[cfg(feature = "task-deadlines")] by: &StopBy,
     ) -> Result<MutexGuard<'_, Option<ReadTask>>, ReadTaskStopRefused> {
         let mut reader = lock(&self.reader);
         while self.reader_run.load(Ordering::Acquire) & STOPS != 0 {
@@ -31042,7 +31075,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(feature = "task-deadlines")]
             {
-                if by.is_some_and(|by| by.passed()) {
+                if by.passed() {
                     return Err(ReadTaskStopRefused::TimedOut);
                 }
                 reader = wait_by(&self.reader_ended, reader, by);
@@ -31062,7 +31095,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     fn stop_reader(
         &self,
-        #[cfg(feature = "task-deadlines")] by: Option<os::Deadline>,
+        #[cfg(feature = "task-deadlines")] by: &StopBy,
     ) -> Result<(), ReadTaskStopRefused> {
         #[cfg(feature = "read-team")]
         let mut team: Team = [const { None }; TEAM_PLACES];
@@ -31164,7 +31197,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "read-team", feature = "task-deadlines"))]
         for place in team.iter_mut() {
             if let Some((thread, id)) = place.take() {
-                if let Err(thread) = thread.join_by(by) {
+                if let Err(thread) = thread.join_by(by.deadline()) {
                     *place = Some((thread, id));
                 }
             }
@@ -31192,9 +31225,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "read-team"))]
             let team_left = false;
             let own = match own {
-                Some((thread, id)) if !team_left => {
-                    thread.join_by(by).err().map(|thread| (thread, id))
-                }
+                Some((thread, id)) if !team_left => thread
+                    .join_by(by.deadline())
+                    .err()
+                    .map(|thread| (thread, id)),
                 Some(own) => Some(own),
                 None => {
                     let mut reader = lock(&self.reader);
@@ -31203,7 +31237,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .and_then(ReadTask::program_run)
                         .is_some_and(|run| stop_ends(run, stopped))
                     {
-                        if by.is_some_and(|by| by.passed()) {
+                        if by.passed() {
                             ended = false;
                             break;
                         }
@@ -33598,7 +33632,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The close waits as long as the task takes, what a stop that gave up left too, or for what
             // is left of its time: a stop that gives up leaves the task to the next close.
             #[cfg(feature = "task-deadlines")]
-            let stopped = self.stop_reader(self.stops_by(wait));
+            let stopped = self.stop_reader(&self.stops_by(wait));
             #[cfg(wz_close_hands_on)]
             if stopped == Err(ReadTaskStopRefused::TimedOut) {
                 wait.ran_out();
@@ -33644,7 +33678,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.stop_path_tasks(None, joins);
         #[cfg(all(wz_path_tasks, feature = "task-deadlines"))]
         {
-            let ended = self.stop_path_tasks(None, joins, self.stops_by(wait));
+            let ended = self.stop_path_tasks(None, joins, &self.stops_by(wait));
             #[cfg(wz_close_hands_on)]
             if !ended {
                 wait.ran_out();
@@ -33665,7 +33699,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.reclaim_owned(None, joins);
         #[cfg(all(wz_owners, feature = "task-deadlines"))]
         {
-            let ended = self.reclaim_owned(None, joins, self.stops_by(wait));
+            let ended = self.reclaim_owned(None, joins, &self.stops_by(wait));
             // Not waited for, one owned still is no wait that ran out.
             #[cfg(wz_close_hands_on)]
             if joins && !ended {
@@ -33743,10 +33777,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Until when the stops of the session's threads a close makes are waited for, of what `wait` has
-    /// left: `None` for as long as each takes.
+    /// left: for as long as each takes where the close gives up on none.
     #[cfg(feature = "task-deadlines")]
     #[inline(always)]
-    fn stops_by(&self, wait: &mut direct::HoldersWait) -> Option<os::Deadline> {
+    fn stops_by(&self, wait: &mut direct::HoldersWait) -> StopBy {
         #[cfg(wz_close_hands_on)]
         {
             wait.stops_by(self.due.now_us())
@@ -33754,7 +33788,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_close_hands_on))]
         {
             let _ = wait;
-            None
+            StopBy::within_ms(0)
         }
     }
 
@@ -34376,8 +34410,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             // The timing's lock is let go of here: held through the stop, it would keep a second
             // stop past its own deadline, and a callback's from its refusal for good.
-            let by = os::Deadline::after_ms(lock(&self.read_timing).stop_ms);
-            self.stop_reader(by)
+            let by = StopBy::within_ms(lock(&self.read_timing).stop_ms);
+            self.stop_reader(&by)
         }
     }
 
