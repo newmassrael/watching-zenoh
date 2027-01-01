@@ -8,7 +8,7 @@
 #[path = "../../wz-capi-pico/src/ffi/boundary.rs"]
 mod boundary;
 #[cfg(feature = "call-cause")]
-pub(crate) use crate::core_view::told::{aside, guarded, step};
+pub(crate) use crate::core_view::told::{aside, guarded, short_storage, step};
 #[cfg(not(feature = "call-cause"))]
 pub(crate) use boundary::{aside, guarded, short_storage, step};
 pub(crate) use boundary::{catch, guard_val, size_into, SendPtr};

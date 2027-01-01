@@ -860,7 +860,7 @@ fn a_query_callback_reads_its_place_after_the_subscriber_went() {
     unsafe {
         zext_replay_subscriber_drop(zext_replay_subscriber_move(&mut watched.subscriber));
         at.write_bytes(0xff, bytes);
-        on_reply_end(ZEXT_GET_REFUSED, context);
+        on_reply_end(crate::get_end::ZEXT_GET_REFUSED, context);
         on_reply_drop(context);
     }
     watched.end([]);
@@ -892,10 +892,10 @@ fn a_subscriber_takes_the_place_of_each_query_of_the_heap_and_no_more() {
     assert!(least > 0, "CONTROL: the count sees its making");
     // As `zext/replay.h` tells the program.
     assert_eq!(
-        core::mem::size_of::<AskPlace>(),
+        core::mem::size_of::<RowQuery>(),
         3 * core::mem::size_of::<usize>()
     );
-    let places = 511 * core::mem::size_of::<AskPlace>();
+    let places = 511 * core::mem::size_of::<RowQuery>();
     assert_eq!(taken(512, 64), least + places, "of 512 publishers");
     assert_eq!(taken(1, 4096), least, "of held samples of 4096 bytes");
     world.end([node]);
