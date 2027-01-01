@@ -334,17 +334,17 @@ impl DropWait {
     /// What is left of `whole_us` at `now_us`, the wait begun now where it had not.
     #[cfg(any(wz_behind_waiters, wz_waits_in_turn))]
     pub(super) fn left_us(&self, whole_us: u64, now_us: u64) -> u64 {
-        whole_us.saturating_sub(now_us.saturating_sub(self.from_us(now_us)))
+        whole_us.saturating_sub(now_us.saturating_sub(self.start_us(now_us)))
     }
 
     /// When the wait began, which it does at `now_us` where it had not: a wait for the links' room
     /// (`Spending`) goes on from there, and every turn and wait of the message after it from there too.
     #[cfg(any(wz_behind_waiters, wz_send_waits, wz_waits_in_turn))]
-    fn from_us(&self, now_us: u64) -> u64 {
+    fn start_us(&self, now_us: u64) -> u64 {
         if self.began_us.get() == 0 {
             self.began_us.set(now_us.saturating_add(1));
         }
-        (self.began_us.get() - 1).min(now_us)
+        self.began_us.get().saturating_sub(1).min(now_us)
     }
 
     /// What of `whole_us` a turn on a held send place, or on the held send lock, may take at
@@ -930,7 +930,7 @@ impl SendWait {
     fn from_us(&self, now_us: u64) -> u64 {
         #[cfg(feature = "push")]
         if self.droppable() {
-            return self.began.from_us(now_us);
+            return self.began.start_us(now_us);
         }
         now_us
     }

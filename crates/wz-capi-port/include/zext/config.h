@@ -202,8 +202,8 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * waited at one is gone from its wait at the next. Only one that a link took a
  * part of already, or that goes to all of its links or to none, waits on for
  * another thread to let go of a link that keeps no place for it. A peer waited
- * for in vain loses that message alone, and the messages after it are dropped there at once while it
- * has no room, until it took one message more: from then on one is waited for
+ * for in vain loses that message alone, and the messages after it are dropped
+ * there at once while it has no room, until it took one message more: from then on one is waited for
  * again, so a peer slower than its sender holds it for one wait at most for
  * each message it takes. One wait in vain is that of every such message until
  * the peer takes more, so the first that is refused may come back with no wait:
