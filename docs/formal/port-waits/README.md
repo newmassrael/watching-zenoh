@@ -75,4 +75,6 @@ the alarms of the puts named there rung, as a clearing rings them. Two threads t
 input at once, as while a session opens: the second waits behind the first. A socket the system would
 not associate with the port or give the event, whose waits look. The end of a connection, which the
 event tells as well (`FD_CLOSE`), once for each wait: the look after it finds the end, and the wait
-goes on for room alone.
+goes on for room alone. A wait of several links, of which one is told of falsely: each of them full at
+the look is looked at from then on, those the system told the truth of too, which finds their room later
+by a millisecond at most.
