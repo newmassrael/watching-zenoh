@@ -1258,7 +1258,8 @@ fn a_clients_flush_left_owing_leaves_a_put_made_meanwhile_in_the_window() {
 /// answers that its link did not write the batch, once that wait is spent, and the rest is
 /// written whole once the peer reads again: the router hears every put of the window and keeps
 /// the session. A link that writes in its call answers the batch it began sent, as a put it began
-/// is, and the session's read writes the rest on. CONTROL: one write was cut.
+/// is, and the session's read writes the rest on, unless batches of the window stand behind that one
+/// unbegun. CONTROL: one write was cut.
 /// Turned red by a flush that answers written before its link wrote all (`Session::batch_written`),
 /// or waits past the bound, or by a link that ends for a frame its peer read in part.
 #[test]
@@ -1292,8 +1293,9 @@ fn a_clients_flush_whose_peer_reads_nothing_answers_unwritten_after_the_blocking
         let stepped = client.batch_step(BatchStep::Flush);
         let took_us = clock.now_us() - started;
         assert_one_write_cut(&sim, 2);
+        let alone = sim.cut_writes()[0].0 < 2 * PAYLOAD;
         assert!(
-            stepped.written != KEEPS_REST && client.owes_write(),
+            stepped.written == (!KEEPS_REST && alone) && client.owes_write(),
             "the flush answered {stepped:?} with a rest of its batch left"
         );
         assert!(

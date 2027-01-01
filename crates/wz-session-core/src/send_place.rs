@@ -199,6 +199,12 @@ impl BatchWait {
         self.spent_us
     }
 
+    /// What is left of the wait of a batch that holds a message that may not be dropped.
+    #[cfg(wz_link_parks)]
+    pub(crate) const fn left_blocking_us(&self) -> u64 {
+        self.blocks_us.saturating_sub(self.spent_us)
+    }
+
     /// How a push of `deadline` waits for the batch its message is of, or for those in front of it.
     /// The room of a wire that waits in the push (`waits`) is waited for there; behind any other the
     /// push that finds none leaves the batch as it was and its sender waits with the place let go of,
