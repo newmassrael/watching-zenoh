@@ -4158,6 +4158,18 @@ pub(crate) mod seams {
     /// Have each group joined on this thread send from a port that a session before it may have had, as
     /// its joiner says, until the returned guard drops. Every other group of a test is one whose port the
     /// host chose, as nearly every session's is, so what it says of itself is what such a session does.
+    #[cfg(all(
+        feature = "liveliness",
+        any(
+            feature = "interest-answer",
+            all(
+                feature = "app-transport",
+                feature = "multicast-beside-unicast",
+                feature = "push",
+                feature = "session-counts"
+            )
+        )
+    ))]
     pub(crate) fn ports_again() -> PortsAgain {
         PORTS_AGAIN.set(true);
         PortsAgain
@@ -4169,8 +4181,32 @@ pub(crate) mod seams {
     }
 
     /// Ends [`ports_again`] as it drops, the test's end by a panic included.
+    #[cfg(all(
+        feature = "liveliness",
+        any(
+            feature = "interest-answer",
+            all(
+                feature = "app-transport",
+                feature = "multicast-beside-unicast",
+                feature = "push",
+                feature = "session-counts"
+            )
+        )
+    ))]
     pub(crate) struct PortsAgain;
 
+    #[cfg(all(
+        feature = "liveliness",
+        any(
+            feature = "interest-answer",
+            all(
+                feature = "app-transport",
+                feature = "multicast-beside-unicast",
+                feature = "push",
+                feature = "session-counts"
+            )
+        )
+    ))]
     impl Drop for PortsAgain {
         fn drop(&mut self) {
             PORTS_AGAIN.set(false);
@@ -27567,7 +27603,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "liveliness-get"))]
             wz_capi_port::GetOf::Tokens { .. } => return Err(Declined::NotBuilt),
         };
-        let (keyexpr, wire) = (order.keyexpr, order.wire);
+        let keyexpr = order.keyexpr;
         // Set where a hold of the issue ended a get, the asked one where no leg went out among them:
         // what the issue ended it hands out itself, with no lock held, once what the legs hold is let
         // go of.
@@ -28505,6 +28541,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let owed = in_its_own_frame(|| -> Option<bool> {
                             let issue = &mut issue;
                             let (query, _, remote, _, reach) = *asks;
+                            #[cfg(feature = "liveliness-get")]
                             let keyexpr = send.order.keyexpr;
                             // A group that holds no member reaches nobody, as zenoh-pico's get with no peer does.
                             let finals = group.map_or(0, |group| match query {
@@ -28557,7 +28594,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         if let Some(owed) = owed {
                             // The key as the session may send it, as a link is sent it (`GetSend::abi`).
                             let literal = WireKey::literal();
-                            let sent = sent_wire(tables(&core.app), wire).unwrap_or(&literal);
+                            let sent = sent_wire(tables(&core.app), order.wire).unwrap_or(&literal);
                             let to = group
                                 .zip(place.as_mut().and_then(|place| place.tx()))
                                 .filter(|_| owed);
