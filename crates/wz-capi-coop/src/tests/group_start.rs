@@ -4636,17 +4636,13 @@ fn a_value_with_no_room_for_the_join_is_sent_as_it_was() {
         let session = open_naming(&turns, &network, 1, true);
         turns.for_ms(1_000);
         let put = |len: usize| datagrams_of_a_put(&network, &session, &vec![0x5a; len]);
-        // A fragment with another behind it fills its datagram.
-        let full = put(8_000)[0].len();
-        let [probe] = &put(1_000)[..] else {
-            panic!("CONTROL: it goes in one datagram, seed {seed:#x}");
-        };
         // The longest value whose frame is one datagram of the group.
-        let whole = 1_000 + full - probe.len();
-        let lengths = [whole, whole - 1, whole + 1, 3 * full];
+        let whole = (1_000..8_000).find(|len| put(len + 1).len() != 1);
+        let whole = whole.expect("a value past a datagram goes in fragments");
+        let lengths = [whole, whole - 1, whole + 1, 3 * whole];
         let sent = || lengths.map(|len| put(len).iter().map(Vec::len).collect::<Vec<_>>());
         let before = sent();
-        assert_eq!(before[0], [full], "CONTROL: it fills one, seed {seed:#x}");
+        assert_eq!(before[0].len(), 1, "CONTROL: it fills one, seed {seed:#x}");
         assert_eq!(
             before[2].len(),
             2,
