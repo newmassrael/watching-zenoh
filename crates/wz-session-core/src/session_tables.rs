@@ -9371,7 +9371,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// [`Self::admit_reply`] of a reply that came from `member`, the member of the group whose
     /// face is at place `at` that sent it, by the id its JOIN gave; `None` where the engine
-    /// names none, and the tag its records are handed under, 0 for a link's peer. A get narrowed to one
+    /// names none, and the tag of its node there, 0 for a link's peer. A get narrowed to one
     /// node (`Self::admit_answers_only_of`) takes only that member's replies.
     #[cfg(feature = "storage-profile")]
     pub fn admit_reply_from(
@@ -9394,7 +9394,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: PendingGetHandle,
         answers: GetKind,
         at: usize,
-        (member, sender): (Option<&[u8]>, u64),
+        (member, node): (Option<&[u8]>, u64),
         reply: &crate::reply_sink::ReplyRef<'_>,
         taken: &mut Option<Reserved<RowCall<PendingGet<F, P>>>>,
     ) -> ReplyAdmitted<RowCall<PendingGet<F, P>>> {
@@ -9413,7 +9413,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         else {
             return match self.narrow_get_of(handle) {
                 Some(get) if answers == GetKind::Query => {
-                    self.admit_reply_placed(get, answers, at, (member, sender), reply, taken)
+                    self.admit_reply_placed(get, answers, at, (member, node), reply, taken)
                 }
                 _ => ReplyAdmitted::Dropped,
             };
@@ -9446,8 +9446,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 // end, behind those that wait already ([`Self::take_waiting`]).
                 let its = member
                     .zip(reply.sample_node())
-                    .map(|(member, node)| crate::peer_target::names_node(node, member));
-                let after_loss = row.passes_loss(at, sender, its);
+                    .map(|(member, of)| crate::peer_target::names_node(of, member));
+                let after_loss = row.passes_loss(at, node, its);
                 if <F::Latch as RowLatch>::OTHER_THREADS {
                     let mut place = match taken.take() {
                         Some(Reserved::Call(call)) => {
@@ -9589,14 +9589,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "storage-profile")]
     #[cold]
     #[inline(never)]
-    pub fn miss_replies(&mut self, at: usize, member: Option<&[u8]>, node: u64, alone: bool) {
+    pub fn miss_replies(&mut self, at: usize, member: Option<&[u8]>, node: u64) {
         let mut cursor = 0;
         while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
             if !row.owes_from(at, node) || !row.answered_by(member) {
                 continue;
             }
             if let Some(row) = self.kept_pending_get_mut(handle) {
-                row.lose_reply(at, node, alone);
+                row.lose_reply(at, node);
             }
         }
     }

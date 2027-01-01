@@ -2780,6 +2780,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.group.as_ref().and_then(|group| group.notes.sender())
     }
 
+    /// The tag of the node that sent the records handed under `sender`, which a get keeps what each node
+    /// of a group owes and lost by; 0 for a link's peer and for one of no tag, which may owe as any of its
+    /// group does.
+    #[cfg(all(feature = "group", feature = "query"))]
+    fn node_of(&self, sender: u64) -> u64 {
+        let group = self.group.as_ref();
+        group
+            .and_then(|group| group.notes.node_tag(sender))
+            .unwrap_or(0)
+    }
+
     /// How the answers to the session's requests name them where the record being handed came from:
     /// as the session drew their ids on a link, and in the session's own names on a group, whose
     /// members hear the answers to each other's too (`RequestNames`).
@@ -2976,24 +2987,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let at = self.records.face.at();
         #[cfg(wz_group_senders)]
         let named = self.sender();
-        // One of no node's tag may owe as any of its group does.
         #[cfg(feature = "group")]
-        let node = self
-            .group
-            .as_ref()
-            .and_then(|group| group.notes.node_tag(sender));
-        #[cfg(feature = "group")]
-        let sender = node.unwrap_or(0);
+        let node = self.node_of(sender);
+        #[cfg(not(feature = "group"))]
+        let node = sender;
         self.under_hold(|core| {
             #[cfg(wz_group_senders)]
             let member = named.as_ref().map(|zid| zid.as_slice_apart());
             #[cfg(not(wz_group_senders))]
             let member = None;
-            #[cfg(all(feature = "group", feature = "query"))]
-            let alone = core.faces.tag_beside(at, sender, None).is_none();
-            #[cfg(not(all(feature = "group", feature = "query")))]
-            let alone = true;
-            tables_mut(&mut core.app).miss_replies(at, member, sender, alone);
+            tables_mut(&mut core.app).miss_replies(at, member, node);
         });
     }
 
@@ -4112,11 +4115,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     if unasked {
                         drop(held);
                     } else {
+                        #[cfg(all(feature = "group", feature = "advanced"))]
+                        let node = self.node_of(record.sender());
                         self.engine.hand_reply(
                             held,
                             face,
                             #[cfg(wz_group_senders)]
                             sender,
+                            #[cfg(all(feature = "group", feature = "advanced"))]
+                            node,
                             #[cfg(feature = "group")]
                             names,
                             #[cfg(wz_leaves_answers)]

@@ -6742,7 +6742,7 @@ fn a_loss_is_told_by_a_reply_whether_it_waited_or_not() {
     let running = passed(&mut tables);
     // SAFETY: the tables are not moved while a call runs, here and below.
     assert_eq!(unsafe { running.row() }.after_loss(), none, "CONTROL");
-    tables.miss_replies(ASKED_AT, None, 0, true);
+    tables.miss_replies(ASKED_AT, None, 0);
     for _ in 0..2 {
         assert!(matches!(admit(&mut tables), ReplyAdmitted::Held));
     }
@@ -6768,7 +6768,7 @@ fn a_loss_is_told_by_a_reply_whether_it_waited_or_not() {
     }
     let any = LostBefore::OfAny;
     assert_eq!(said, [any, none], "the one after the loss alone");
-    tables.miss_replies(ASKED_AT, None, 0, true);
+    tables.miss_replies(ASKED_AT, None, 0);
     for after in [any, none] {
         let call = passed(&mut tables);
         // SAFETY: as above.
@@ -7517,9 +7517,8 @@ fn a_get_is_told_of_a_reply_lost_by_a_face_that_owes_it() {
 }
 
 /// What one member of a group lost is told with that one's next reply, of its node alone, and with no
-/// other's. From the first reply on that is of another node than the member that sends it, or where the
-/// one that lost stands at another address too, it is told with the next of anyone's, and what was lost
-/// before that first one again. One no reply came after is told at the get's end as one that may have been
+/// other's. From the first reply on that is of another node than the member that sends it, it is
+/// told with the next of anyone's, and what was lost before that first one again. One no reply came after is told at the get's end as one that may have been
 /// the last. Turned red by a loss of one member told with another's reply (`GetRow::lose_reply`), by one
 /// kept apart though a member answers for others (`GetRow::passes_loss`), or by an end that forgets it
 /// (`GetRow::joins_losses`).
@@ -7564,7 +7563,7 @@ fn what_one_member_lost_is_told_with_its_next_reply_alone() {
     let mut tables = keys_open(latched_tables());
     let get = begin(&mut tables);
     assert_eq!(answer(&mut tables, get, OTHER, Some(2)), Nothing, "CONTROL");
-    tables.miss_replies(ASKED_AT, None, LOSES, true);
+    tables.miss_replies(ASKED_AT, None, LOSES);
     assert_eq!(
         answer(&mut tables, get, OTHER, Some(2)),
         Nothing,
@@ -7577,14 +7576,8 @@ fn what_one_member_lost_is_told_with_its_next_reply_alone() {
         "told once"
     );
     // One that says nothing of whose it is names no node the loss is of.
-    tables.miss_replies(ASKED_AT, None, LOSES, true);
+    tables.miss_replies(ASKED_AT, None, LOSES);
     assert_eq!(answer(&mut tables, get, LOSES, None), OfAny);
-    tables.miss_replies(ASKED_AT, None, LOSES, false);
-    assert_eq!(
-        answer(&mut tables, get, OTHER, Some(2)),
-        OfAny,
-        "it stands twice"
-    );
     assert_eq!(
         answer(&mut tables, get, OTHER, Some(9)),
         OfAny,
@@ -7595,7 +7588,7 @@ fn what_one_member_lost_is_told_with_its_next_reply_alone() {
         Nothing,
         "and once"
     );
-    tables.miss_replies(ASKED_AT, None, LOSES, true);
+    tables.miss_replies(ASKED_AT, None, LOSES);
     assert_eq!(
         answer(&mut tables, get, OTHER, Some(2)),
         OfAny,
@@ -7605,7 +7598,7 @@ fn what_one_member_lost_is_told_with_its_next_reply_alone() {
     for (followed, ends) in [(true, ShortOf::HOLED_EARLIER), (false, ShortOf::HOLED)] {
         let mut tables = keys_open(latched_tables());
         let get = begin(&mut tables);
-        tables.miss_replies(ASKED_AT, None, LOSES, true);
+        tables.miss_replies(ASKED_AT, None, LOSES);
         if followed {
             assert_eq!(answer(&mut tables, get, LOSES, Some(1)), OfResponder);
         }
@@ -7648,10 +7641,10 @@ fn each_get_a_face_owes_is_told_of_messages_it_lost() {
         (begin(2, ASKED_AT + 1), ASKED_AT + 1),
         (begin(3, ASKED_AT), ASKED_AT),
     ];
-    tables.miss_replies(ASKED_AT, None, 0, true);
+    tables.miss_replies(ASKED_AT, None, 0);
     let told = gets.map(|(get, at)| {
         assert_eq!(tables.answer_leg(get, at), Some(LegEnded::Over));
-        tables.miss_replies(at, None, 0, true);
+        tables.miss_replies(at, None, 0);
         let claim = tables.take_ended_gets().expect("the get ended");
         let taken = tables
             .taken_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
@@ -7697,7 +7690,7 @@ fn a_members_loss_cuts_the_gets_it_owes_alone() {
         tables.end_member(get, ASKED_AT, ENDS);
         assert_eq!(tables.answer_leg(get, ASKED_AT), Some(LegEnded::Owed));
         let after = begin(&mut tables, 2, &[ENDS, OWES, COMES]);
-        tables.miss_replies(ASKED_AT, None, loses, true);
+        tables.miss_replies(ASKED_AT, None, loses);
         let cut = [get, after].map(|get| {
             let row = tables.kept_pending_get(get).expect("the get stands");
             row.over() == GetFate::Holed

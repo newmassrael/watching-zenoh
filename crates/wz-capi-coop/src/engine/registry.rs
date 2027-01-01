@@ -503,7 +503,7 @@ pub(super) type Reserved<Abi> = wz_session_core::session_tables::Reserved<
 >;
 
 /// Admit `reply`, come from the face at place `at` (and `from` the member of the group there, where
-/// the engine names the member a group's reply came from, and the tag of its records, 0 for a link's
+/// the engine names the member a group's reply came from, and the tag of its node, 0 for a link's
 /// peer), to the get `get` names, of the kind
 /// `answers`, under the tables' key gate where that is a query, the get's standing, that face's
 /// leg, its gate and its consolidation (`SessionTables::admit_reply`, the one admission): the call
@@ -621,7 +621,7 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
     pub(super) fn admit(
         &mut self,
         #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
-        tag: u64,
+        node: u64,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
         #[cfg(wz_leaves_answers)] taken: &mut Option<Reserved<Abi>>,
     ) -> wz_session_core::session_tables::ReplyAdmitted<GetCall<Abi>> {
@@ -640,7 +640,7 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
             get,
             GetKind::Query,
             self.at,
-            (member, tag),
+            (member, node),
             reply,
             #[cfg(wz_leaves_answers)]
             taken,

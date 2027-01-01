@@ -64,7 +64,7 @@ impl GroupDebt {
     const AGAIN: u32 = 1 << 30;
     /// Where one more than the group's place starts, above the Finals.
     const PAST_SHIFT: u32 = 16;
-    /// The upper half of each word of the group's bits says what was lost of the members of the lower.
+    /// The upper half of each word of the group's bits says what was lost of the nodes of the lower.
     const MARKS: u32 = 1 << 15;
     /// The Finals, below that.
     const FINALS: u32 = Self::MARKS - 1;
@@ -268,26 +268,26 @@ fn marks_at(groups: &[u32], at: usize) -> bool {
     (groups.get(debt_of(groups, at))).is_some_and(|debt| GroupDebt(*debt).marks())
 }
 
-/// Whether the member tagged `sender` of the group at place `at` stands in a row the marks of that took the
-/// bit of: one that came after the get was asked.
+/// Whether the marks of the group at place `at` took the bit of the node tagged `node`: one that came
+/// after the get was asked.
 #[cfg(feature = "session-multicast")]
-fn is_past_marks(groups: &[u32], at: usize, sender: u64) -> bool {
-    member_bit(sender) & MARKED != 0
+fn is_past_marks(groups: &[u32], at: usize, node: u64) -> bool {
+    member_bit(node) & MARKED != 0
         && marks_at(groups, at)
-        && member_word(groups, at, sender) < groups.len()
+        && member_word(groups, at, node) < groups.len()
 }
 
-/// The mark of the member tagged `sender` of the group at place `at`, and its word; `None` where none is
+/// The mark of the node tagged `node` of the group at place `at`, and its word; `None` where none is
 /// kept of it.
 #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
 #[cold]
 #[inline(never)]
-fn mark_of(groups: &mut [u32], at: usize, sender: u64) -> Option<(&mut u32, u32)> {
-    let bit = member_bit(sender);
+fn mark_of(groups: &mut [u32], at: usize, node: u64) -> Option<(&mut u32, u32)> {
+    let bit = member_bit(node);
     if bit & MARKED != 0 || !marks_at(groups, at) {
         return None;
     }
-    let word = member_word(groups, at, sender);
+    let word = member_word(groups, at, node);
     Some((groups.get_mut(word)?, bit << MARK_SHIFT))
 }
 
@@ -888,14 +888,14 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
     }
 
     #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
-    fn lose_of(&mut self, at: usize, sender: u64) -> bool {
-        let mark = mark_of(rows_of_mut(&mut self.groups), at, sender);
+    fn lose_of(&mut self, at: usize, node: u64) -> bool {
+        let mark = mark_of(rows_of_mut(&mut self.groups), at, node);
         mark.map(|(bits, mark)| *bits |= mark).is_some()
     }
 
     #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
-    fn take_loss_of(&mut self, at: usize, sender: u64) -> bool {
-        let Some((bits, mark)) = mark_of(rows_of_mut(&mut self.groups), at, sender) else {
+    fn take_loss_of(&mut self, at: usize, node: u64) -> bool {
+        let Some((bits, mark)) = mark_of(rows_of_mut(&mut self.groups), at, node) else {
             return false;
         };
         let lost = *bits & mark != 0;

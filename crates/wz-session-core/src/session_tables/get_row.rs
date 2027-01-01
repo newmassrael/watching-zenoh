@@ -806,32 +806,31 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
     }
 
     /// A reply of the standing get was lost, or a message that may have been one, of the face at place `at`
-    /// or of the member of a group there tagged `sender`, with the session held. Kept as that member's alone
-    /// where the get keeps such apart and its node stands nowhere else there (`alone`): one that says what
-    /// follows from another address may say it under another tag.
+    /// or of the node of a group there tagged `node`, with the session held. Kept as that node's alone where
+    /// the get keeps such apart.
     #[cfg(feature = "storage-profile")]
-    pub(super) fn lose_reply(&mut self, at: usize, sender: u64, alone: bool)
+    pub(super) fn lose_reply(&mut self, at: usize, node: u64)
     where
         L: crate::get_legs::LegColumn,
     {
         #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
-        let apart = MAY_TELL_CUT && alone && self.owed.lose_of(at, sender);
+        let apart = MAY_TELL_CUT && self.owed.lose_of(at, node);
         #[cfg(not(all(feature = "session-multicast", feature = "reply-loss-marks")))]
         let apart = {
-            let _ = (at, sender, alone);
+            let _ = (at, node);
             false
         };
         self.cut_for(GetFate::Holed, apart);
     }
 
-    /// A reply that came from the face at place `at`, or from the member of a group there tagged `sender`, is
+    /// A reply that came from the face at place `at`, or from the node of a group there tagged `node`, is
     /// let through, with the session held: what was lost before it ([`Self::lose_reply`]), which no later
     /// one is told. `is_its` says whether its sample is of the member's own node, where it says of whose.
     ///
     /// From the first that is of another node on, what one member loses may be of any node's, and is kept
     /// apart no more: what was lost before is told again with that one.
     #[cfg(feature = "storage-profile")]
-    pub(super) fn passes_loss(&mut self, at: usize, sender: u64, is_its: Option<bool>) -> LostBefore
+    pub(super) fn passes_loss(&mut self, at: usize, node: u64, is_its: Option<bool>) -> LostBefore
     where
         L: crate::get_legs::LegColumn,
     {
@@ -839,11 +838,11 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         let (joined, of_its) = {
             let lost = self.replies.has(ShortOf::HOLED.0);
             let ended = is_its == Some(false) && self.owed.end_marks(at).is_some();
-            (ended && lost, lost && self.owed.take_loss_of(at, sender))
+            (ended && lost, lost && self.owed.take_loss_of(at, node))
         };
         #[cfg(not(all(feature = "session-multicast", feature = "reply-loss-marks")))]
         let (joined, of_its) = {
-            let _ = (at, sender);
+            let _ = (at, node);
             (false, false)
         };
         #[cfg(feature = "reply-loss-marks")]
