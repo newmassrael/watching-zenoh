@@ -4884,6 +4884,9 @@ pub(crate) struct Takes {
     /// The walks the one loop of calls (`Session::make_calls`) took up, one for each producer's
     /// walk however many pins and calls it made.
     pub(crate) hand_outs: core::sync::atomic::AtomicUsize,
+    /// Those of them that entered a delivery, of the atomics a model counts its points by: a point a
+    /// thread may stand at inside one, whose own words are none.
+    pub(crate) hand_outs_in: crate::atomic::AtomicUsize,
     /// The walks of the table for the matching listeners owed a verdict (`Session::pin_walk`).
     pub(crate) verdict_pins: core::sync::atomic::AtomicUsize,
     /// The reads that found the one link holding input it had already taken from its stack, and

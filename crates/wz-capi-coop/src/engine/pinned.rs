@@ -917,6 +917,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.takes.hand_outs.fetch_add(1, Ordering::Relaxed);
         // A read a callback makes reads nothing, so no record is handed out inside another's call.
         self.deliveries.within(|| {
+            #[cfg(test)]
+            self.takes.hand_outs_in.fetch_add(1, Ordering::Relaxed);
             let mut left = CallsLeft {
                 session: self,
                 calls,

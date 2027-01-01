@@ -637,6 +637,22 @@ fn on_scene<A: Act>(sim: &Sim, over: Over, act: A) -> A::Out {
         up(sim, &engine, || ());
         engine
     } else {
+        #[cfg(all(
+            feature = "app-transport",
+            feature = "lease-beside-read",
+            feature = "local-subscriber"
+        ))]
+        {
+            // Its put asks the session's own subscribers too, of which the scene has none.
+            let policy = super::super::delivering_locally(&config);
+            sim.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+                .expect("the session opens")
+        }
+        #[cfg(not(all(
+            feature = "app-transport",
+            feature = "lease-beside-read",
+            feature = "local-subscriber"
+        )))]
         sim.open_ip(config)
     };
     let scene = scene(router, engine, |engine| sim.rest(engine));
