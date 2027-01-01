@@ -2538,25 +2538,7 @@ fn a_value_put_as_a_group_returns_goes_behind_the_tokens_its_node_holds() {
             }
             turns.for_ms(2_000);
 
-            let mut said = Vec::new();
-            for (from, datagram) in &network.datagrams.lock().unwrap()[sent..] {
-                if *from != 2 {
-                    continue;
-                }
-                if read_join(datagram).is_some() {
-                    said.push("join".to_owned());
-                }
-                walk_datagram(datagram, |message| match message {
-                    Some(NetworkMessage::Push(_)) => said.push("value".to_owned()),
-                    Some(NetworkMessage::Declare(declare)) => {
-                        if let DeclareVariantIn::CodecZenohDeclToken(token) = &declare.body {
-                            let (_, key) = id_and_suffix(&token.keyexpr.body);
-                            said.extend(key.map(str::to_owned));
-                        }
-                    }
-                    _ => {}
-                });
-            }
+            let said = said_since(&network, sent);
             let at = |what: &str| said.iter().position(|said| said == what);
             let value = at("value").expect("the values leave");
             assert!(
@@ -2581,6 +2563,105 @@ fn a_value_put_as_a_group_returns_goes_behind_the_tokens_its_node_holds() {
     });
 }
 
+/// What member 2 of `network` said past the first `sent` datagrams, in order: a JOIN as `join`, a value as
+/// `value`, a get as `get`, and a token by its key.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+fn said_since(network: &Network, sent: usize) -> Vec<String> {
+    let mut said = Vec::new();
+    for (from, datagram) in &network.datagrams.lock().unwrap()[sent..] {
+        if *from != 2 {
+            continue;
+        }
+        if read_join(datagram).is_some() {
+            said.push("join".to_owned());
+        }
+        walk_datagram(datagram, |message| match message {
+            Some(NetworkMessage::Push(_)) => said.push("value".to_owned()),
+            Some(NetworkMessage::Request(_)) => said.push("get".to_owned()),
+            Some(NetworkMessage::Declare(declare)) => {
+                if let DeclareVariantIn::CodecZenohDeclToken(token) = &declare.body {
+                    let (_, key) = id_and_suffix(&token.keyexpr.body);
+                    said.extend(key.map(str::to_owned));
+                }
+            }
+            _ => {}
+        });
+    }
+    said
+}
+
+/// A node that holds a token on each of `KEYS`, back in its group and met again by the member that stayed,
+/// whose socket took its JOINs alone so far: that member, the node, and how many datagrams were sent as
+/// it left. Each declares first what `declares` has it.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+fn back_with_its_tokens_owed<const N: usize>(
+    turns: &Turns,
+    network: &Arc<Network>,
+    keys: [&str; N],
+    declares: impl FnOnce(&WorldMember, &EngineHold<WorldMember>),
+) -> ([EngineHold<WorldMember>; 2], usize) {
+    use std::sync::atomic::AtomicBool;
+
+    use super::group_stack::Fate;
+
+    let [stays, node] = [1, 2].map(|member| {
+        let mut config = member_config(member, GROUP).under(rejoined_after(10));
+        config.tx_queue.wait_before_drop_us = 10_000;
+        (turns.open(network, member, config)).expect("the member joins")
+    });
+    declares(&stays, &node);
+    for key in keys {
+        says(&node, key);
+    }
+    turns.for_ms(OPENING_MS);
+    let sent = network.datagrams.lock().unwrap().len();
+    let came = Arc::new(AtomicBool::new(false));
+    node.takes.after_bring_up.set(Box::new({
+        let came = Arc::clone(&came);
+        move || came.store(true, Ordering::SeqCst)
+    }));
+    let room = Arc::downgrade(network);
+    *network.fate.lock().unwrap() = Some(Box::new(move |from, _| {
+        if let Some(network) = room.upgrade().filter(|_| from == 2) {
+            network.full.lock().unwrap().push(2);
+        }
+        Fate::Carried
+    }));
+    network.cut(2);
+    turns.until("the node to join again", || came.load(Ordering::SeqCst));
+    turns.for_ms(OPENING_MS);
+    ([stays, node], sent)
+}
+
+/// Have the socket of member 2 of `network` take every datagram from here on.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+fn has_room_again(network: &Network) {
+    *network.fate.lock().unwrap() = None;
+    network.full.lock().unwrap().clear();
+    network.writable(2);
+}
+
 /// A get a node makes as its group comes back says the tokens that node holds itself, and goes behind
 /// them: the socket that took nothing behind the JOIN takes datagrams again as the get is made, and the
 /// step that would say them may be its caller's. The CONTROL is the get that leaves. Turned red by a get
@@ -2596,14 +2677,11 @@ fn a_value_put_as_a_group_returns_goes_behind_the_tokens_its_node_holds() {
 ))]
 #[test]
 fn a_get_made_as_a_group_returns_says_the_tokens_its_node_holds_first() {
-    use std::sync::atomic::AtomicBool;
     use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
     use wz_session_core::locality::Locality;
     use wz_session_core::qos::CongestionControl;
     use wz_session_core::query_options::QueryOptions;
     use wz_session_core::reply_sink::ReplyRef;
-
-    use super::group_stack::{Fate, WorldMember};
 
     const KEYS: [&str; 3] = ["demo/alive/1", "demo/alive/2", "demo/alive/3"];
     /// More rounds than a get that finds room at once goes.
@@ -2623,35 +2701,10 @@ fn a_get_made_as_a_group_returns_says_the_tokens_its_node_holds_first() {
         let turns = Turns::new(seed);
         turns.spend_idle_waits();
         let network = Arc::new(Network::default());
-        let [hears, node] = [1, 2].map(|member| {
-            let config = member_config(member, GROUP).under(rejoined_after(10));
-            (turns.open(&network, member, config)).expect("the member joins")
-        });
-        for key in KEYS {
-            says(&node, key);
-        }
-        turns.for_ms(OPENING_MS);
-        let sent = network.datagrams.lock().unwrap().len();
-        let came = Arc::new(AtomicBool::new(false));
-        node.takes.after_bring_up.set(Box::new({
-            let came = Arc::clone(&came);
-            move || came.store(true, Ordering::SeqCst)
-        }));
-        let room = Arc::downgrade(&network);
-        *network.fate.lock().unwrap() = Some(Box::new(move |from, _| {
-            if let Some(network) = room.upgrade().filter(|_| from == 2) {
-                network.full.lock().unwrap().push(2);
-            }
-            Fate::Carried
-        }));
-        network.cut(2);
-        turns.until("the node to join again", || came.load(Ordering::SeqCst));
-        // It meets the other member again, so the group is asked.
-        turns.for_ms(OPENING_MS);
-        *network.fate.lock().unwrap() = None;
-        network.full.lock().unwrap().clear();
-        network.writable(2);
-        goes_round(ROUNDS, EngineHold::downgrade(&node));
+        let (sessions, sent) = back_with_its_tokens_owed(&turns, &network, KEYS, |_, _| {});
+        has_room_again(&network);
+        let node = &sessions[1];
+        goes_round(ROUNDS, EngineHold::downgrade(node));
         let mut opts = QueryOptions::get().with_congestion_control(CongestionControl::Block);
         opts.allowed_destination = Locality::Remote;
         opts.timeout_ms = 1_000;
@@ -2661,26 +2714,108 @@ fn a_get_made_as_a_group_returns_says_the_tokens_its_node_holds_first() {
             ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
         );
         assert_eq!(issued, Ok(1), "CONTROL: it leaves, seed {seed:#x}");
-        let mut said = Vec::new();
-        for (from, datagram) in &network.datagrams.lock().unwrap()[sent..] {
-            if *from != 2 {
-                continue;
-            }
-            walk_datagram(datagram, |message| match message {
-                Some(NetworkMessage::Request(_)) => said.push("get".to_owned()),
-                Some(NetworkMessage::Declare(declare)) => {
-                    if let DeclareVariantIn::CodecZenohDeclToken(token) = &declare.body {
-                        let (_, key) = id_and_suffix(&token.keyexpr.body);
-                        said.extend(key.map(str::to_owned));
-                    }
-                }
-                _ => {}
-            });
-        }
+        let mut said = said_since(&network, sent);
+        said.retain(|said| said != "join");
         let expected = ["demo/alive/1", "demo/alive/2", "demo/alive/3", "get"];
         assert_eq!(said, expected, "seed {seed:#x}");
-        for session in [hears, node] {
+        for session in sessions {
             SessionDrive::close(&*session);
+        }
+    });
+}
+
+/// A value a subscriber's callback puts as its node's group comes back waits for no room, so it says the
+/// tokens that node holds itself and goes behind them where the socket takes them, and is given up where
+/// it does not. One laid down ahead of it, whose caller was told it went, leaves behind the tokens in both.
+/// The CONTROL is the callback that runs. Turned red by a put that waits for none and leaves the tokens to
+/// the group's step (`Session::group_leg`), and by one laid down that is dropped with it
+/// (`GroupTx::send_laid`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+#[test]
+fn a_value_a_callback_puts_as_a_group_returns_goes_behind_the_tokens_its_node_holds() {
+    use std::sync::atomic::AtomicBool;
+    use wz_capi_port::SubscriberSink;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::sink::SampleRef;
+
+    const KEYS: [&str; 3] = ["demo/alive/1", "demo/alive/2", "demo/alive/3"];
+    const VALUE: &str = "demo/value";
+    const TELLS: &str = "demo/tells";
+
+    fn put(session: &WorldMember, key: &str, value: u8) {
+        let options = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(CongestionControl::Drop);
+        let _ = session.publish_on_wire_all(key, &WireKey::literal(), &[value], &options);
+    }
+    each_seed(|seed| {
+        for room in [true, false] {
+            let case = format!("room {room}, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            turns.spend_idle_waits();
+            let network = Arc::new(Network::default());
+            let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let told = Arc::new(AtomicBool::new(false));
+            let (sessions, sent) =
+                back_with_its_tokens_owed(&turns, &network, KEYS, |stays, node| {
+                    let into = Arc::clone(&heard);
+                    let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().extend_from_slice(sample.payload);
+                    });
+                    let ask = ListenerAsk::subscriber(Locality::Any, sink);
+                    (stays.declare_entity_on_wire(VALUE, WireKey::literal(), None, ask))
+                        .expect("a session with ids left declares");
+                    let (told, network) = (Arc::clone(&told), Arc::clone(&network));
+                    let session = EngineHold::downgrade(node);
+                    let sink = SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        if room {
+                            has_room_again(&network);
+                        }
+                        put(&session.upgrade().expect("it is open"), VALUE, 1);
+                        told.store(true, Ordering::SeqCst);
+                    });
+                    let ask = ListenerAsk::subscriber(Locality::Any, sink);
+                    (node.declare_entity_on_wire(TELLS, WireKey::literal(), None, ask))
+                        .expect("a session with ids left declares");
+                });
+            let [stays, node] = &sessions;
+            let lays = cfg!(all(feature = "threads", wz_lays_on_groups));
+            #[cfg(all(feature = "threads", wz_lays_on_groups))]
+            {
+                let node: &WorldMember = node;
+                let laid = node.holding_the_group_place_as_its_read(|| {
+                    std::thread::scope(|threads| {
+                        threads.spawn(|| put(node, VALUE, 0));
+                    });
+                });
+                assert!(laid.is_some(), "{case}");
+            }
+            put(stays, TELLS, 0);
+            turns.turn();
+            turns.turn();
+            assert!(told.load(Ordering::SeqCst), "CONTROL: {case}");
+            has_room_again(&network);
+            turns.for_ms(OPENING_MS);
+            let said = said_since(&network, sent);
+            let value = said.iter().position(|said| said == "value");
+            let ahead = said[..value.unwrap_or(said.len())].iter();
+            let ahead = ahead.map(String::as_str).filter(|said| *said != "join");
+            assert!(ahead.eq(KEYS), "{said:?}: {case}");
+            let expected = [(0, lays), (1, room)].into_iter().filter(|(_, goes)| *goes);
+            let expected: Vec<u8> = expected.map(|(value, _)| value).collect();
+            assert_eq!(*heard.lock().unwrap(), expected, "{said:?}: {case}");
+            for session in sessions {
+                SessionDrive::close(&*session);
+            }
         }
     });
 }
