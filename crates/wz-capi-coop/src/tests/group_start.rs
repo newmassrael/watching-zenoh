@@ -27,7 +27,7 @@ use wz_session_core::wireexpr_resolve::id_and_suffix;
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP, TURN_MS};
 use super::group_wire::{
-    asks_what_stands, beacon, beacon_at, hand_in, hand_in_from, walk_datagram,
+    asks_what_stands, beacon, beacon_at, hand_in, hand_in_from, says_behind_a_join, walk_datagram,
 };
 use super::sim::{each_seed, Sim};
 use super::{rejoined_after, CatchAll};
@@ -2209,11 +2209,13 @@ fn said_unasked(network: &Network, member: u8, key: &str) -> usize {
 /// there again, whether or not its subscriber asked for history. Where what it says first is lost, a token
 /// told gone meanwhile is told there again behind its next beacon; none is ever told there twice, nor
 /// left told gone while its node holds it. Each is told so as well where the node hears nothing of the
-/// watcher once it is back, as one that asks for nothing would have it: an ask of the watcher answered
-/// makes up for what the node does not say. The CONTROL is a node started again under its id with no token,
+/// watcher once it is back, and there the node says each of itself behind a JOIN that is heard, which is
+/// all one is told that asks for nothing and reads no life in a JOIN: the watcher's own ask, and the life
+/// the JOIN says, make up for it. The CONTROL is a node started again under its id with no token,
 /// whose tokens of before are told gone, once each. Turned red by a join that says no token
-/// (`Groups::ask_group`), or by tokens said behind the first JOIN alone
-/// (`GroupNotes::say_tokens_owed`). Run under each seed of `SEEDS`.
+/// (`Groups::ask_group`), by tokens said behind the first JOIN alone (`GroupTx::say_tokens`), or by a
+/// number heard last of the life before that is not the next one's first (`sn::JoinBegins`). Run under
+/// each seed of `SEEDS`.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_node_whose_link_went_and_came_leaves_no_token_it_holds_told_gone() {
@@ -2255,6 +2257,7 @@ fn a_node_whose_link_went_and_came_leaves_no_token_it_holds_told_gone() {
             assert_eq!(taken(), [[true], [true]], "CONTROL: {case}");
             let unheard: &[(u8, u8)] = if asks_lost { &[(1, 2)] } else { &[] };
             network.unheard.lock().unwrap().extend_from_slice(unheard);
+            let mut heard_from = 0;
 
             if let Some(first) = holds {
                 network.cut_off.lock().unwrap().push(2);
@@ -2267,9 +2270,13 @@ fn a_node_whose_link_went_and_came_leaves_no_token_it_holds_told_gone() {
                 if first == First::Lost {
                     network.unheard.lock().unwrap().push((2, 1));
                 }
+                heard_from = network.datagrams.lock().unwrap().len();
                 network.cut_off.lock().unwrap().clear();
                 turns.for_ms(LOST_MS);
                 *network.unheard.lock().unwrap() = unheard.to_vec();
+                if first == First::Lost {
+                    heard_from = network.datagrams.lock().unwrap().len();
+                }
                 assert_eq!(network.joins_of(2), 2, "CONTROL: it joined again, {case}");
             } else {
                 // It says no word of its going, as one killed says none.
@@ -2298,6 +2305,14 @@ fn a_node_whose_link_went_and_came_leaves_no_token_it_holds_told_gone() {
                 }
                 if holds.is_some() && away_ms > LEASE_MS {
                     assert_eq!(told, [true, false, true], "{case}");
+                }
+            }
+            if holds.is_some() && asks_lost {
+                let sent = network.datagrams.lock().unwrap();
+                for key in KEYS {
+                    let of_it = sent[heard_from..].iter().filter(|(from, _)| *from == 2);
+                    let says = says_behind_a_join(of_it.map(|(_, sent)| &sent[..]), key);
+                    assert!(says, "{key} to one that asks for none, {case}");
                 }
             }
             SessionDrive::close(&*node);

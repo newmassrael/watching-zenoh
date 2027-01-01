@@ -1608,10 +1608,12 @@ fn a_link_laid_again_keeps_the_members_session_and_its_peers() {
 /// going on, and says its tokens again of itself: its peer is told none of them gone with the address it
 /// left. Where what it says first is lost, with its JOIN or without, one told gone meanwhile is told there
 /// again behind its next beacon, and none is told there twice. It is so too where the member hears nothing
-/// of its peer from then on, whose ask for the tokens would make up for a word the member does not say.
-/// The CONTROLs are the one join of the member, and the address its peer knows it by. Turned red by a link laid again that owes no token
+/// of its peer from then on, and there it says each of itself behind a JOIN that is heard, which is all one
+/// is told that asks for nothing and reads no life in a JOIN. The CONTROLs are the one join of the member,
+/// and the address its peer knows it by. Turned red by a link laid again that owes no token
 /// (`GroupNotes::owe_tokens`). Run under each seed of `SEEDS`.
 #[cfg(all(
+    feature = "app-transport",
     feature = "connectivity",
     feature = "interest-answer",
     feature = "liveliness",
@@ -1631,6 +1633,7 @@ fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
     use wz_codecs::wire_const;
     use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 
+    use super::group_wire::says_behind_a_join;
     use super::sim::{each_seed, Carried, SESSION_HOST};
 
     const KEYS: [&str; 2] = ["demo/node/one", "demo/node/two"];
@@ -1668,6 +1671,8 @@ fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
             let now = Arc::clone(&loses);
             let deaf = Arc::new(AtomicBool::new(false));
             let hears_none = Arc::clone(&deaf);
+            let heard: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+            let hears = Arc::clone(&heard);
             sim.carry_by(move |from, bytes| {
                 if hears_none.load(Relaxed) && from.ip() == other {
                     return Carried::Lost;
@@ -1678,11 +1683,14 @@ fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
                     ALL_BUT_JOINS => !join,
                     _ => false,
                 };
-                if lost && from.ip() == SESSION_HOST {
-                    Carried::Lost
-                } else {
-                    Carried::Once
+                if from.ip() != SESSION_HOST {
+                    return Carried::Once;
                 }
+                if lost {
+                    return Carried::Lost;
+                }
+                hears.lock().unwrap().push(bytes.to_vec());
+                Carried::Once
             });
             turns(1_000);
             let told = KEYS.map(|key| {
@@ -1708,6 +1716,7 @@ fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
             loses.store(ALL, Relaxed);
             turns(300);
             loses.store(first, Relaxed);
+            heard.lock().unwrap().clear();
             lan.lays_again.store(true, Relaxed);
             lan.moved.store(true, Relaxed);
             sim.relay(SESSION_HOST, LAID_AGAIN_ON);
@@ -1726,6 +1735,13 @@ fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
                 } else {
                     let there: &[_] = &[Put, Delete, Put];
                     assert!(told == [Put] || told == there, "{case}: {told:?}");
+                }
+            }
+            if asks_lost {
+                let heard = heard.lock().unwrap();
+                for key in KEYS {
+                    let says = says_behind_a_join(heard.iter().map(Vec::as_slice), key);
+                    assert!(says, "{key} to one that asks for none, {case}");
                 }
             }
             assert_eq!(lan.joins.load(Relaxed), 1, "CONTROL: one join, {case}");
