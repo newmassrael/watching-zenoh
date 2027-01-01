@@ -7678,13 +7678,6 @@ impl<
         Some((table.row_tagged(sender)?, table))
     }
 
-    /// The row of the member whose records are handed under the tag `sender`, with the table it is of.
-    // Out of line: each word about a member reads it by this one lookup.
-    #[inline(never)]
-    fn member_of(&self, sender: u64) -> Option<(usize, &MemberTable)> {
-        member_row(sender).zip(self.member_table())
-    }
-
     /// The group's member table, where a join seated one.
     fn member_table(&self) -> Option<&MemberTable> {
         // SAFETY: as `Self::tell_member`'s: under the session's lock, and nothing but words shared
@@ -11708,5 +11701,34 @@ mod group_row_tests {
             None,
             "CONTROL: the dial role's place names no group"
         );
+    }
+}
+
+/// A row of a member table of the released forms, whose members' chains lie in the group's Router.
+#[cfg(all(
+    test,
+    target_pointer_width = "64",
+    not(feature = "router"),
+    not(feature = "routing-namespace")
+))]
+mod member_row_tests {
+    use super::*;
+
+    type Row = wz_session_core::member_row::RowWithChains<Cell<u64>, (), MemberToldColumn>;
+    type Table<const ROWS: usize> = wz_session_core::multicast_dispatch::MulticastDispatcher<
+        ROWS,
+        wz_session_core::table_growth::FixedTable,
+        Row,
+    >;
+
+    /// A member takes no more of a session than the row a group held before its node was one machine:
+    /// every table holds as many as the build admits, members or none. Turned red by a field of the row's
+    /// own beside what its id and role leave room for (`MemberNotes`), or by the machine itself kept in
+    /// the row and not what it holds (`wz_session_core::member_node`).
+    #[test]
+    fn a_members_row_takes_no_more_than_it_did() {
+        const HELD: usize = 328;
+        let row = core::mem::size_of::<Table<2>>() - core::mem::size_of::<Table<1>>();
+        assert!(row <= HELD, "a row takes {row} bytes");
     }
 }

@@ -90,8 +90,6 @@ use crate::form::{lock_ranked, RankedGuard, StateGuard};
 use super::plan::{self, Draft, PlanSlot};
 #[cfg(feature = "group")]
 use wz_session_core::member_duty::{Duty, NodeDuties};
-#[cfg(all(feature = "group", feature = "liveliness"))]
-use wz_session_core::multicast_dispatch::TokenAct;
 #[cfg(any(
     wz_plans,
     wz_owes_answers,

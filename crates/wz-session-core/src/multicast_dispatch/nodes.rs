@@ -136,14 +136,14 @@ impl<W: MemberRow> PeerSlot<W> {
     /// The numbers held of the node at the row's address: `None` where it admitted none.
     fn numbers(&self) -> Option<Numbers> {
         let heard = self.rx.gates().last_reliable()?;
-        let stated = self.rx.noted();
+        let stated = self.rx.noted().stated();
         Some(Numbers { heard, stated })
     }
 
     /// The row's gates and what its JOIN stated back to `held`.
     fn goes_back_to(&mut self, held: Numbers) {
         self.rx.gates().go_back(held.heard);
-        self.rx.note(held.stated);
+        self.rx.noted_mut().stated = held.stated.to_ne_bytes();
     }
 }
 
@@ -735,10 +735,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         #[cfg(feature = "group-key-form")]
         if let Some(slot) = self.peers.get(row) {
             if missed {
-                slot.list.missed();
+                slot.list().missed();
             }
             if doubted || met.outcome == JoinOutcome::Admitted {
-                slot.list.begins(next == 0, qos_next_sns.is_some());
+                slot.list().begins(next == 0, qos_next_sns.is_some());
             }
         }
         #[cfg(feature = "group-key-form")]
@@ -814,7 +814,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     fn holes(&self, row: usize, now_ms: u64) -> NodeDuties {
         #[cfg(feature = "group-key-form")]
         if let Some(slot) = self.peers.get(row) {
-            slot.list.missed();
+            slot.list().missed();
         }
         self.home_at(row).map_or(NodeDuties::NONE, |home| {
             self.give(home, now_ms, NodeEvent::Bare(GroupMemberEvent::NodeHole))
@@ -956,7 +956,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         met.judged = if reads { slot.gated(row, head) } else { stale };
         #[cfg(feature = "group-key-form")]
         if met.judged.skips() {
-            slot.list.missed();
+            slot.list().missed();
         }
         met
     }
@@ -1070,7 +1070,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if let Some(slot) = (self.row_tagged(sender)).and_then(|row| self.peers.get(row)) {
             // Of one whose numbers go unread it says nothing of what was missed.
             if !self.doubts(slot) {
-                slot.list.missed();
+                slot.list().missed();
             }
         }
         self.given(
@@ -1083,7 +1083,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// Whether the numbers `slot`'s member names keys by go unread for want of what shows whose they are.
     #[cfg(feature = "group-key-form")]
     fn doubts(&self, slot: &PeerSlot<W>) -> bool {
-        cfg!(wz_hears_lists) && self.key_list.is_some() && slot.list.is_doubted()
+        cfg!(wz_hears_lists) && self.key_list.is_some() && slot.list().is_doubted()
     }
 
     /// What the node of the tag `sender` said by the number of a key it is not known to have said was
@@ -1095,7 +1095,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let Some(slot) = (self.row_tagged(sender)).and_then(|row| self.peers.get(row)) else {
             return;
         };
-        let first = slot.list.drops_number();
+        let first = slot.list().drops_number();
         if let Some(src) = slot.src.filter(|_| first) {
             crate::diag_warn!(
                 "group member {src}: node {} sends by a number it names a key by in this node's list \
@@ -1125,7 +1125,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn asks_keys_of_all(&self) -> bool {
         #[cfg(feature = "group-key-form")]
         let asks = (self.peers.iter())
-            .any(|slot| slot.stands() && self.doubts(slot) && slot.list.is_mute());
+            .any(|slot| slot.stands() && self.doubts(slot) && slot.list().is_mute());
         #[cfg(not(feature = "group-key-form"))]
         let asks = false;
         asks
@@ -1136,7 +1136,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn keys_asked(&self) {
         #[cfg(feature = "group-key-form")]
         for slot in self.peers.iter() {
-            slot.list.asked();
+            slot.list().asked();
         }
     }
 
@@ -1146,7 +1146,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn keys_told(&self, sender: u64) {
         if let Some(home) = self.home_tagged(sender) {
             self.rows_of(home)
-                .for_each(|(_, slot)| slot.list.heard_whole());
+                .for_each(|(_, slot)| slot.list().heard_whole());
         }
     }
 
@@ -1334,7 +1334,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 asks: due.1,
                 states: states.fold(0, |held, state| held | 1 << state as u8),
                 former: node.is_some_and(MemberNode::doubts_former),
-                stated: slot.rx.noted().into(),
+                stated: slot.rx.noted().stated().into(),
                 next: (0..=u8::MAX.into()).find(admits).filter(|_| slot.stands()),
             }
         })

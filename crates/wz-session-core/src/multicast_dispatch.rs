@@ -4756,7 +4756,7 @@ mod tests {
         let d = doubted();
         d.keys_asked();
         let row = d.peers.get(0).expect("its row");
-        row.list.hears(Evidence::Declared);
+        row.list().hears(Evidence::Declared);
         d.keys_told(d.sender_at(0));
         assert!(!reads(&d) && !d.asks_keys(), "for its life");
     }
