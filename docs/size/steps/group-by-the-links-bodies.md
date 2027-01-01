@@ -285,3 +285,104 @@ the bodies above, so a switch would give back no more than these.
 | `session_actions.rs` | done in the send half: `advertise`, `send_unframed`, the stage `OfGroup` | the sender's |
 | `DirectSink::retract_member` | called as today | the declarations' |
 | `app_link_table.rs`, `app_transport.rs`, `app_link.rs` | not changed; `parse_group_locator` keeps its signature | the application link's |
+
+## 7. Read again on 2027-01-01: what the group grew since 0.2.0
+
+Section 1 read the group before the features it has gained since. This section reads it again, as the
+design of the first replacement that answers the size growth against 0.2.0
+([release-growth.md](release-growth.md), R4). It adds no target to section 1 and no row to the register.
+
+Forms differ and are never added across: sections 1 to 6 are the api image. The symbols of 7.2 and 7.3
+are the delivered Linux MT library, 0.2.0 (92d19565c3) against b02cb8c61ec. Step 2's bytes (7.4) are
+the Windows verdict image. Nothing here was built for this section.
+
+### 7.1 zenoh-pico's token knowledge
+
+Section 2 leaves out how zenoh-pico knows a member's tokens, which the group's node machine decides in
+wz. The bodies are shared with unicast links; bytes are symbols of the zenoh-pico control library of the
+MT build.
+
+| file:lines | body | B | what it does |
+|---|---|---:|---|
+| `interest.c`:365-431 | `_z_interest_process_declares` | 851 | a declaration kept by its number, handed to the matching Interests |
+| `interest.c`:433-506 | `_z_interest_process_undeclares` | 627 | the reverse |
+| `interest.c`:508-522 | `_z_interest_process_declare_final` | 261 | the end of an answer handed on |
+| `interest.c`:531-573 | `_z_interest_process_interest` | 628 | the peer's Interest answered |
+| `interest.c`:575-595 | `_z_interest_peer_disconnected` | 283 | each local Interest told a peer is gone |
+| `interest.c`:597-638 | `_z_interest_replay_declare` | 395 | a new Interest told what is kept |
+| `liveliness.c`:37-73 | `_z_liveliness_process_remote_token_declare` | 674 | a token kept in one map by its number alone |
+| `liveliness.c`:76-101 | `_z_liveliness_process_remote_token_undeclare` | 382 | removed and told |
+
+It asks nothing of whether a node is the same life, and keys a token by its number and not by its member,
+which wz does not copy. The push of a session's own declarations (`interest.c`:194-201) is to a unicast
+peer alone.
+
+### 7.2 By job, the delivered MT library
+
+Symbols named for the group, each given to one job by its name; a body inlined into a caller counts
+there. `declare::remote`, `table_view` and `KeyMeets` serve links too and are left out (15,176 B at
+0.2.0, 16,598 B at the tip). A line of "other" is what no job matched.
+
+| job | 0.2.0 = bound | tip | grown | what takes it back |
+|---|---:|---:|---:|---|
+| receive, members, lease | 30,593 | 41,207 | +10,614 | the receive half of step 2 (api 9,253 to 2,390) |
+| keep-alive, JOIN, turn, life | 21,004 | 31,150 | +10,146 | the receive half of step 2 (api "turn" 3,757 to 200) |
+| open and close | 10,072 | 13,064 | +2,992 | the record part of step 2, and step 4 |
+| send | 12,231 | 19,723 | +7,492 | none: the send half of step 2 is on main already |
+| declarations, replies, events, asks | 24,932 | 28,551 | +3,619 | step 3 |
+| sockets | 9,279 | 14,759 | +5,480 | none: the group follows its interface, which 0.2.0 did not |
+| locator | 1,789 | 1,819 | +30 | step 5 |
+| JOIN codec | 210 | 210 | 0 | |
+| other | 24,281 | 30,072 | +5,791 | not read |
+| **all** | **134,391** | **180,555** | **+46,164** | |
+
+### 7.3 The old bodies left
+
+Names the group's node machine deletes (register row `group-node-machine`, branch
+`group-step2-code-b-1231` at 4f134802f35): `NodeDebt`, `AskAgain`, `began_again` and `first_to_lapse`
+have no definition, field or use left; the definitions still found by `resumes`, `takes_back` and
+`ask_tokens_again` are other types' and free functions. Two small judgements stay in the table beside
+the machine, in `multicast_dispatch/nodes.rs`: `judge_head` judges a frame from an address the node was
+not met at last without the machine, and `node_due_ms` drops a due ask where members are not scoped.
+
+What the steps of section 4 still delete, as read in the tip's MT library (before step 2 moves any of
+them):
+
+| step | bodies | B |
+|---|---|---:|
+| 2, receive half | `GroupStep::read_one` 8,990, `Session::step_group` 8,979, `group_step` 2,011, `group_turn` 880, `GroupRow`, `GroupPump`, `GroupRows`, `StepReads`, `SessionFsmMulticast` | 25,221 |
+| 3 | `LendTx`, `tell_group`, `StageReplies`, `GroupNotes`, `MemberAnswer`, `next_group_member` | 19,820 |
+| 4 | `Session::settle_groups` | 3,532 |
+| 5 | `parse_group_locator` | 1,323 |
+| **left** | | **49,896** |
+
+### 7.4 The node machine's bytes
+
+The register row `group-node-machine` states none. Two tables of the Windows verdict image, each over
+its own base:
+
+| base to tip | generated machine | dispatcher | `declare::remote` and tables | capi | total |
+|---|---:|---:|---:|---:|---:|
+| 7a1752918dd to 0f8973759a1 (first step) | +20,399 | +12,043 | +7,129 | | +38,828 |
+| fa3be043208 to cca0e45622d (the latest read) | +17,570 | +922 | +5,532 | -8,876 | +16,883 |
+
+The first total is the ship text of that step, the second the sum of the symbols that moved; the
+columns leave out `.rdata` and what is in none of them. No named deletion pays the latest +16,883 B.
+
+### 7.5 What this says of the condition
+
+The bound is each job's 0.2.0 value. By 7.2 the group is 46,164 B over it before the node machine, and
+by 7.3 the steps left delete 49,896 B, so they would have to be replaced by at most 3,732 B. In the api
+image their replacements are set at about a fifth of what they delete, which would be about 10,000 B
+here. **So the group's replacement alone is not expected to reach 0.2.0**, and the node machine adds
+what 7.4 says on top. This is arithmetic over symbols of two forms, not a measured build. What is over
+is what 0.2.0 did not have: a node followed over its addresses, a life judged by a machine, an interface
+followed.
+
+### 7.6 Order and owners
+
+The node machine (step 2 of the group-knowledge design, register row `group-node-machine`) lands first.
+The receive half of step 2 here comes after it and moves the reading into the link's receive; it calls
+`MulticastDispatcher::meet_join_*` and `judge_head` as the "kind's own half" of section 3.1 and judges no
+life itself. Steps 3 to 5 follow. No step leaves its old path beside the new one.
+
