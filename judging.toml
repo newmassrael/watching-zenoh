@@ -1,0 +1,12 @@
+value = "41c4e6ce487772c33cd29342628e517f0917a394"
+at = 1798825269
+
+[[prefixes]]
+items = [5371]
+verdict = "fail"
+said = "pre-push: refused by: held_counts.py"
+
+[[prefixes.units]]
+name = "pre-push"
+state = "fail"
+tail = ["pre-push: [gate 1p] a gate above did not pass this push, so what it changes was NOT", "compiled: that is asked once they pass.", "pre-push: the hook took 128 s, its gates side by side: held_counts.py 122 s, host_test_rule_gate 117 s, deterministic_test_layer_gate 114 s, retired_script_gate 105 s, merge_keeps_parents_gate.py 13 s, wz_fmt_landed 9 s, wz_home_path_range ...", "pre-push: 1 gate(s) above refused this push; each printed its own", "[gate N] reason before it was recorded.", "pre-push: refused by: held_counts.py"]
