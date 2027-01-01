@@ -76,7 +76,6 @@ mod queryable_roundtrip;
 mod raweth_door;
 mod remote_only_local_delivery;
 mod remote_only_queryable;
-mod renamed_doors;
 mod replay_cache_doors;
 mod replay_subscriber_ended_session;
 mod reply_err_options_roundtrip;

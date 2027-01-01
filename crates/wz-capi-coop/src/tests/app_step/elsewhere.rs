@@ -54,6 +54,10 @@ fn world_of(
         READ_MS,
     );
     world.peer_limits = limits;
+    // In a run of the model checker the faces go to the run's own owners, and to the process's
+    // in any other test.
+    #[cfg(all(wz_owners, feature = "threads", feature = "model"))]
+    super::super::sim::owned_in_the_search(&world.subject.engine);
     for _ in 0..peers {
         world.joins(None);
     }
@@ -185,7 +189,13 @@ fn puts_held_for_the_drive_thread_are_said_with_their_link() {
     feature = "model",
     wz_close_hands_on,
     wz_face_places,
-    wz_place_waits
+    wz_place_waits,
+    // What `Session::holding_the_send_place_of` is built in.
+    any(
+        all(feature = "query", feature = "queryable"),
+        all(wz_joins_apart, feature = "connectivity"),
+        all(feature = "told-link-facts", feature = "session-extqos")
+    )
 ))]
 #[test]
 fn puts_of_a_link_lost_under_a_held_place_as_its_session_closes_are_said() {
@@ -193,54 +203,60 @@ fn puts_of_a_link_lost_under_a_held_place_as_its_session_closes_are_said() {
     use wz_host_sync::Parker;
 
     for congestion in BOTH {
-        let (world, _) = world(STREAM_AT, 1);
-        for nth in 0..3_u8 {
-            assert!(puts(&world, congestion, &[nth; 100]), "put {nth}");
-        }
-        let engine: &Engine = &world.subject.engine;
-        let at = (0..4).find(|&at| engine.holding_the_send_place_of(at, || ()).is_some());
-        let at = at.expect("the peer's link");
-        link_goes(&world);
-        let [looks, looked, closes] = [(); 3].map(|()| Arc::<Parker>::default());
-        let met = Arc::new(Mutex::new(None));
-        (engine.takes.before_ended_look).set(Box::new({
-            let (looks, closes, met) = (Arc::clone(&looks), Arc::clone(&closes), Arc::clone(&met));
-            move || {
-                looks.unpark();
-                closes.park();
-                *met.lock().unwrap() = Some(());
+        wz_host_sync::model::simulate(move || {
+            #[cfg(wz_owners)]
+            super::super::sim::search_owners();
+            wz_host_sync::model::in_one_order();
+            let (world, _) = world(STREAM_AT, 1);
+            for nth in 0..3_u8 {
+                assert!(puts(&world, congestion, &[nth; 100]), "put {nth}");
             }
-        }));
-        warnings::keep();
-        let said = std::thread::scope(|threads| {
-            let holds = threads.spawn(|| {
-                warnings::keep();
-                looks.park();
-                let held = engine.holding_the_send_place_of(at, || {
-                    let closing = threads.spawn(|| {
-                        warnings::keep();
-                        wz_capi_port::SessionDrive::close(engine);
-                        warnings::never_left(100, false)
+            let engine: &Engine = &world.subject.engine;
+            let at = (0..4).find(|&at| engine.holding_the_send_place_of(at, || ()).is_some());
+            let at = at.expect("the peer's link");
+            link_goes(&world);
+            let [looks, looked, closes] = [(); 3].map(|()| Arc::<Parker>::default());
+            let met = Arc::new(Mutex::new(None));
+            (engine.takes.before_ended_look).set(Box::new({
+                let (looks, closes, met) =
+                    (Arc::clone(&looks), Arc::clone(&closes), Arc::clone(&met));
+                move || {
+                    looks.unpark();
+                    closes.park();
+                    *met.lock().unwrap() = Some(());
+                }
+            }));
+            warnings::keep();
+            let said = wz_host_sync::model::scope(|threads| {
+                let holds = threads.spawn(|| {
+                    warnings::keep();
+                    looks.park();
+                    let held = engine.holding_the_send_place_of(at, || {
+                        let closing = threads.spawn(|| {
+                            warnings::keep();
+                            wz_capi_port::SessionDrive::close(engine);
+                            warnings::never_left(100, false)
+                        });
+                        while !engine.is_closing() {
+                            Parker::new().park_timeout_ns(1);
+                        }
+                        closes.unpark();
+                        looked.park();
+                        closing
                     });
-                    while !engine.is_closing() {
-                        std::thread::yield_now();
-                    }
-                    closes.unpark();
-                    looked.park();
-                    closing
+                    (
+                        held.expect("the link's place"),
+                        warnings::never_left(100, false),
+                    )
                 });
-                (
-                    held.expect("the link's place"),
-                    warnings::never_left(100, false),
-                )
+                let _ = world.subject.step();
+                looked.unpark();
+                let (closing, said) = holds.join();
+                said + closing.join()
             });
-            let _ = world.subject.step();
-            looked.unpark();
-            let (closing, said) = holds.join().expect("the holder ends");
-            said + closing.join().expect("the close ends")
+            assert!(met.lock().unwrap().is_some(), "CONTROL: {congestion:?}");
+            assert_eq!(said + warnings::never_left(100, false), 3, "{congestion:?}");
         });
-        assert!(met.lock().unwrap().is_some(), "CONTROL: {congestion:?}");
-        assert_eq!(said + warnings::never_left(100, false), 3, "{congestion:?}");
     }
 }
 
