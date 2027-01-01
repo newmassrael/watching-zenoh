@@ -1,188 +1,167 @@
 ---------------------------- MODULE WaitingReads ----------------------------
-\* Who sleeps on what the links bring while the threads that read them wait inside callbacks: each such
-\* thread, an owner, holds the link whose record called its program, and the call waits for the room of
-\* that link's peer (crates/wz-capi-coop/src/engine/reply_lacks_room.rs; Session::read_on and
-\* read_links_on in engine/direct.rs; OwnerPool::mark_here and none_left_to_read in engine/owners.rs).
-\* A waiting owner reads on what no other thread is left to read, hands none of it over, and sleeps on
-\* what it read to its end.
+\* Who sleeps on what a session's links bring while the threads that read them wait inside callbacks:
+\* each such thread keeps the links it reads, and a call it makes from one waits for the room of that
+\* link's peer (crates/wz-capi-coop/src/engine/reply_lacks_room.rs; Session::read_on and read_links_on
+\* in engine/direct.rs; OwnerPool::mark_here and shed in engine/owners.rs). The session's seat keeps
+\* every link no owner was given. An owner that waits gives the seat every link but that of its call; a
+\* waiting thread reads on what it keeps, hands none of it over, and sleeps on what it read to its end.
 \*
-\* A link nobody reads and nobody sleeps on stands still for as long as the calls last, whatever its
-\* peer sends: the lost wake-up of a condition tested in one thread and made true by another, which a
-\* flag each raises before it reads the other's rules out (Dijkstra's store before load, "Solution of a
-\* problem in concurrent programming control", CACM 8(9), 1965). Here the flag is the mark, and the last
-\* owner to raise it answers for every link. A sleep so named needs no look at the clock.
+\* A link whose reader sleeps on others stands still for as long as the call lasts, whatever its peer
+\* sends: the lost wake-up of a condition tested in one thread and made true by another. It is ruled out
+\* by the order of an event count (Reed and Kanodia, "Synchronization with eventcounts and sequencers",
+\* CACM 22(2), 1979): the seat takes note of the count before it asks which links it keeps, the owner
+\* moves the count after the links are the seat's, and the seat sleeps only where the count stood. A
+\* sleep so named needs no look at the clock.
 \*
 \* What it keeps:
-\*   Watched   where every owner sleeps in a call, each link is one some sleep is named by.
+\*   Watched   the sleep of a thread is named by every link the thread keeps.
 \* Each constant that is a part of the protocol can be switched off, and TLC must then find a
 \* violation.
 \*
 \* Taken as given:
 \*   A sleep on a link ends once the link holds input, whenever it came (a wait of the stack's that is
 \*     level-triggered).
-\*   An owner that waits in no call reads every link of an owner that does.
-\*   What gives a link lets go of its read before it says so, under the lock the marks are made under.
-\*   No owner ends while its links have none other: a pool lets one go that holds no link.
+\*   A thread that waits in no call reads every link it keeps.
+\*   The seat gives a link in a turn of its own, under the lock an owner gives its links back under.
 EXTENDS Naturals
 
 CONSTANTS
-    None,           \* no owner and no link
-    Owners,         \* the threads that read the links
-    Links,          \* the links they read, of whatever session
-    MarksFirst,     \* an owner says that it waits before it asks whether every owner does
-    LastReadsAll,   \* one that finds every owner waiting reads every link
-    NamesRead,      \* what it read to its end it sleeps on
-    OwnAlways,      \* whatever the others do, it reads the link its call came from
-    GiveRings,      \* a link given to the owners has those that wait look again
-    First           \* the links they read from the start; the others are given later
+    None,           \* no link
+    Seat,           \* the thread that reads the links no owner was given
+    Owners,         \* the threads links are given to
+    Links,          \* the links of the session
+    ShedsOthers,    \* an owner that waits gives the seat every link but that of its call
+    ShedRings,      \* the seat, where it waits, is told of the links given back to it
+    SeatReadsAll,   \* a waiting seat reads every link it keeps
+    NamesRead,      \* what a wait read to its end it sleeps on
+    OwnAlways       \* a wait reads the link its call came from
 
 VARIABLES
-    pc,       \* where each owner is
+    pc,       \* where each thread is
     from,     \* the link whose record called its program
-    marked,   \* whether it said that it waits
-    all,      \* whether it found every owner waiting
     left,     \* the links it has yet to read on this round
     named,    \* the links its sleep is named by
-    at,       \* the link it reads now beside its own
     rung,     \* whether it was told to look again since it asked
-    given,    \* the links the owners were given
-    held,     \* who holds each link's read
+    keeps,    \* the thread that keeps each link
     input     \* whether each link holds what nobody read
 
-vars == <<pc, from, marked, all, left, named, at, rung, given, held, input>>
+vars == <<pc, from, left, named, rung, keeps, input>>
+
+Threads == {Seat} \cup Owners
 
 Init ==
-    /\ pc = [o \in Owners |-> "reads"]
-    /\ from = [o \in Owners |-> None]
-    /\ marked = [o \in Owners |-> FALSE]
-    /\ all = [o \in Owners |-> FALSE]
-    /\ left = [o \in Owners |-> {}]
-    /\ named = [o \in Owners |-> {}]
-    /\ at = [o \in Owners |-> None]
-    /\ rung = [o \in Owners |-> FALSE]
-    /\ given = First
-    /\ held = [l \in Links |-> None]
+    /\ pc = [t \in Threads |-> "reads"]
+    /\ from = [t \in Threads |-> None]
+    /\ left = [t \in Threads |-> {}]
+    /\ named = [t \in Threads |-> {}]
+    /\ rung = [t \in Threads |-> FALSE]
+    /\ keeps = [l \in Links |-> Seat]
     /\ input = [l \in Links |-> FALSE]
 
-Go(o, to) == pc' = [pc EXCEPT ![o] = to]
+Go(t, to) == pc' = [pc EXCEPT ![t] = to]
 
 -----------------------------------------------------------------------------
 \* A peer sends.
 Comes(l) ==
-    /\ l \in given /\ ~input[l]
+    /\ ~input[l]
     /\ input' = [input EXCEPT ![l] = TRUE]
-    /\ UNCHANGED <<pc, from, marked, all, left, named, at, rung, given, held>>
+    /\ UNCHANGED <<pc, from, left, named, rung, keeps>>
 
-\* The session gives the owners a link more, a peer it admitted: whoever of them waits looks again.
-Gives(l) ==
-    /\ l \notin given
-    /\ given' = given \cup {l}
-    /\ pc' = [o \in Owners |-> IF GiveRings /\ pc[o] = "sleeps" THEN "asks" ELSE pc[o]]
-    /\ rung' = [o \in Owners |->
-                   IF GiveRings /\ marked[o] /\ pc[o] # "sleeps" THEN TRUE ELSE rung[o]]
-    /\ UNCHANGED <<from, marked, all, left, named, at, held, input>>
+\* The seat, in no call, gives a link to an owner that gave none back in the call it is in.
+Gives(l, o) ==
+    /\ pc[Seat] = "reads" /\ keeps[l] = Seat /\ pc[o] \in {"reads", "sheds"}
+    /\ keeps' = [keeps EXCEPT ![l] = o]
+    /\ UNCHANGED <<pc, from, left, named, rung, input>>
 
-\* An owner in no call reads a link nobody holds.
-Reads(o, l) ==
-    /\ pc[o] = "reads" /\ l \in given /\ held[l] = None /\ input[l]
+\* A thread in no call reads a link it keeps.
+Reads(t, l) ==
+    /\ pc[t] = "reads" /\ keeps[l] = t /\ input[l]
     /\ input' = [input EXCEPT ![l] = FALSE]
-    /\ UNCHANGED <<pc, from, marked, all, left, named, at, rung, given, held>>
+    /\ UNCHANGED <<pc, from, left, named, rung, keeps>>
 
 \* What it read calls the program, whose call finds no room.
-Calls(o, l) ==
-    /\ pc[o] = "reads" /\ l \in given /\ held[l] = None
-    /\ held' = [held EXCEPT ![l] = o]
-    /\ from' = [from EXCEPT ![o] = l]
-    /\ Go(o, IF MarksFirst THEN "marks" ELSE "asks")
-    /\ UNCHANGED <<marked, all, left, named, at, rung, given, input>>
+Calls(t, l) ==
+    /\ pc[t] = "reads" /\ keeps[l] = t
+    /\ from' = [from EXCEPT ![t] = l]
+    /\ Go(t, IF t = Seat THEN "asks" ELSE "sheds")
+    /\ UNCHANGED <<left, named, rung, keeps, input>>
 
-Marks(o) ==
-    /\ pc[o] = "marks"
-    /\ marked' = [marked EXCEPT ![o] = TRUE]
-    /\ Go(o, IF MarksFirst THEN "asks" ELSE "begins")
-    /\ UNCHANGED <<from, all, left, named, at, rung, given, held, input>>
+\* An owner that waits gives the seat its other links, and then says so.
+Sheds(o) ==
+    /\ pc[o] = "sheds"
+    /\ keeps' = [l \in Links |->
+                    IF ShedsOthers /\ keeps[l] = o /\ l # from[o] THEN Seat ELSE keeps[l]]
+    /\ Go(o, "rings")
+    /\ UNCHANGED <<from, left, named, rung, input>>
 
-Asks(o) ==
-    /\ pc[o] = "asks"
-    /\ all' = [all EXCEPT ![o] = \A p \in Owners \ {o} : marked[p]]
-    /\ rung' = [rung EXCEPT ![o] = FALSE]
-    /\ Go(o, IF marked[o] THEN "begins" ELSE "marks")
-    /\ UNCHANGED <<from, marked, left, named, at, given, held, input>>
+\* An owner in no call gives the seat every link: another session is to be served.
+Leaves(o) ==
+    /\ pc[o] = "reads" /\ \E l \in Links : keeps[l] = o
+    /\ keeps' = [l \in Links |-> IF keeps[l] = o THEN Seat ELSE keeps[l]]
+    /\ Go(o, "rings")
+    /\ UNCHANGED <<from, left, named, rung, input>>
 
-Begins(o) ==
-    /\ pc[o] = "begins"
-    /\ left' = [left EXCEPT ![o] =
-                    (IF all[o] /\ LastReadsAll THEN given \ {from[o]} ELSE {})
-                      \cup (IF OwnAlways THEN {from[o]} ELSE {})]
-    /\ named' = [named EXCEPT ![o] = {}]
-    /\ Go(o, "looks")
-    /\ UNCHANGED <<from, marked, all, at, rung, given, held, input>>
+Rings(o) ==
+    /\ pc[o] = "rings"
+    /\ pc' = [pc EXCEPT ![o] = IF from[o] = None THEN "reads" ELSE "asks",
+                        ![Seat] = IF ShedRings /\ @ = "sleeps" THEN "asks" ELSE @]
+    /\ rung' = [rung EXCEPT ![Seat] =
+                    IF ShedRings /\ pc[Seat] \in {"asks", "looks"} THEN TRUE ELSE @]
+    /\ UNCHANGED <<from, left, named, keeps, input>>
 
-Names(o, l) == named' = [named EXCEPT ![o] = IF NamesRead THEN @ \cup {l} ELSE @]
+Asks(t) ==
+    /\ pc[t] = "asks"
+    /\ rung' = [rung EXCEPT ![t] = FALSE]
+    /\ left' = [left EXCEPT ![t] =
+                    (IF t = Seat /\ SeatReadsAll
+                       THEN {l \in Links : keeps[l] = t} \ {from[t]} ELSE {})
+                      \cup (IF OwnAlways THEN {from[t]} ELSE {})]
+    /\ named' = [named EXCEPT ![t] = {}]
+    /\ Go(t, "looks")
+    /\ UNCHANGED <<from, keeps, input>>
 
-\* The link of its own call it holds already.
-ReadsOwn(o) ==
-    /\ pc[o] = "looks" /\ from[o] \in left[o]
-    /\ input' = [input EXCEPT ![from[o]] = FALSE]
-    /\ left' = [left EXCEPT ![o] = @ \ {from[o]}]
-    /\ Names(o, from[o])
-    /\ UNCHANGED <<pc, from, marked, all, at, rung, given, held>>
-
-\* Any other it takes for the look, and one another owner holds it leaves to that one, by whose sleep
-\* it is named: that owner waits too, and holds the link of its own call or reads this one now.
-Takes(o, l) ==
-    /\ pc[o] = "looks" /\ l \in left[o] /\ l # from[o]
-    /\ left' = [left EXCEPT ![o] = @ \ {l}]
-    /\ IF held[l] = None
-         THEN /\ held' = [held EXCEPT ![l] = o]
-              /\ at' = [at EXCEPT ![o] = l]
-              /\ Go(o, "reads on")
-         ELSE UNCHANGED <<pc, at, held>>
-    /\ UNCHANGED <<from, marked, all, named, rung, given, input>>
-
-ReadsOn(o) ==
-    /\ pc[o] = "reads on"
-    /\ input' = [input EXCEPT ![at[o]] = FALSE]
-    /\ held' = [held EXCEPT ![at[o]] = None]
-    /\ Names(o, at[o])
-    /\ at' = [at EXCEPT ![o] = None]
-    /\ Go(o, "looks")
-    /\ UNCHANGED <<from, marked, all, left, rung, given>>
+ReadsOn(t, l) ==
+    /\ pc[t] = "looks" /\ l \in left[t]
+    /\ input' = [input EXCEPT ![l] = FALSE]
+    /\ left' = [left EXCEPT ![t] = @ \ {l}]
+    /\ named' = [named EXCEPT ![t] = IF NamesRead THEN @ \cup {l} ELSE @]
+    /\ UNCHANGED <<pc, from, rung, keeps>>
 
 \* It sleeps on what it named, and not at all where it was told to look again since it asked.
-Sleeps(o) ==
-    /\ pc[o] = "looks" /\ left[o] = {}
-    /\ Go(o, IF rung[o] THEN "asks" ELSE "sleeps")
-    /\ UNCHANGED <<from, marked, all, left, named, at, rung, given, held, input>>
+Sleeps(t) ==
+    /\ pc[t] = "looks" /\ left[t] = {}
+    /\ Go(t, IF rung[t] THEN "asks" ELSE "sleeps")
+    /\ UNCHANGED <<from, left, named, rung, keeps, input>>
 
 \* Input came on a link its sleep is named by.
-Wakes(o) ==
-    /\ pc[o] = "sleeps" /\ \E l \in named[o] : input[l]
-    /\ Go(o, "asks")
-    /\ UNCHANGED <<from, marked, all, left, named, at, rung, given, held, input>>
+Wakes(t) ==
+    /\ pc[t] = "sleeps" /\ \E l \in named[t] : input[l]
+    /\ Go(t, "asks")
+    /\ UNCHANGED <<from, left, named, rung, keeps, input>>
 
-\* The peer of its own link made room: the call returns, and the owner reads again.
-Room(o) ==
-    /\ pc[o] = "sleeps"
-    /\ held' = [held EXCEPT ![from[o]] = None]
-    /\ from' = [from EXCEPT ![o] = None]
-    /\ marked' = [marked EXCEPT ![o] = FALSE]
-    /\ all' = [all EXCEPT ![o] = FALSE]
-    /\ named' = [named EXCEPT ![o] = {}]
-    /\ rung' = [rung EXCEPT ![o] = FALSE]
-    /\ Go(o, "reads")
-    /\ UNCHANGED <<left, at, given, input>>
+\* The peer of its own link made room: the call returns, and the thread reads again.
+Room(t) ==
+    /\ pc[t] = "sleeps"
+    /\ from' = [from EXCEPT ![t] = None]
+    /\ named' = [named EXCEPT ![t] = {}]
+    /\ rung' = [rung EXCEPT ![t] = FALSE]
+    /\ Go(t, "reads")
+    /\ UNCHANGED <<left, keeps, input>>
 
 Next ==
-    \/ \E l \in Links : Comes(l) \/ Gives(l)
+    \/ \E l \in Links : Comes(l)
     \/ \E o \in Owners :
-         \/ Marks(o) \/ Asks(o) \/ Begins(o) \/ ReadsOwn(o) \/ ReadsOn(o)
-         \/ Sleeps(o) \/ Wakes(o) \/ Room(o)
-         \/ \E l \in Links : Reads(o, l) \/ Calls(o, l) \/ Takes(o, l)
+         \/ Sheds(o) \/ Leaves(o) \/ Rings(o)
+         \/ \E l \in Links : Gives(l, o)
+    \/ \E t \in Threads :
+         \/ Asks(t) \/ Sleeps(t) \/ Wakes(t) \/ Room(t)
+         \/ \E l \in Links : Reads(t, l) \/ Calls(t, l) \/ ReadsOn(t, l)
 
 Spec == Init /\ [][Next]_vars
 
 -----------------------------------------------------------------------------
+\* Told of but in the step between an owner's give and its ring, which ends the seat's sleep.
 Watched ==
-    (\A o \in Owners : pc[o] = "sleeps") => (\A l \in given : \E o \in Owners : l \in named[o])
+    (\A o \in Owners : pc[o] # "rings") =>
+        \A l \in Links : pc[keeps[l]] = "sleeps" => l \in named[keeps[l]]
 =============================================================================

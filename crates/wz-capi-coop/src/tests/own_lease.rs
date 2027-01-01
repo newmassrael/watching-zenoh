@@ -295,6 +295,79 @@ fn a_callback_that_blocks_past_the_lease_leaves_every_peer_hearing_the_session()
     }
 }
 
+/// So in a session no owner of the process's pool serves, as where every one serves another: its callback
+/// runs in the read of its own seat, and a KeepAlive reaches each peer in every tick of it. The pool's one
+/// owner serves a session the world turns. CONTROL: the session gave no face to an owner, and the other's
+/// is one's. Turned red by a lease task made for a session with owners alone, or by one that waits for the
+/// seat (`Session::keep_alive_at`).
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "std"
+))]
+#[test]
+fn a_session_no_owner_serves_is_heard_through_its_callback() {
+    use super::listen::{host, world_client, world_listener_under};
+    use wz_session_core::policy::ConcurrentReads;
+
+    drawn_schedules(|sim| {
+        let (served, at) = world_listener_under(
+            sim,
+            host(8),
+            |config| config.lease_ms = 600_000,
+            |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_concurrent_reads(ConcurrentReads::On)
+                    .expect("the build's domain holds it");
+                policy
+            },
+        );
+        let served = sim.hand_team(served, 1);
+        let _client = world_client(sim, &at, 9, 0xd9);
+        let owned = |takes: &crate::engine::Takes| takes.faces_owned.load(Ordering::SeqCst);
+        sim.turns_until("CONTROL: the pool's owner serves a session", || {
+            owned(&served.takes) == 1
+        });
+        let nodes = two_nodes(sim);
+        let config = dialling_both(sim);
+        let mut policy = policy_of(&config, LeaseBesideRead::On, KeepAlivePace::Tick);
+        policy
+            .select_concurrent_reads(ConcurrentReads::On)
+            .expect("the build's domain holds it");
+        let engine = sim.open_under(config, policy);
+        engine.use_pool(served.pool());
+        assert_eq!(engine.faces_up(), 2);
+        sim.waits_sleep();
+        let over = Arc::<Parker>::default();
+        let ticks = Arc::<AtomicUsize>::default();
+        {
+            let clock = sim.clock();
+            let (over, ticks) = (over.clone(), ticks.clone());
+            subscribe(&engine, move || {
+                a_tick_passes(&clock);
+                for _ in 0..HELD_TICKS {
+                    let before = heard();
+                    a_tick_passes(&clock);
+                    turn_beside();
+                    let after = heard();
+                    let both = after[0] > before[0] && after[1] > before[1];
+                    ticks.fetch_add(usize::from(both), Ordering::SeqCst);
+                }
+                over.unpark();
+            });
+        }
+        nodes[0].push(KEY, b"1");
+        read_until(&engine, &over);
+        assert_eq!(ticks.load(Ordering::SeqCst), HELD_TICKS);
+        assert_eq!(owned(&engine.takes), 0, "CONTROL: read by its seat");
+        SessionDrive::close(&*engine);
+    });
+}
+
 /// A peer that died while the session's callback blocked is let go once the callback has returned,
 /// within one lease of it. CONTROL: the other peer, which spoke meanwhile, keeps its link, as what
 /// it said waits in the socket the read left. Turned red by a lease that starts over at the

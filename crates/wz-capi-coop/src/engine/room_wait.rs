@@ -3089,7 +3089,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> u64 {
         use super::direct::NextRead;
         #[cfg(wz_waits_beside)]
-        use super::direct::{ReadIn, ReadOf};
+        use super::direct::ReadIn;
         use wz_runtime_coop::session_drive::{LinkWait, LOOK_US};
         let mut within_us = left_us;
         self.read_on(at, &mut |of, next| {
@@ -3097,10 +3097,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut open = |on| {
                 !is_given_again(on)
                     || match of {
-                        Some(ReadOf::Own(ReadIn::Link(row))) => held.hold(row),
-                        #[cfg(wz_holds_reads)]
-                        Some(of) => beside.hold(of),
-                        _ => false,
+                        Some(ReadIn::Link(row)) => held.hold(row),
+                        #[cfg(feature = "group")]
+                        Some(ReadIn::Group(at)) => beside.hold(at),
+                        None => false,
                     }
             };
             #[cfg(not(wz_waits_beside))]
@@ -3721,31 +3721,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// The most sockets of other sessions a wait that reads on holds at once: as many as one sleep names
-/// beside its bell. One past them is looked at after a look.
-#[cfg(all(wz_holds_reads, wz_owners))]
-const HELD_READS: usize = 7;
-
-/// What a wait that reads on holds beside the links of its own session (`HeldLinks`), from the look that
-/// named its input to the wait's end: what the session's groups receive by, and what the pool's other
-/// sessions read by, each such session held with it. An end of one meanwhile goes on, and the last
-/// holder closes the socket.
+/// What a wait that reads on holds beside the links of its session (`HeldLinks`), from the look that
+/// named its input to the wait's end: what the session's groups receive by, each by its place. An end of
+/// one meanwhile goes on, and the last holder closes the socket.
 #[cfg(wz_holds_reads)]
 struct HeldReads<'s, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
 {
-    /// The session whose groups are held; a build with no group holds nothing of it.
-    #[cfg(feature = "group")]
     of: &'s Session<L, C, Abi>,
-    #[cfg(not(feature = "group"))]
-    of: core::marker::PhantomData<&'s Session<L, C, Abi>>,
-    #[cfg(feature = "group")]
     groups: wz_session_core::handed::FaceSlots<{ crate::arena::FACE_SLOT_WORDS }>,
-    #[cfg(wz_owners)]
-    others: wz_session_core::bounded::BoundedVec<
-        (super::owners::Reach, super::direct::ReadIn),
-        HELD_READS,
-        wz_session_core::bounded::Static,
-    >,
 }
 
 #[cfg(wz_holds_reads)]
@@ -3754,45 +3737,21 @@ impl<'s, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 {
     /// Nothing yet, for a wait of the session `of`.
     const fn none(of: &'s Session<L, C, Abi>) -> Self {
-        #[cfg(not(feature = "group"))]
-        let of = {
-            let _ = of;
-            core::marker::PhantomData
-        };
         Self {
             of,
-            #[cfg(feature = "group")]
             groups: wz_session_core::handed::FaceSlots::none(0),
-            #[cfg(wz_owners)]
-            others: wz_session_core::bounded::BoundedVec::new_static(),
         }
     }
 
-    /// Hold what `of` names until this goes: whether it is held. A link of the wait's own session is
-    /// `HeldLinks`' to hold.
-    fn hold(&mut self, of: super::direct::ReadOf<'_>) -> bool {
-        #[cfg(feature = "group")]
-        use super::direct::ReadIn;
-        use super::direct::ReadOf;
-        match of {
-            #[cfg(feature = "group")]
-            ReadOf::Own(ReadIn::Group(at)) => {
-                if !self.groups.contains(at) {
-                    if !self.of.hold_read(ReadIn::Group(at)) {
-                        return false;
-                    }
-                    self.groups.insert(at);
-                }
-                true
+    /// Hold what the group at place `at` receives by until this goes: whether it is held.
+    fn hold(&mut self, at: usize) -> bool {
+        if !self.groups.contains(at) {
+            if !self.of.hold_read(at) {
+                return false;
             }
-            #[cfg(wz_owners)]
-            ReadOf::Other(reach, row) => {
-                self.others.len() < HELD_READS
-                    && reach.hold_read(row)
-                    && self.others.push((reach.clone(), row)).is_ok()
-            }
-            _ => false,
+            self.groups.insert(at);
         }
+        true
     }
 }
 
@@ -3801,17 +3760,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     for HeldReads<'_, L, C, Abi>
 {
     fn drop(&mut self) {
-        #[cfg(feature = "group")]
-        {
-            let mut from = 0;
-            while let Some(at) = self.groups.next_from(from) {
-                from = at.saturating_add(1);
-                (self.of).let_go_read(super::direct::ReadIn::Group(at));
-            }
-        }
-        #[cfg(wz_owners)]
-        for (reach, row) in self.others.iter() {
-            reach.let_go_read(*row);
+        let mut from = 0;
+        while let Some(at) = self.groups.next_from(from) {
+            from = at.saturating_add(1);
+            self.of.let_go_read(at);
         }
     }
 }

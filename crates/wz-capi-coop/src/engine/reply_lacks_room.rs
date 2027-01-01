@@ -190,7 +190,7 @@ where
     }
 
     /// Have the calling thread, the session's reader in a callback, wait with every link read meanwhile:
-    /// by another owner, which takes the links of the one whose turn this is, or by the wait itself
+    /// by the seat, which has the links of the owner whose turn this is back, or by the wait itself
     /// (`SendWait::reads_on`). `None` where neither would: the wait would hold the last of the receive
     /// buffers the session's links share, so no other link could read; or the build's links are read
     /// nowhere but in their steps and another link or group would go unread beside it.
@@ -201,10 +201,10 @@ where
         #[cfg(wz_owners)]
         let (mark, alone) = {
             use super::owners::Marking;
-            match self.pool().mark_here(READS_ON) {
-                Marking::Marked(mark) => (Some(mark), self.none_left_to_read()),
-                Marking::MarkedAlready => (None, self.none_left_to_read()),
-                Marking::LastOwner | Marking::LastBuffer => return None,
+            match self.pool().mark_here() {
+                Marking::Marked(mark) => (Some(mark), false),
+                Marking::MarkedAlready => (None, false),
+                Marking::LastBuffer => return None,
                 Marking::NoOwner => (None, true),
             }
         };
@@ -228,11 +228,5 @@ where
             #[cfg(wz_owners)]
             _mark: mark,
         })
-    }
-
-    /// Whether no owner of the pool is left to take the links of the one that waits.
-    #[cfg(all(wz_replies_wait, wz_owners))]
-    fn none_left_to_read(&self) -> bool {
-        self.pool().none_left_to_read()
     }
 }
