@@ -98,7 +98,7 @@ fn told(what: &str) {
 /// once, as no peer that keeps the protocol sends one: not as a message dropped from a link that was kept,
 /// nor by the warning of the link's end alone. CONTROL: the same message under its own id keeps the link,
 /// with no error. Turned red by a walk that passes over the message (`network_message::pull::lend_next`),
-/// or by a session that says no more than that its link ended (`DirectSink::event`).
+/// or by one that says nothing of it as its link ends (`LentRecords::leave_undecoded`).
 #[test]
 fn an_id_that_names_no_kind_ends_the_link_it_came_by() {
     each_seed(|seed| {
