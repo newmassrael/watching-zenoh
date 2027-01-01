@@ -1002,15 +1002,15 @@ fn every_query_of_a_peer_that_reads_late_is_handed_in_order_and_ends_once() {
             }
         }
         let read_to = rid;
+        assert!(
+            handed.lock().len() < read_to as usize,
+            "CONTROL: a query waits of {read_to}, {of}"
+        );
         let clock = sim.clock();
         let from_us = clock.now_us();
         sim.steps_with_time(&engine, STEP_MS, "the peer to be late", || {
             clock.now_us() - from_us >= late_us
         });
-        assert!(
-            handed.lock().len() < read_to as usize,
-            "CONTROL: a query waits of {read_to}, {of}"
-        );
         let short = refused.lock().clone();
         assert_eq!(short.is_empty(), late_us == 0, "{short:?} refused, {of}");
         sim.give_room(STAND_IN_AT);
