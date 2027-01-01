@@ -52,9 +52,12 @@ builds whose bound passes its threshold, and no body over a slice takes it back.
 
   const  the bool the code asks, in `file`: read from the source, its expression of comparisons
          `caps::LIMIT > THRESHOLD`, other consts of the file and `cfg!`;
-  past   each limit that expression compares and the threshold it is compared with;
+  past   each limit that expression compares, or each sum of limits (`A + B`, in the source's
+         order), and the threshold it is compared with;
   bodies the functions the structure is charged to, by their paths with no generic argument: a path
-         that ends in `::` names every function under it, any other that one and its closures;
+         that ends in `::` names every function under it, any other that one and its closures. A
+         function of another crate's that is the structure's only by a closure it is made over is
+         named whole, as the gate prints it;
   bytes  per case, the most their differences may add up to, each taken without its sign. `null` is
          not filled yet: the check fails with the value its run reads, which is committed.
 
@@ -182,7 +185,8 @@ def structure_of(name: str, structures: Iterable[Mapping]) -> str | None:
     """The structure charged with the function `name`: the one whose entry says the most of its
     path, so that a function named alone is its structure's in a module that is another's."""
     path = path_of(name)
-    held = [(len(body), row["name"]) for row in structures for body in row["bodies"] if claims(body, path)]
+    held = [(len(body), row["name"]) for row in structures for body in row["bodies"]
+            if body == name or claims(body, path)]
     return max(held)[1] if held else None
 
 
@@ -220,8 +224,11 @@ class Unread(ValueError):
     """A const whose expression this gate does not read."""
 
 
+#: What joins the limits of a sum in `past`.
+SUM = " + "
+
 #: The words of a const's expression.
-WORDS = re.compile(r"\s*(?:(\|\||&&|[()>])|(\d[\d_]*)(?:[ui](?:\d+|size))?\b|((?:\w+::)*\w+))")
+WORDS = re.compile(r"\s*(?:(\|\||&&|[()>+])|(\d[\d_]*)(?:[ui](?:\d+|size))?\b|((?:\w+::)*\w+))")
 
 
 def without_forms(text: str) -> str:
@@ -294,6 +301,11 @@ class ConstReader:
 
     def _compared(self, words: list[str]) -> tuple[object, list[str]]:
         left, words = self._one(words)
+        while words[:1] == ["+"]:
+            more, words = self._one(words[1:])
+            if not isinstance(left, str) or not isinstance(more, str):
+                raise Unread("a sum is not of limits")
+            left = f"{left}{SUM}{more}"
         if words[:1] != [">"]:
             return left, words
         right, words = self._one(words[1:])
@@ -301,7 +313,7 @@ class ConstReader:
             raise Unread("a comparison is not of a limit with a threshold")
         if self.past.setdefault(left, right) != right:
             raise Unread(f"{left} is compared with two thresholds")
-        return self.limits[left] > right, words
+        return sum(self.limits[limit] for limit in left.split(SUM)) > right, words
 
     def _one(self, words: list[str]) -> tuple[object, list[str]]:
         if not words:
@@ -442,12 +454,17 @@ def bound_values(small: Mapping[str, str]) -> dict[str, dict[str, int]]:
 
 
 def held_limits(large: Mapping[str, str], structures: Iterable[Mapping]) -> dict[str, str]:
-    """The large vector with each limit of the structures at the least threshold one is turned on past."""
+    """The large vector with each limit of the structures at the least threshold one is turned on past;
+    of a sum the largest limit alone is lowered, to what the others leave it of the threshold."""
     kconfig = {lim["id"]: lim["kconfig"] for lim in bound_limits()}
+    value = bound_values({})["large"]
     least: dict[str, int] = {}
     for row in structures:
-        for limit, threshold in row["past"].items():
-            least[limit] = min(threshold, least.get(limit, threshold))
+        for compared, threshold in row["past"].items():
+            limits = compared.split(SUM)
+            limit = max(limits, key=value.__getitem__)
+            left = threshold - sum(value[other] for other in limits if other != limit)
+            least[limit] = min(left, least.get(limit, left))
     return {**large, **{kconfig[limit]: str(threshold) for limit, threshold in least.items()}}
 
 
@@ -636,6 +653,10 @@ def cmd_selftest() -> int:
            split({hang: 9, "<w::row_pool::RawRows>::past": -4, "w::take::{closure#1}": 1, "w::take_all": 2,
                   "<w::Filter<w::row_pool::Rows>>::next": 3}, trees)
            == ({"w::take_all": 2, "<w::Filter<w::row_pool::Rows>>::next": 3}, {"tree": 9, "shared": 5}))
+    made_over = "<core::option::Option<u16>>::or_else::<<w::hold::Held>::queue::{closure#2}>"
+    expect("a function of another crate's is a structure's by its whole name, and no other instance of it is",
+           [structure_of(n, [{"name": "hold", "bodies": [made_over]}])
+            for n in (made_over, "<core::option::Option<u16>>::or_else::<w::other::{closure#0}>")] == ["hold", None])
     over, lower = grade_structures("c", {"tree": 13, "shared": 4}, trees)
     expect("a structure past its bytes is a finding, and one under them is printed to be lowered",
            over == ["c: the structure `tree` takes 13 bytes, past its row of 12"]
@@ -649,7 +670,8 @@ def cmd_selftest() -> int:
             "const SHARES: bool =\n    BESIDE && (TREE || crate::caps::C > OWN);\n"
             "const HELD: bool = caps::D > 2;\nconst MIXED: bool = caps::A > 3 || TREE;\n"
             "const SIZE: usize = { 4 };\nconst BLOCKS: bool = caps::A > SIZE;\nconst SPLIT: usize = caps::A;\n"
-            "const NEVER: bool = caps::A > 9999;\nconst LOOP: bool = LOOP || TREE;\n")
+            "const ADDED: bool =\n    caps::A + caps::B + caps::C > MANY;\nconst MANY: usize = 22;\n"
+            "const ODD: bool = caps::A + 4 > FEW;\nconst NEVER: bool = caps::A > 9999;\nconst LOOP: bool = LOOP || TREE;\n")
     sizes = {"large": {"A": 100, "B": 100, "C": 100}, "small": {"A": 4, "B": 16, "C": 2}}
 
     def read(name: str, vector: str = "large") -> object:
@@ -664,8 +686,10 @@ def cmd_selftest() -> int:
     expect("a const a build's features decide is not known where they do, and off where they do not",
            read("SHARES") == (None, {"A": 16, "B": 16, "C": 16})
            and read("SHARES", "small") == (False, {"A": 16, "B": 16, "C": 16}))
+    expect("a sum of limits is compared as one, over its threshold by all of them together and at it not",
+           read("ADDED") == (True, {"A + B + C": 22}) and read("ADDED", "small") == (False, {"A + B + C": 22}))
     expect("what is no comparison of a bound with a threshold is not read",
-           all(isinstance(read(n), str) for n in ("HELD", "MIXED", "BLOCKS", "SPLIT", "LOOP", "GONE"))
+           all(isinstance(read(n), str) for n in ("HELD", "MIXED", "BLOCKS", "SPLIT", "LOOP", "GONE", "ODD"))
            and "no bound limit" in read("HELD"))
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
@@ -741,11 +765,12 @@ def cmd_selftest() -> int:
         expect(f"the source holds the structures of the committed table, each turned on between the two capacities: {rows}",
                rows == [])
         held = held_limits({"WZ_LIMIT_MAX_FACES": "3"}, table["structures"])
-        on = ConstReader((ROOT / table["structures"][0]["file"]).read_text(encoding="utf-8"),
-                         {**bound_values(small)["large"],
-                          **{lim["id"]: int(held[lim["kconfig"]]) for lim in bound_limits() if lim["kconfig"] in held}})
-        expect("the held vector turns none of them on and states no other bound",
-               on.value(table["structures"][0]["const"]) is False and held["WZ_LIMIT_MAX_FACES"] == "3"
+        at = {**bound_values(small)["large"],
+              **{lim["id"]: int(held[lim["kconfig"]]) for lim in bound_limits() if lim["kconfig"] in held}}
+        on = [ConstReader((ROOT / row["file"]).read_text(encoding="utf-8"), at).value(row["const"])
+              for row in table["structures"]]
+        expect("the held vector turns none of them on and states one bound for each it lowers",
+               on == [False] * len(on) and held["WZ_LIMIT_MAX_FACES"] == "3"
                and len(held) == 1 + len({limit for row in table["structures"] for limit in row["past"]}))
         expect(f"each bound the fragment leaves unstated takes its no-OS default in the small "
                f"vector: {sorted(no_os)}",
