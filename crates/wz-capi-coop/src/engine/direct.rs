@@ -23998,25 +23998,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether a face other than `face` waits for a receive buffer: one whose read is stopped for
-    /// something else takes none when it comes. The mark is lowered before the faces are asked and
-    /// raised again while one waits, so a wait told meanwhile by another thread's step is kept.
+    /// something else takes none when it comes. One that waits for a chain's room says the same, and
+    /// costs a walk no more than its turn. The mark stands for as long as any face waits; it is
+    /// lowered once none was found, and the faces are asked again behind that, so a wait told
+    /// meanwhile by another thread's step raises it again or is found here.
     #[cfg(all(feature = "listen", wz_links_lent))]
     #[cold]
     #[inline(never)]
     fn another_awaits_buffer(&self, face: &DirectFace<L, C, Abi>) -> bool {
-        self.buffer_awaited.swap(false, Ordering::Acquire);
-        let (mut waits, mut another) = (false, false);
-        for one in self.direct.walked() {
+        let waits = |one: &DirectFace<L, C, Abi>| {
             let read = one.site.facts().read();
-            if read.waits_for_buffer && !read.reads_stopped {
-                waits = true;
-                another |= one.at() != face.at();
-            }
+            read.waits_for_buffer && !read.reads_stopped
+        };
+        let another = || {
+            let mut faces = self.direct.walked();
+            faces.any(|one| one.at() != face.at() && waits(one))
+        };
+        if another() {
+            return true;
         }
-        if waits {
-            self.buffer_awaited.store(true, Ordering::Release);
+        if waits(face) || !self.buffer_awaited.swap(false, Ordering::AcqRel) {
+            return false;
         }
-        another
+        if another() {
+            self.buffer_awaited.swap(true, Ordering::Release);
+            return true;
+        }
+        false
     }
 
     /// Hand the record a walk of `face`'s link ended at (`Self::walk_read`), which lies in the row's
@@ -24432,10 +24440,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if told.is_change() && told.begins_buffer_wait() {
             self.waits_moved.store(true, Ordering::Release);
         }
-        // Raised behind the word that tells the wait, so a walk that lowers it finds the face.
+        // Raised behind the word that tells the wait, by a swap as each other raise and the lowering
+        // are, so a walk that lowers it finds every face that raised it (`Self::another_awaits_buffer`).
         #[cfg(all(feature = "listen", wz_links_lent))]
         if told.is_change() && told.begins_buffer_wait() {
-            self.buffer_awaited.store(true, Ordering::Release);
+            self.buffer_awaited.swap(true, Ordering::Release);
         }
         // A link of this engine makes room as its read writes what it owed its stack, which the
         // link tells no watcher of: a link the router holds is told the router as its room.
