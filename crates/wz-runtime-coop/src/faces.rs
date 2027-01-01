@@ -60,8 +60,8 @@ use crate::dial::{Begun, DialOver};
 use crate::link_cells::{CountKind, FaceParts, OneTask};
 use crate::session_drive::{
     hears_within_us, CloseClock, CloseTurn, LinkBody, LinkReadiness, LinkWait, LinkWaits, MadeHold,
-    OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SharedPump, WaitOn, CLOSE_OVER_US,
-    LOOK_US,
+    OpenedLink, PendingDial, RestClock, SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
+    CLOSE_OVER_US, LOOK_US,
 };
 #[cfg(wz_link_owes)]
 use crate::session_drive::{InputStore, ReadBy};
@@ -7040,23 +7040,26 @@ impl<
         // Past every due while no link owes: a close's due lies below the clock's end.
         let mut first_due = u64::MAX;
         let mut read_by = 0;
-        #[cfg(wz_link_steps)]
-        let mut step_us = None::<u64>;
         for wire in faces.placed().filter_map(|(_, place)| place.link.wire()) {
-            match wire.close_turn(now) {
-                CloseTurn::Owes { due_us } if leaves.leaves(&wire) => read_by = read_by.max(due_us),
-                CloseTurn::Owes { due_us } => {
+            let turn = wire.close_turn(now);
+            match turn {
+                CloseTurn::Owes { due_us } | CloseTurn::OwesUnheard { due_us }
+                    if leaves.leaves(&wire) =>
+                {
+                    read_by = read_by.max(due_us);
+                }
+                CloseTurn::Owes { due_us } | CloseTurn::OwesUnheard { due_us } => {
                     if once(wire.by_the_program()) {
                         let over = once(false);
                         let _ = wire.close_turn(if over { CLOSE_OVER_US } else { u64::MAX });
                         continue;
                     }
                     first_due = first_due.min(due_us);
-                    rest.for_room(on, &wire);
+                    rest.for_room(on, &wire, matches!(turn, CloseTurn::Owes { .. }));
                     #[cfg(wz_link_steps)]
                     if let Some(ms) = wire.step_due_ms() {
                         let us = ms.saturating_mul(1_000);
-                        step_us = Some(step_us.map_or(us, |first: u64| first.min(us)));
+                        rest.step_us = Some(rest.step_us.map_or(us, |first| first.min(us)));
                     }
                 }
                 CloseTurn::Reads { due_us } => {
@@ -7074,10 +7077,9 @@ impl<
                 read_us: read_by.saturating_sub(now),
             };
         }
-        let left_us = first_due.saturating_sub(now);
-        #[cfg(wz_link_steps)]
-        let left_us = step_us.map_or(left_us, |us| left_us.min(us));
-        DrainTurn::Owes { left_us }
+        DrainTurn::Owes {
+            left_us: first_due.saturating_sub(now),
+        }
     }
 
     /// One turn that reads the peer of each link of `faces` out, at `now` on the clock of the drain
@@ -7127,6 +7129,10 @@ pub struct DrainRest {
     apart: bool,
     /// Whether something is waited for that tells nobody that it came, so the wait is a look.
     looks: bool,
+    /// How long until the first timer of a link's own stack, which the link's next turn runs: of a wait
+    /// and not of a peer's silence.
+    #[cfg(wz_link_steps)]
+    step_us: Option<u64>,
 }
 
 impl DrainRest {
@@ -7136,6 +7142,8 @@ impl DrainRest {
             hears,
             apart,
             looks: false,
+            #[cfg(wz_link_steps)]
+            step_us: None,
         }
     }
 
@@ -7144,15 +7152,19 @@ impl DrainRest {
         self.looks = true;
     }
 
-    /// Name in `on` the room of `wire`, which owes its stack a write, and where the drain hears its
-    /// peer what that one sends.
-    fn for_room(&mut self, on: &mut OwingWaits, wire: &impl FaceWire) {
-        let (room, input) = (wire.room_wait(), self.input_of(wire));
+    /// Name in `on` the room of `wire`, which owes its stack a write, and what its peer sends where the
+    /// drain hears it and a turn `reads` it.
+    fn for_room(&mut self, on: &mut OwingWaits, wire: &impl FaceWire, reads: bool) {
+        let room = wire.room_wait();
         match room {
-            Some(at) if input == room => self.name(on, Some(LinkWait::input_or_room(at))),
+            Some(at) if reads && self.input_of(wire) == room => {
+                self.name(on, Some(LinkWait::input_or_room(at)));
+            }
             _ => {
                 self.name(on, room.map(LinkWait::room));
-                self.for_input(on, wire);
+                if reads {
+                    self.for_input(on, wire);
+                }
             }
         }
     }
@@ -7205,7 +7217,7 @@ pub enum DrainTurn {
 #[inline(never)]
 pub fn drain_closes<W: LinkWaits>(
     drain: CloseDrain<'_, W>,
-    mut turn: impl FnMut(&mut CloseClock, &mut OwingWaits, &mut DrainRest) -> DrainTurn,
+    mut turn: impl FnMut(&mut RestClock, &mut OwingWaits, &mut DrainRest) -> DrainTurn,
 ) -> u64 {
     let CloseDrain {
         waits,
@@ -7232,14 +7244,15 @@ pub fn drain_closes<W: LinkWaits>(
             CloseClock::TICK_US
         };
         let bound_us = left_us.min(most_us);
+        #[cfg(wz_link_steps)]
+        let bound_us = rest.step_us.map_or(bound_us, |us| bound_us.min(us));
         let came = if on.is_empty() {
             sleep_us.call(bound_us);
             false
         } else {
             waits.wait_ready(&mut on, bound_us) != 0
         };
-        // How much of its bound a wait that something ended took, the clock alone tells.
-        clock.waited(if came { 0 } else { bound_us });
+        clock.rested(bound_us, came);
     }
 }
 
@@ -7257,7 +7270,7 @@ pub struct CloseDrain<'a, W> {
     /// A sleep of the given microseconds.
     pub sleep_us: SleepUs<'a>,
     /// The clock the turns are read on, begun as the drain is.
-    pub clock: CloseClock,
+    pub clock: RestClock,
 }
 
 #[cfg(test)]
@@ -7942,7 +7955,7 @@ mod tests {
             let drain = CloseDrain {
                 waits: &crate::session_drive::NoWaits,
                 sleep_us: SleepUs::new(&mut sleep),
-                clock: CloseClock::default(),
+                clock: RestClock::begun_at(0, || None),
             };
             self.end(drain, || 0);
         }
@@ -10927,7 +10940,7 @@ mod tests {
             CloseDrain {
                 waits: &stack,
                 sleep_us: SleepUs::new(&mut |_| panic!("the link names its waits")),
-                clock: CloseClock::default(),
+                clock: RestClock::begun_at(0, || None),
             },
             || stack.now_us(),
         );
@@ -10985,7 +10998,7 @@ mod tests {
             CloseDrain {
                 waits: &stack,
                 sleep_us: SleepUs::new(&mut |_| panic!("every link names its room")),
-                clock: CloseClock::default(),
+                clock: RestClock::begun_at(0, || None),
             },
             || stack.now_us(),
         );
@@ -11039,7 +11052,7 @@ mod tests {
         faces.end_faces_draining(CloseDrain {
             waits: &stack,
             sleep_us: SleepUs::new(&mut |us| slept.borrow_mut().push(us)),
-            clock: CloseClock::default(),
+            clock: RestClock::begun_at(0, || None),
         });
         assert_eq!(seen.ended_at_us.get(), Some(3_000));
         assert_eq!(seen.ended.get(), 1);
@@ -11076,23 +11089,23 @@ mod tests {
         let drain = CloseDrain {
             waits: &stack,
             sleep_us: SleepUs::new(&mut sleeps),
-            clock: CloseClock::default(),
+            clock: RestClock::begun_at(0, || None),
         };
         faces.end(drain, || stack.now_us());
         assert_eq!(stack.waits.load(Ordering::SeqCst), 5);
     }
 
     /// A stack each of whose waits ends after `each_us` of its time as something came, whatever it names.
-    struct EndedEach {
-        each_us: u64,
-        now_us: core::sync::atomic::AtomicU64,
-    }
+    struct EndedEach(u64);
+
+    /// The time of the host [`EndedEach`] waits on, in microseconds: of the one test that waits on it.
+    static HOST_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
     impl LinkWaits for EndedEach {
         type Wake = crate::session_drive::StackWake;
 
         fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {
-            self.now_us.fetch_add(self.each_us, Ordering::SeqCst);
+            HOST_US.fetch_add(self.0, Ordering::SeqCst);
         }
 
         fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
@@ -11117,19 +11130,16 @@ mod tests {
             };
             let mut faces: Supervised<Net, DrainFace> =
                 Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
-            let stack = EndedEach {
-                each_us,
-                now_us: core::sync::atomic::AtomicU64::new(0),
-            };
+            HOST_US.store(0, Ordering::SeqCst);
             let mut sleeps = |_| panic!("the link names its room");
             let drain = CloseDrain {
-                waits: &stack,
+                waits: &EndedEach(each_us),
                 sleep_us: SleepUs::new(&mut sleeps),
-                clock: CloseClock::default(),
+                clock: RestClock::begun_at(0, || Some(HOST_US.load(Ordering::SeqCst))),
             };
             faces.end(drain, || 0);
             assert_eq!(
-                stack.now_us.load(Ordering::SeqCst),
+                HOST_US.load(Ordering::SeqCst),
                 DONE_US,
                 "waits of {each_us} us"
             );
@@ -11152,7 +11162,8 @@ mod tests {
             named(&mut rest, &mut on, wire);
             (on.to_vec(), rest.looks)
         };
-        let room: Names = |rest, on, wire| rest.for_room(on, &wire);
+        let room: Names = |rest, on, wire| rest.for_room(on, &wire, true);
+        let unheard: Names = |rest, on, wire| rest.for_room(on, &wire, false);
         let input: Names = |rest, on, wire| rest.for_input(on, &wire);
         assert_eq!(
             named(true, room, &wire),
@@ -11164,6 +11175,11 @@ mod tests {
             (vec![LinkWait::input(on)], false)
         );
         assert_eq!(named(false, input, &wire), (vec![], false));
+        // A link whose peer no turn reads, a datagram socket's: its input would end each wait at once.
+        assert_eq!(
+            named(true, unheard, &wire),
+            (vec![LinkWait::room(on)], false)
+        );
         let mute = DrainWire::new(1, None);
         assert_eq!(named(false, room, &mute), (vec![], true));
     }
@@ -11200,7 +11216,7 @@ mod tests {
             CloseDrain {
                 waits: &stack,
                 sleep_us: SleepUs::new(&mut |_| panic!("the slower link names its room")),
-                clock: CloseClock::default(),
+                clock: RestClock::begun_at(0, || None),
             },
             || stack.now_us(),
         );
@@ -11243,7 +11259,7 @@ mod tests {
             CloseDrain {
                 waits: &stack,
                 sleep_us: SleepUs::new(&mut |_| panic!("nothing reached owes")),
-                clock: CloseClock::default(),
+                clock: RestClock::begun_at(0, || None),
             },
             || stack.now_us(),
         );
@@ -11322,7 +11338,7 @@ mod tests {
         faces.end_faces_draining(CloseDrain {
             waits: &still,
             sleep_us: SleepUs::new(&mut |_| panic!("the link names its room")),
-            clock: CloseClock::default(),
+            clock: RestClock::begun_at(0, || None),
         });
         assert_eq!(
             seen.ended_at_us.get(),
@@ -11396,7 +11412,7 @@ mod tests {
             let drain = CloseDrain {
                 waits: &waits,
                 sleep_us: SleepUs::new(&mut sleeps),
-                clock: CloseClock::begun_at(waits.now_us()),
+                clock: RestClock::begun_at(waits.now_us(), || None),
             };
             faces.end(drain, || waits.now_us());
             assert_eq!(seen.ended_at_us.get(), Some(DRAIN_WINDOW_US), "{step_us}");
@@ -11430,7 +11446,7 @@ mod tests {
             CloseDrain {
                 waits: &stack,
                 sleep_us: SleepUs::new(&mut |_| panic!("the link names its room")),
-                clock: CloseClock::default(),
+                clock: RestClock::begun_at(0, || None),
             },
             || stack.now_us(),
         );
@@ -11460,7 +11476,7 @@ mod tests {
             CloseDrain {
                 waits: &stack,
                 sleep_us: SleepUs::new(&mut |_| panic!("no drain sleeps")),
-                clock: CloseClock::default(),
+                clock: RestClock::begun_at(0, || None),
             },
             || stack.now_us(),
         );

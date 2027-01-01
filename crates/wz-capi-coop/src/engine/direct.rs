@@ -20609,7 +20609,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// them, no slot taken again (`LinkSupervisor::read_out_turn`).
     ///
     /// Whether it read the peer of each link: a wait the drain then makes may end at what one sends.
+    // Out of line: the drain's own turns lie under none of this frame, and a drain that waits for nothing
+    // makes none.
     #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(never)]
     pub(super) fn read_out_beside_the_drain(&self, now_us: u64) -> bool {
         use wz_runtime_coop::session_drive::CloseTurn;
         // A peer that stands closed on this thread reads in its turns alone.
@@ -20725,7 +20728,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let turn = self.read_out_turn(read, now_us);
                 let still = matches!(turn, CloseTurn::Reads { .. });
                 #[cfg(wz_reads_out_beside)]
-                let still = still || matches!(turn, CloseTurn::Owes { .. });
+                let still =
+                    still || matches!(turn, CloseTurn::Owes { .. } | CloseTurn::OwesUnheard { .. });
                 if still && waits && !reads {
                     pump.link().wait_to_read_out();
                 }
@@ -26654,7 +26658,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 NextLook::Now => {}
                 NextLook::After(us) => {
                     self.rest_a_look(us);
-                    wait.rested(us);
+                    wait.rested(us, false);
                 }
                 NextLook::Room(us) => self.rest_for_room(&mut wait, us),
                 NextLook::Never => break,

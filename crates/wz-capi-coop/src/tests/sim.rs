@@ -2758,6 +2758,12 @@ pub(crate) fn sleeps_in_the_world(us: u64) -> bool {
     true
 }
 
+/// What the host of this thread's world tells of its time (`Sim::host_tells`); `None` on a thread of
+/// no world, whose host is the test's own.
+pub(crate) fn host_of_the_world() -> Option<Option<u64>> {
+    WORLD.with(|world| world.live.get().then(|| world.host_us.get()))
+}
+
 /// A send's sleep of `us` on what no wait of the stack names (`LinkRooms::sleep`), on this
 /// thread's world: a wait on no entry, which turns the world as any wait does, and spends its bound
 /// of the clock, as no other thread of the world is there to ring it. `false`, nothing done, on a
@@ -5339,6 +5345,8 @@ struct World {
     waits: RefCell<Vec<AskedWait>>,
     /// Whether the peers go on beside a session's wait for room (`Sim::turns_beside_waits`).
     turns_beside: Cell<bool>,
+    /// The time the world's host tells, in microseconds, where a test moves it (`Sim::host_tells`).
+    host_us: Cell<Option<u64>>,
     /// How many of them were asked as the session's close told its waits it began.
     #[cfg(all(
         feature = "listen",
@@ -5927,6 +5935,7 @@ impl Sim {
             world.responders.borrow_mut().clear();
             world.waits.borrow_mut().clear();
             world.turns_beside.set(false);
+            world.host_us.set(None);
             #[cfg(all(
                 feature = "listen",
                 feature = "liveliness",
@@ -9490,6 +9499,22 @@ impl Sim {
     ))]
     pub(super) fn turns_beside_waits(&self) {
         WORLD.with(|world| world.turns_beside.set(true));
+    }
+
+    /// Have the world's host tell its time, `us` past where it stood: the world moves it in no wait, as
+    /// it does the session's clock, so the two go apart as they do where the program keeps its own.
+    #[cfg(all(
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(super) fn host_tells(us: u64) -> u64 {
+        WORLD.with(|world| {
+            let told = world.host_us.get().unwrap_or(0) + us;
+            world.host_us.set(Some(told));
+            told
+        })
     }
 
     /// The waits the session asked of its links since the last take, in order, each with the

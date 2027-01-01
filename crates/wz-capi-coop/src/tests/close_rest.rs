@@ -26,8 +26,8 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::sim::{
-    is_turning, speak_beside, turn_beside, write_beside, Beside, IpEngine, SetClock, Sim, StandIn,
-    SESSION_HOST, SPOKEN_KEEP_ALIVE, STAND_IN_AT,
+    beside_the_next_withheld_room, is_turning, speak_beside, turn_beside, write_beside, Beside,
+    IpEngine, SetClock, Sim, StandIn, SESSION_HOST, SPOKEN_KEEP_ALIVE, STAND_IN_AT,
 };
 #[cfg(feature = "link-facts")]
 use super::sim::{leave_stream_beside, Leaves};
@@ -668,6 +668,59 @@ fn a_drain_reads_a_peer_that_sends_before_it_reads_on() {
     sim.turns_to_rest();
     assert_eq!(heard(&router), [0], "CONTROL: closed in {took_ms} ms");
     assert!(took_ms < WITHIN_MS, "closed in {took_ms} ms");
+}
+
+/// Run `beside` inside each wait for room from here on that finds none, before it spends its bound.
+fn each_wait_for_room(beside: Rc<dyn Fn()>) {
+    beside_the_next_withheld_room(move || {
+        beside();
+        each_wait_for_room(beside);
+    });
+}
+
+/// A peer that speaks without pause behind a full link, and reads on only three seconds into the close,
+/// reads every byte though the session's clock stands still, as a program's does that waits in its
+/// close: what it says ends each wait early, and the close counts what the wait took. The CONTROLs are
+/// that clock, which stood, and the time the host told, which is the peer's own.
+/// Turned red by a close that counts a wait something ended as a look
+/// (`wz_runtime_coop::session_drive::RestClock`): it gives up on the peer after one second.
+#[test]
+fn a_drain_over_a_standing_clock_gives_up_on_no_peer_that_speaks_on() {
+    const READS_AT_US: u64 = 3_000_000;
+    const SPOKEN_US: u64 = 100;
+    let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+    let (router, engine) = dialled(&sim, 30_000);
+    sim.reset_takes_unread();
+    sim.bound_streams(SIP);
+    router.freeze();
+    assert!(put(&engine, 0, LONG, &blocking()), "CONTROL");
+    let clock = sim.clock();
+    let from_us = clock.now_us();
+    let _ = Sim::host_tells(0);
+    let (reads_on, now_us) = (Rc::clone(&router), Rc::new(Cell::new(0)));
+    let told_us = Rc::clone(&now_us);
+    each_wait_for_room(Rc::new(move || {
+        told_us.set(Sim::host_tells(SPOKEN_US));
+        speak_beside(STAND_IN_AT);
+        if told_us.get() >= READS_AT_US {
+            reads_on.thaw();
+            turn_beside();
+        }
+    }));
+    SessionDrive::close(&*engine);
+    let took_us = now_us.get();
+    assert_eq!(
+        clock.now_us(),
+        from_us,
+        "CONTROL: the session's clock stood"
+    );
+    router.thaw();
+    sim.turns_to_rest();
+    assert_eq!(heard(&router), [0], "the host told {took_us} us");
+    assert!(
+        (READS_AT_US..LINGER_MS * 1_000).contains(&took_us),
+        "CONTROL: the close took {took_us} us"
+    );
 }
 
 /// A peer that says once while the close sleeps that it lives, and then falls silent, is waited for the

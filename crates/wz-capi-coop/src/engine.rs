@@ -12136,11 +12136,39 @@ fn sleep_idle(us: u64) {
     sleep_us(us);
 }
 
+/// The host's time in microseconds, where it tells one: what the rests of a close are counted by while
+/// the session's clock stands still (`RestClock`). In a simulated world that world's, which tells none
+/// but where a test moves it.
+fn host_us() -> Option<u64> {
+    #[cfg(all(test, feature = "std"))]
+    if let Some(told) = crate::tests::host_of_the_world() {
+        return told;
+    }
+    #[cfg(any(unix, windows))]
+    {
+        Some(wz_host_sync::monotonic_ns() / 1_000)
+    }
+    #[cfg(not(any(unix, windows)))]
+    None
+}
+
 /// The waits of a session's stack as a thread that holds nothing of the session sleeps in them for what
 /// its links are owed: a send, and a close. In a simulated world those on the program's links are the
 /// world's (`passed_in_the_world`).
+#[cfg(any(
+    feature = "listen",
+    feature = "group",
+    wz_behind_waiters,
+    wz_window_waits
+))]
 pub(crate) struct InStack<'a, W: ?Sized>(pub(crate) &'a W);
 
+#[cfg(any(
+    feature = "listen",
+    feature = "group",
+    wz_behind_waiters,
+    wz_window_waits
+))]
 impl<W: LinkWaits + ?Sized> LinkWaits for InStack<'_, W> {
     type Wake = W::Wake;
 
@@ -34676,7 +34704,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the writes before left of the close's wait for them, `left_us`: one that owes still once that is
     /// over is ended. How long, in microseconds, the links left owing and those whose peers are still to
     /// be read out are given for it, of what is left then.
+    // Out of line: the drain's clock lies in this frame, which is gone before the rows are closed.
     #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(never)]
     fn drain_links(&self, left_us: u64) -> u64 {
         // Links that linger for nothing are each held to a wait of their own.
         let left_us = if wz_session_core::caps::LINK_CLOSE_LINGER_US == 0 {
@@ -34690,7 +34720,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let drain = CloseDrain {
             waits: &InStack(self.rooms.waits()),
             sleep_us: wz_runtime_coop::faces::SleepUs::new(&mut sleep),
-            clock: wz_runtime_coop::session_drive::CloseClock::begun_at(self.due.now_us()),
+            clock: wz_runtime_coop::session_drive::RestClock::begun_at(self.due.now_us(), host_us),
         };
         let mut spent_us = 0;
         let read_us = wz_runtime_coop::faces::drain_closes(drain, |clock, on, rest| {
