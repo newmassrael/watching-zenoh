@@ -623,20 +623,6 @@ impl<V: LinkWaits, W: LinkWaits> JoinedWaits<V, W> {
         found_first(on, ready, split, found)
     }
 
-    /// [`LinkWaits::wait_ready`] over `on`, which names no bell of a send's.
-    #[inline(never)]
-    fn wait_of_the_reader(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
-        match &self.0 {
-            Sides::System(system) => system.wait_ready(on, timeout_us),
-            Sides::Program(program) => program.wait_ready(on, timeout_us),
-            #[cfg(feature = "link-settings")]
-            Sides::Both(system, program) => match program_first(on) {
-                0 => Self::wait_system(system, program, on, 0, timeout_us),
-                split => Self::wait_sorted(system, program, on, split, timeout_us),
-            },
-        }
-    }
-
     /// [`LinkWaits::wait_ready`] over `on`, which names `bell`, the bell of the sends that wait beside
     /// the session's reader: as [`Self::wait_sorted`], parked on the bell, so nothing the reader sleeps
     /// on is taken. The bell is among none of the found: who rang it for more than a link of the
@@ -645,9 +631,7 @@ impl<V: LinkWaits, W: LinkWaits> JoinedWaits<V, W> {
     /// Counted asleep before the mark of the wake beside the program's links is lowered, and that before
     /// they are looked at: a wake made after the look finds the mark down and the send asleep, and rings;
     /// one left out before it is for what the look finds.
-    // Out of line, as the reader's is: a sleep holds the frame of its own kind alone.
     #[cfg(all(feature = "link-settings", any(unix, windows)))]
-    #[inline(never)]
     fn wait_of_a_send(
         system: &V,
         (program, beside): (&W, &Beside<V::Wake>),
@@ -721,19 +705,26 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
-    #[inline(always)]
     fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
-        #[cfg(all(feature = "link-settings", any(unix, windows)))]
-        if let Sides::Both(system, program) = &self.0 {
-            if let Some((beside, bell)) = program
-                .beside()
-                .and_then(|beside| Some((beside, beside.bell_of(on)?)))
-            {
-                let waited_by = (&program.waits, &**beside);
-                return Self::wait_of_a_send(system, waited_by, bell, on, timeout_us);
+        match &self.0 {
+            Sides::System(system) => system.wait_ready(on, timeout_us),
+            Sides::Program(program) => program.wait_ready(on, timeout_us),
+            #[cfg(feature = "link-settings")]
+            Sides::Both(system, program) => {
+                #[cfg(any(unix, windows))]
+                if let Some((beside, bell)) = program
+                    .beside()
+                    .and_then(|beside| Some((beside, beside.bell_of(on)?)))
+                {
+                    let waited_by = (&program.waits, &**beside);
+                    return Self::wait_of_a_send(system, waited_by, bell, on, timeout_us);
+                }
+                match program_first(on) {
+                    0 => Self::wait_system(system, program, on, 0, timeout_us),
+                    split => Self::wait_sorted(system, program, on, split, timeout_us),
+                }
             }
         }
-        self.wait_of_the_reader(on, timeout_us)
     }
 
     // Each link with the waits of the stack it is a link of, as its room is waited on.
