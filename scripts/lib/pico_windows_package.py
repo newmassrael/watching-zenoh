@@ -597,11 +597,14 @@ ARM_READS = {
         ".github/actions/pico-windows-toolchain/action.yml",
         "crates/wz-app-frame/catalog/synthetic.json5",
         "crates/wz-capi-c/include/wz_capi_c.h",
+        "crates/wz-capi-c/include/wz_capi_c_revision.h",
         "crates/wz-capi-c/src/lib.rs",
+        "crates/wz-capi-c/src/revision_generated.rs",
         "crates/wz-capi-pico/examples/c/*",
         "crates/wz-capi-pico/link/*",
         "crates/wz-capi-pico/src/lib.rs",
         "crates/wz-capi-port/include/**",
+        "crates/wz-capi-pico/src/capabilities_generated.rs",
         "crates/wz-capi-pico/src/revision_generated.rs",
         "crates/wz-capi-pico/tests/c/*.c",
         "crates/wz-cdylib-build/no-unwind.cflags",
@@ -11047,10 +11050,14 @@ def selftest() -> int:
     expect("--check holds the staged texts to the register's history",
            len(revision_summaries(abi_register.corrected_register(ROOT))) > 0)
     # The history above is read with the pending records of the tree, and a tree with none shows the
-    # audit no read of them. Red where a lane's record is a read the declaration leaves out.
+    # audit no read of them; the files a landing generates from a register are read up to the first
+    # that is not as its pending records would have it. Red where the declaration leaves one out.
     records = [pathlib.PurePosixPath(abi_register.PICO_REGISTER.as_posix()),
                pathlib.PurePosixPath((abi_register.PENDING / "lane.toml").as_posix())]
-    expect("the selftest declares the registers and the pending records it reads",
+    records += [pathlib.PurePosixPath(path.as_posix())
+                for family, (_, stated) in zip(abi_register.FAMILIES, abi_register.stated_registers(ROOT).values())
+                for path in abi_register.generated(stated, family)]
+    expect("the selftest declares the registers, the pending records and the generated files it reads",
            all(any(record.match(glob) for glob in ARM_READS["--selftest"] if isinstance(glob, str))
                for record in records))
     arm_notes = "a\n<!-- arm: multi-threaded -->\nm\n<!-- arm: end -->\nb\n<!-- arm: single-threaded -->\ns\n<!-- arm: end -->\n"
