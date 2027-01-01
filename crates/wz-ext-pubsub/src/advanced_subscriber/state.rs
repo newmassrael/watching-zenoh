@@ -1918,6 +1918,13 @@ impl SourceState {
             && self.held.len() != 0
     }
 
+    /// Whether the sample an answer brought again of this source under `key` has the hole it waits for wait
+    /// no longer ([`Self::waited`]): not one handed on before the hole, as the answer is still to come to it.
+    #[cfg(feature = "engine-host")]
+    fn waited_past(&self, source: &SourceKey, key: u64) -> bool {
+        self.waited(source) && (self.last_sn()).is_none_or(|last| sn_follows(last, sn_of(key)))
+    }
+
     /// Whether the sample an answer brought of this sequenced source under `key` came past one it did
     /// not bring: the number before it was neither handed on nor is held, and is no older than what the
     /// source has of them.
@@ -4430,9 +4437,10 @@ impl State {
         #[cfg(feature = "engine-host")]
         if !live && self.marks.has(Self::WATCHED) {
             if self.patience_ms != 0 {
-                let waited = (ordered.as_ref())
-                    .and_then(|(source, _)| self.sources.get_mut(source).map(|met| (source, met.1)))
-                    .is_some_and(|(source, state)| state.waited(source));
+                let waited = (ordered.as_ref()).is_some_and(|(source, key)| {
+                    (self.sources.get_mut(source))
+                        .is_some_and(|(_, state)| state.waited_past(source, *key))
+                });
                 let until = speaks_until(self.every_attempt, waited);
                 self.every_by.0 = no_sooner(until, self.every_by.0);
             }
@@ -4553,7 +4561,7 @@ impl State {
             state.owed_by = if silence_ms == 0 {
                 waits_until as u32
             } else {
-                let until = speaks_until(state.attempt, state.waited(&source));
+                let until = speaks_until(state.attempt, state.waited_past(&source, key));
                 no_sooner(until, state.owed_by)
             };
         }
