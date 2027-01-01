@@ -179,7 +179,7 @@ const _: () = {
 crate::sized_in::sized_in!(unsafe zext_declaration_t, reserved: [reserved]);
 
 /// When `zext_open` opens the session's links (`ZEXT_OPEN_START_*`).
-pub type zext_open_start_t = u32;
+pub type zext_open_start_t = u8;
 /// With the open, as `z_open` does.
 pub const ZEXT_OPEN_START_NOW: zext_open_start_t = 0;
 /// At `zext_session_start`: the open makes the session and declares into it, and opens no link
@@ -201,7 +201,7 @@ pub struct zext_open_options_t {
     /// `ZEXT_OPEN_START_*`.
     pub start: zext_open_start_t,
     /// Zero.
-    pub reserved: [u8; core::mem::size_of::<usize>() - 4],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
 }
 
 // The header's layout: the two members after the three words, with no padding on either width.
@@ -215,7 +215,7 @@ impl zext_open_options_t {
     /// Whether the options ask for the links at `zext_session_start`: `Z_EINVAL` for a `start` no
     /// `ZEXT_OPEN_START_*` names, `ZEXT_ERR_UNSUPPORTED` for a reserved byte set.
     fn starts_later(&self) -> Result<bool, ZResult> {
-        if self.reserved != [0; core::mem::size_of::<usize>() - 4] {
+        if self.reserved != [0; core::mem::size_of::<usize>() - 1] {
             return Err(ZEXT_ERR_UNSUPPORTED);
         }
         match self.start {
@@ -227,7 +227,7 @@ impl zext_open_options_t {
 }
 
 /// What a step of `zext_close` that fails does (`ZEXT_CLOSE_*`).
-pub type zext_close_failure_t = u32;
+pub type zext_close_failure_t = u8;
 /// Every step is made and the session closed; the answer is the first step's that failed.
 pub const ZEXT_CLOSE_CONTINUE: zext_close_failure_t = 0;
 /// The first step that fails stops the close: the session stays open.
@@ -241,7 +241,7 @@ pub const ZEXT_CLOSE_KEEP_OPEN: zext_close_failure_t = 1;
 pub const ZEXT_CLOSE_STAY_CLOSING: zext_close_failure_t = 2;
 
 /// What `zext_close` does with what the session still owes its program (`ZEXT_CLOSE_PENDING_*`).
-pub type zext_close_pending_t = u32;
+pub type zext_close_pending_t = u8;
 /// The close ends a get still waiting and a query still held, as `z_close` does.
 pub const ZEXT_CLOSE_PENDING_END: zext_close_pending_t = 0;
 /// The close is refused while a get waits for its end or a query for its Final.
@@ -384,29 +384,28 @@ pub struct zext_close_options_t {
     pub count: usize,
     /// Where the close says what it left; NULL for none.
     pub report: *mut zext_close_report_t,
-    /// What a step that fails does.
-    pub on_failure: zext_close_failure_t,
-    /// What a get or a query the session still owes its program does.
-    pub pending: zext_close_pending_t,
     /// Under `ZEXT_CLOSE_STAY_CLOSING`, how many milliseconds from the call that sets the close's
     /// deadline the close waits, over every call of it, for the session's threads and callbacks to
     /// end; `ZEXT_CLOSE_WAIT_FOREVER` for as long as they take, 0 for the close that waits as
     /// `z_close` does.
     pub timeout_ms: u32,
+    /// What a step that fails does.
+    pub on_failure: zext_close_failure_t,
+    /// What a get or a query the session still owes its program does.
+    pub pending: zext_close_pending_t,
     /// Zero.
-    pub reserved: [u8; core::mem::size_of::<usize>() - 4],
+    pub reserved: [u8; 2],
 }
 
 // The header's layout: the members after the four words, with no padding on either width.
 const _: () = {
     use core::mem::{offset_of, size_of};
+    const WORDS: usize = size_of::<[usize; 4]>();
     assert!(offset_of!(zext_close_options_t, report) == size_of::<[usize; 3]>());
-    assert!(offset_of!(zext_close_options_t, on_failure) == size_of::<[usize; 4]>());
-    assert!(offset_of!(zext_close_options_t, timeout_ms) == size_of::<([usize; 4], [u32; 2])>());
-    #[cfg(target_pointer_width = "64")]
-    assert!(size_of::<zext_close_options_t>() == 48);
-    #[cfg(target_pointer_width = "32")]
-    assert!(size_of::<zext_close_options_t>() == 28);
+    assert!(offset_of!(zext_close_options_t, timeout_ms) == WORDS);
+    assert!(offset_of!(zext_close_options_t, on_failure) == WORDS + 4);
+    assert!(offset_of!(zext_close_options_t, pending) == WORDS + 5);
+    assert!(size_of::<zext_close_options_t>() == WORDS + 8);
 };
 
 impl zext_open_options_t {
@@ -416,7 +415,7 @@ impl zext_open_options_t {
         declarations: core::ptr::null_mut(),
         count: 0,
         start: ZEXT_OPEN_START_NOW,
-        reserved: [0; core::mem::size_of::<usize>() - 4],
+        reserved: [0; core::mem::size_of::<usize>() - 1],
     };
 }
 
@@ -427,10 +426,10 @@ impl zext_close_options_t {
         declarations: core::ptr::null_mut(),
         count: 0,
         report: core::ptr::null_mut(),
+        timeout_ms: 0,
         on_failure: ZEXT_CLOSE_CONTINUE,
         pending: ZEXT_CLOSE_PENDING_END,
-        timeout_ms: 0,
-        reserved: [0; core::mem::size_of::<usize>() - 4],
+        reserved: [0; 2],
     };
 }
 
@@ -476,7 +475,7 @@ impl CloseWay {
     /// a close under `ZEXT_CLOSE_STAY_CLOSING` that waits for the session's threads, which a build
     /// without `close-keep-closing` reads none of: [`Self::refused`] says with what.
     fn of(ext: &zext_close_options_t) -> Option<Self> {
-        if ext.reserved != [0; core::mem::size_of::<usize>() - 4] {
+        if ext.reserved != [0; 2] {
             return None;
         }
         let on_failure = match ext.on_failure {
@@ -524,9 +523,9 @@ impl CloseWay {
     fn refused(
         on_failure: zext_close_failure_t,
         pending: zext_close_pending_t,
-        reserved: [u8; core::mem::size_of::<usize>() - 4],
+        reserved: [u8; 2],
     ) -> ZResult {
-        if reserved != [0; core::mem::size_of::<usize>() - 4] {
+        if reserved != [0; 2] {
             return ZEXT_ERR_UNSUPPORTED;
         }
         // Each value named and `of` still refused: a deadline, or a refusal for a kept query.
@@ -1416,7 +1415,7 @@ pub(crate) mod tests {
     fn a_start_is_named_by_its_member_and_an_unknown_one_is_refused() {
         let with = |start, reserved: u8| zext_open_options_t {
             start,
-            reserved: [reserved; core::mem::size_of::<usize>() - 4],
+            reserved: [reserved; core::mem::size_of::<usize>() - 1],
             ..zext_open_options_t::DEFAULT
         };
         assert_eq!(with(ZEXT_OPEN_START_NOW, 0).starts_later(), Ok(false));
@@ -1650,7 +1649,7 @@ pub(crate) mod tests {
         #[cfg(target_pointer_width = "64")]
         for on_failure in [ZEXT_CLOSE_CONTINUE, 2, 3] {
             let reserved = zext_close_options_t {
-                reserved: [1; core::mem::size_of::<usize>() - 4],
+                reserved: [1; 2],
                 ..timed(on_failure, ZEXT_CLOSE_PENDING_END, 250)
             };
             assert_eq!(way_of(&reserved), Err(ZEXT_ERR_UNSUPPORTED), "{reserved:?}");

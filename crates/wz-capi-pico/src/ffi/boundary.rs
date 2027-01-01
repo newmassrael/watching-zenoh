@@ -55,26 +55,37 @@ where
     body()
 }
 
-/// Write a storage's `size` to `out` (rule E4), 0 on every error: `Z_OK`; `Z_ERR_NULL` for a null
-/// `out`; the code of a storage that has none; `Z_ERR_SYSTEM_OUT_OF_MEMORY` for no size, a size past
-/// the address space.
+/// Write the one value a door reads to `out` (rule E4), zero on every error: `Z_OK`; `Z_ERR_NULL` for a
+/// null `out`; the code that says why there is none.
+///
+/// # Safety
+/// `out` is null or writable.
+// Which library names it is its doors' choice.
+#[allow(dead_code)]
+pub(crate) unsafe fn value_into<T: Default>(out: *mut T, value: Result<T, ZResult>) -> ZResult {
+    if out.is_null() {
+        return crate::result::Z_ERR_NULL;
+    }
+    let (value, code) = match value {
+        Ok(value) => (value, crate::result::Z_OK),
+        Err(code) => (T::default(), code),
+    };
+    // SAFETY: the caller's.
+    unsafe { out.write(value) };
+    code
+}
+
+/// Write a storage's `size` to `out` as [`value_into`] does: the code of a storage that has none;
+/// `Z_ERR_SYSTEM_OUT_OF_MEMORY` for no size, a size past the address space.
 ///
 /// # Safety
 /// `out` is null or writable.
 // Which library names it is its doors' choice.
 #[allow(dead_code)]
 pub(crate) unsafe fn size_into(out: *mut usize, size: Result<Option<usize>, ZResult>) -> ZResult {
-    if out.is_null() {
-        return crate::result::Z_ERR_NULL;
-    }
-    let (value, code) = match size {
-        Ok(Some(size)) => (size, crate::result::Z_OK),
-        Ok(None) => (0, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
-        Err(code) => (0, code),
-    };
+    let size = size.and_then(|size| size.ok_or(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY));
     // SAFETY: the caller's.
-    unsafe { out.write(value) };
-    code
+    unsafe { value_into(out, size) }
 }
 
 /// `Z_EINVAL`, the answer of an export over `len` bytes of the program's of which it takes `need`. The

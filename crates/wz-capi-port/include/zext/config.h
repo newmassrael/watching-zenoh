@@ -475,8 +475,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_open_table_from_config(
  * their length. The lines are for reading: a later library may write them
  * otherwise. table may lie at any address.
  *
- * Z_OK; ZEXT_ERR_NULL for a NULL argument; ZEXT_ERR_UNSUPPORTED for a table of a
- * later table_format than this library reads or whose head says what it does not
+ * Z_OK; ZEXT_ERR_NULL for a NULL argument; ZEXT_ERR_UNSUPPORTED for a table of
+ * another table_format than this library reads or whose head says what it does not
  * know; Z_EINVAL for bytes that are no table. The string is null on every refusal.
  * Since revision @abi-revision(open-table-text).
  * Requires: open-table-tool. Stable. */

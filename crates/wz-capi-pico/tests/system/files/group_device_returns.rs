@@ -166,7 +166,7 @@ impl Member {
             zext_config_set_link_settings, zext_link_settings_default, zext_link_settings_t,
         };
 
-        const HOUR_MS: u64 = 3_600_000;
+        const HOUR_MS: u32 = 3_600_000;
         // SAFETY: a zeroed struct the library fills, and the config made here, live for the calls.
         unsafe {
             let on = [(c"concurrent-reads", c"on")];

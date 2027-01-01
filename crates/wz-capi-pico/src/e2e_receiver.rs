@@ -23,9 +23,13 @@ use crate::e2e::read_cell;
 pub use crate::e2e::zext_e2e_cell_t;
 use crate::e2e::{adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg};
 use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
+#[cfg(feature = "e2e-sender-demux")]
+use crate::ffi::value_into;
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::refusal_slot::refuse_document;
+#[cfg(feature = "e2e-sender-demux")]
+use crate::result::ZEXT_ERR_NOT_FOUND;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::sized::Out;
 
@@ -549,8 +553,9 @@ pub unsafe extern "C" fn zext_e2e_receiver_get_counts(
     })
 }
 
-/// The sender identity a slot holds. Returns `false`, and writes nothing, for a free slot, a slot
-/// the receiver does not have, a receiver keyed by index, or a null argument.
+/// The sender identity a slot holds, written to `out`. `ZEXT_ERR_NOT_FOUND` when no sender holds it:
+/// it is free, the receiver has no such slot, or is keyed by index. `Z_ERR_NULL` for a null argument
+/// or the gravestone. Zeroed on every error.
 ///
 /// # Safety
 /// `this_` is null or a loaned receiver; `out` is null or writable.
@@ -560,19 +565,14 @@ pub unsafe extern "C" fn zext_e2e_receiver_get_slot_sender(
     this_: *const zext_loaned_e2e_receiver_t,
     slot: usize,
     out: *mut u64,
-) -> bool {
-    guard_val(|| {
-        if out.is_null() {
-            return false;
-        }
-        let Some(receiver) = behind::<Receiver>(word(this_)) else {
-            return false;
-        };
-        let Some(sender) = locked(receiver).slot_sender(slot) else {
-            return false;
-        };
-        *out = sender;
-        true
+) -> ZResult {
+    guarded(|| {
+        value_into(
+            out,
+            behind::<Receiver>(word(this_))
+                .ok_or(Z_ERR_NULL)
+                .and_then(|receiver| locked(receiver).slot_sender(slot).ok_or(ZEXT_ERR_NOT_FOUND)),
+        )
     })
 }
 

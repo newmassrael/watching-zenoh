@@ -364,7 +364,7 @@ gate's one rule is:
   `crates/wz-capi-pico/src/revision_generated.rs`, beside the revision. `pico_windows_package.py` names
   the DLL with it where no product version is given (`<library>-<major>.dll`,
   `pico_windows_package.abi_major`; a product version names it instead, zext-conventions V5) and
-  states it in the manifest's `core.abi_major` either way, which `--release` holds, the gate reads it with that same reader, `zext_version_info` answers it at run
+  states it in the manifest's `core.abi_major` either way, which `--release` holds, the gate reads it with that same reader, `zext_library_get_version_info` answers it at run
   time (`abi_major`), and `zext/version.h` states it as `ZEXT_ABI_MAJOR` for a program's
   compile-time check, through the `zext/revision.h` it includes, generated from the same register.
   A library of a new major is a new file, so no program built against the old major loads it, and
@@ -394,7 +394,7 @@ the revision alone (`#if ZEXT_ABI_REVISION >= N`, V1). Kept monotone, a "since r
 names one surface whatever the major, and a program's test keeps its meaning when the program is
 rebuilt against a later major, where a count restarted at 1 would turn such a test off without a
 word. The major alone says which library a program can load; the
-revision orders the headers. The pair (major, revision) is what `zext_version_info` answers and
+revision orders the headers. The pair (major, revision) is what `zext_library_get_version_info` answers and
 the DLL's version resource carries (`major.revision`).
 
 The re-baseline of revision 12 (the extension's final form) was made under the earlier form of R0,

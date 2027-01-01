@@ -517,7 +517,7 @@ pub mod zid {
 
     /// A zenoh id (pico `z_id_t`).
     #[repr(C)]
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug)]
     pub struct z_id_t {
         pub id: [u8; Z_ID_SIZE],
     }
@@ -1226,13 +1226,12 @@ pub mod decl_watch {
         pub keyexpr: *const core::ffi::c_char,
         pub keyexpr_len: usize,
         pub id: u64,
-        pub zid: [u8; wz_session_core::session_zid::ZID_MAX],
-        pub zid_len: u8,
+        pub node: super::zid::z_id_t,
         pub kind: u8,
         pub entity: u8,
         pub phase: u8,
         /// Zero.
-        pub reserved: [u8; 4],
+        pub reserved: [u8; 5],
     }
 
     /// The call of a declaration closure: the event, then the context.

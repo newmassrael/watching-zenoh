@@ -392,7 +392,7 @@ mod cooperative {
             ..session_statement()
         };
         assert!(
-            session_batch > stated.batch_size && session_lease != stated.lease_ms,
+            session_batch > stated.batch_size && session_lease != u64::from(stated.lease_ms),
             "CONTROL: the session's own differ from the statement's: {session_batch} {session_lease}"
         );
         let (up, down) = exchange_whole(Some(stated), None);
@@ -912,7 +912,7 @@ mod cooperative {
         use wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE;
 
         let _program = crate::programs::admit();
-        let rows = u32::try_from(wz_session_core::caps::MAX_GROUP_MEMBERS).expect("a table's rows");
+        let rows = u16::try_from(wz_session_core::caps::MAX_GROUP_MEMBERS).expect("a table's rows");
         let holding = |max_members| zext_link_settings_t {
             max_members,
             ..session_statement()
@@ -953,7 +953,7 @@ mod cooperative {
             ..session_statement()
         };
         assert!(
-            profile.0 > stated.batch_size && profile.1 != stated.lease_ms,
+            profile.0 > stated.batch_size && profile.1 != u64::from(stated.lease_ms),
             "CONTROL: the profile's own differ from the statement's: {profile:?}"
         );
         let beacons = beacons_for(&stated);

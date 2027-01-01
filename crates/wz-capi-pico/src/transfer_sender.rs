@@ -26,12 +26,14 @@ use crate::abi::{z_owned_bytes_t, z_owned_string_t};
 use crate::bytes::{z_bytes_copy_from_buf, z_bytes_move};
 use crate::e2e::{adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg};
 use crate::e2e_sender::{take_sender, zext_moved_e2e_sender_t};
-use crate::ffi::{guard_val, guarded};
+use crate::ffi::{guard_val, guarded, value_into};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::piece_put::PiecePuts;
 use crate::pubsub::z_loaned_publisher_t;
 use crate::refusal_slot::{refuse_document, tell_refusal};
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
+use crate::result::{
+    ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+};
 use crate::sized::Out;
 
 /// What a sender does after the message that carried the largest transfer number its field holds.
@@ -453,7 +455,7 @@ pub unsafe extern "C" fn zext_transfer_sender_split(
 }
 
 /// The bytes of the largest frame, written to `out`: the protection's header, the segment header
-/// and a whole segment. `Z_ERR_NULL` for a null argument or the gravestone.
+/// and a whole segment. `Z_ERR_NULL` for a null argument or the gravestone; zeroed on every error.
 ///
 /// # Safety
 /// `this_` is null or a loaned sender; `out` is null or writable.
@@ -463,19 +465,14 @@ pub unsafe extern "C" fn zext_transfer_sender_get_frame_size(
     out: *mut usize,
 ) -> ZResult {
     guarded(|| {
-        let Some(state) = behind::<State>(word(this_)) else {
-            return Z_ERR_NULL;
-        };
-        if out.is_null() {
-            return Z_ERR_NULL;
-        }
-        *out = locked(state).sender.frame_bytes();
-        Z_OK
+        let state = behind::<State>(word(this_)).ok_or(Z_ERR_NULL);
+        value_into(out, state.map(|state| locked(state).sender.frame_bytes()))
     })
 }
 
-/// The number the next message carries, written to `out`; `false`, `out` untouched, for a null
-/// argument, the gravestone, or a number spent.
+/// The number the next message carries, written to `out`. `ZEXT_ERR_NOT_FOUND` when the largest was
+/// sent and the sender does not restart, `Z_ERR_NULL` for a null argument or the gravestone; zeroed on
+/// every error.
 ///
 /// # Safety
 /// `this_` is null or a loaned sender; `out` is null or writable.
@@ -483,19 +480,14 @@ pub unsafe extern "C" fn zext_transfer_sender_get_frame_size(
 pub unsafe extern "C" fn zext_transfer_sender_get_next(
     this_: *const zext_loaned_transfer_sender_t,
     out: *mut u64,
-) -> bool {
-    guard_val(|| {
-        if out.is_null() {
-            return false;
-        }
-        let Some(state) = behind::<State>(word(this_)) else {
-            return false;
-        };
-        let Some(next) = locked(state).sender.next() else {
-            return false;
-        };
-        *out = next;
-        true
+) -> ZResult {
+    guarded(|| {
+        value_into(
+            out,
+            behind::<State>(word(this_))
+                .ok_or(Z_ERR_NULL)
+                .and_then(|state| locked(state).sender.next().ok_or(ZEXT_ERR_NOT_FOUND)),
+        )
     })
 }
 
@@ -832,9 +824,15 @@ mod tests {
         (code, heard.frames, result, take_text(&mut refusal))
     }
 
-    unsafe fn next_of(sender: &zext_owned_transfer_sender_t) -> Option<u64> {
+    /// The number the door writes, or the code it answers for none, read over one no test sets.
+    unsafe fn next_of(sender: &zext_owned_transfer_sender_t) -> Result<u64, ZResult> {
         let mut next = u64::MAX;
-        zext_transfer_sender_get_next(zext_transfer_sender_loan(sender), &mut next).then_some(next)
+        let code = zext_transfer_sender_get_next(zext_transfer_sender_loan(sender), &mut next);
+        if code == Z_OK {
+            return Ok(next);
+        }
+        assert_eq!(next, 0, "a refused read writes zero");
+        Err(code)
     }
 
     unsafe fn dropped(mut sender: zext_owned_transfer_sender_t) {
@@ -898,7 +896,7 @@ mod tests {
                 result.struct_size,
                 core::mem::size_of::<zext_transfer_result_t>()
             );
-            assert_eq!(next_of(&sender), Some(1));
+            assert_eq!(next_of(&sender), Ok(1));
             let mut size = 0usize;
             assert_eq!(
                 zext_transfer_sender_get_frame_size(zext_transfer_sender_loan(&sender), &mut size),
@@ -929,7 +927,7 @@ mod tests {
             );
             let rule = Refusal::PastTotalMax { len: 65, max: 64 };
             assert_eq!(why.as_bytes(), rule.sentence().to_bytes());
-            assert_eq!(next_of(&sender), Some(0));
+            assert_eq!(next_of(&sender), Ok(0));
             let mut result = zext_transfer_result_t::default();
             let code = zext_transfer_sender_split(
                 zext_transfer_sender_loan(&sender),
@@ -941,7 +939,7 @@ mod tests {
                 core::ptr::null_mut(),
             );
             assert_eq!(code, Z_ERR_NULL, "a null message with a length");
-            assert_eq!(next_of(&sender), Some(0));
+            assert_eq!(next_of(&sender), Ok(0));
             dropped(sender);
         }
     }
@@ -961,7 +959,7 @@ mod tests {
             assert_eq!(frames.len(), 1);
             assert_eq!((result.transfer, result.segments, result.sent), (0, 3, 1));
             assert!(!why.is_empty(), "a stopped transfer leaves a reason");
-            assert_eq!(next_of(&sender), Some(1));
+            assert_eq!(next_of(&sender), Ok(1));
             dropped(sender);
         }
     }
@@ -980,10 +978,14 @@ mod tests {
                 zext_transfer_sender_set_next(zext_transfer_sender_loan_mut(&mut sender), 255),
                 Z_OK
             );
-            assert_eq!(next_of(&sender), Some(255));
+            assert_eq!(next_of(&sender), Ok(255));
             let (code, _, result, _) = split(&sender, MESSAGE, usize::MAX);
             assert_eq!((code, result.transfer), (Z_OK, 255));
-            assert_eq!(next_of(&sender), None, "spent under the refusing rollover");
+            assert_eq!(
+                next_of(&sender),
+                Err(ZEXT_ERR_NOT_FOUND),
+                "spent under the refusing rollover"
+            );
             let (code, frames, _, _) = split(&sender, MESSAGE, usize::MAX);
             assert_eq!(code, Z_EINVAL);
             assert!(frames.is_empty());
@@ -995,11 +997,11 @@ mod tests {
                 ..zext_transfer_sender_options_t::default()
             };
             let mut sender = made(SEGMENTS, 4, Some(&options)).expect("made");
-            assert_eq!(next_of(&sender), Some(3));
+            assert_eq!(next_of(&sender), Ok(3));
             zext_transfer_sender_set_next(zext_transfer_sender_loan_mut(&mut sender), 255);
             let (code, _, _, _) = split(&sender, MESSAGE, usize::MAX);
             assert_eq!(code, Z_OK);
-            assert_eq!(next_of(&sender), Some(3), "back to the first number");
+            assert_eq!(next_of(&sender), Ok(3), "back to the first number");
             dropped(sender);
         }
     }
@@ -1146,7 +1148,7 @@ mod tests {
                 (4, 42),
                 "nothing written"
             );
-            assert_eq!(next_of(&sender), Some(0));
+            assert_eq!(next_of(&sender), Ok(0));
             dropped(sender);
         }
     }
@@ -1187,7 +1189,7 @@ mod tests {
             );
             assert_eq!(code, Z_ERR_NULL);
             assert_eq!(result, zext_transfer_result_t::default());
-            assert_eq!(next_of(&sender), Some(0));
+            assert_eq!(next_of(&sender), Ok(0));
             let code = zext_transfer_sender_split(
                 core::ptr::null(),
                 MESSAGE.as_ptr(),
@@ -1223,7 +1225,7 @@ mod tests {
                 zext_transfer_sender_get_frame_size(zext_transfer_sender_loan(&sender), &mut size),
                 Z_ERR_NULL
             );
-            assert_eq!(next_of(&sender), None);
+            assert_eq!(next_of(&sender), Err(Z_ERR_NULL));
             assert_eq!(
                 zext_transfer_sender_set_next(zext_transfer_sender_loan_mut(&mut sender), 1),
                 Z_ERR_NULL

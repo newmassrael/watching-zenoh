@@ -422,7 +422,7 @@ mod tests {
         let [slot] = state.peer_slots else {
             panic!("one peer's row: {:?}", state.peer_slots);
         };
-        assert_eq!((slot.zid, slot.zid_len, slot.slot), ([0xa1; 16], 16, 35));
+        assert_eq!((slot.node, slot.slot), ([0xa1; 16], 35));
         assert!(within(core::ptr::from_ref(slot).cast()));
         let (text, ends, _, _, entities) = state.key_set.as_ref().expect("a key set").arrays();
         assert_eq!((text, ends), ("lab/ks/outlab/ks/pub", [10, 20].as_slice()));

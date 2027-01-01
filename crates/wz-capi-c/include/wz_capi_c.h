@@ -725,11 +725,11 @@ z_result_t wz_capi_c_e2e_sender_protect(
     const wz_capi_c_loaned_e2e_sender_t *this_, const char *values_json,
     const uint8_t *payload, size_t payload_len, z_owned_string_t *out);
 
-/* The value the next frame carries. false, and nothing written, when
- * the largest value was sent and the sender does not wrap, or when an
- * argument is null. */
-bool wz_capi_c_e2e_sender_get_next(const wz_capi_c_loaned_e2e_sender_t *this_,
-                                   uint64_t *out);
+/* The value the next frame carries, written to out. WZ_CAPI_C_E_NOT_FOUND
+ * when the largest value was sent and the sender does not wrap, Z_ENULL for a
+ * null argument; zeroed on every error. */
+z_result_t wz_capi_c_e2e_sender_get_next(const wz_capi_c_loaned_e2e_sender_t *this_,
+                                         uint64_t *out);
 
 /* Make `value` the one the next frame carries. A value past the counter
  * field's width is accepted here and refused by the frame, as a start
@@ -873,10 +873,10 @@ z_result_t wz_capi_c_segment_sender_split(
     void *context, wz_capi_c_segment_result_t *result,
     z_owned_string_t *refusal);
 
-/* The number the next message carries. false, and nothing written, when
- * the largest was sent and the sender does not restart, or when an
- * argument is null. */
-bool wz_capi_c_segment_sender_get_next(
+/* The number the next message carries, written to out.
+ * WZ_CAPI_C_E_NOT_FOUND when the largest was sent and the sender does not
+ * restart, Z_ENULL for a null argument; zeroed on every error. */
+z_result_t wz_capi_c_segment_sender_get_next(
     const wz_capi_c_loaned_segment_sender_t *this_, uint64_t *out);
 
 /* Make `value` the number the next message carries. A value past the
@@ -1318,9 +1318,11 @@ z_result_t wz_capi_c_event_read(uint64_t *cursor, wz_capi_c_event_t *out, uint64
 /* Every event before sequence number `upto` has been read and may be
  * overwritten. Only forward. */
 z_result_t wz_capi_c_event_advance(uint64_t upto);
-/* Events a full log refused under drop-newest; 0 under overwrite-oldest,
- * and 0 with no log open, which refused nothing. */
-uint32_t wz_capi_c_event_get_dropped(void);
+/* Write to out how many events a full log refused under drop-newest, which
+ * stops at 4294967295; 0 under overwrite-oldest. WZ_CAPI_C_E_NOT_OPEN or
+ * WZ_CAPI_C_E_RELEASED with no log, Z_ENULL for a NULL out; zeroed on every
+ * error. */
+z_result_t wz_capi_c_event_get_dropped(uint64_t *out);
 
 /* ---- The supervisor (feature supervision) -------------------------- *
  *
@@ -1359,7 +1361,6 @@ typedef uint8_t wz_capi_c_supervision_state_t;
 #define WZ_CAPI_C_SUPERVISION_ARMED ((wz_capi_c_supervision_state_t)1)
 #define WZ_CAPI_C_SUPERVISION_EXPIRING ((wz_capi_c_supervision_state_t)2)
 #define WZ_CAPI_C_SUPERVISION_EXPIRED ((wz_capi_c_supervision_state_t)3)
-#define WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT ((wz_capi_c_supervision_state_t)255)
 
 /* Set the callback check calls, or clear it with a NULL `call`. With none set
  * an expired checkpoint is still marked expired and makes the supervisor
@@ -1381,11 +1382,15 @@ z_result_t wz_capi_c_supervision_feed(uint8_t checkpoint);
  * build does not have. */
 z_result_t wz_capi_c_supervision_stop(uint8_t checkpoint);
 z_result_t wz_capi_c_supervision_check(void);
-/* Whether at least one checkpoint is supervised and every supervised one is
- * armed. */
-bool wz_capi_c_supervision_get_healthy(void);
-/* The state of the checkpoint, one of the five above. */
-wz_capi_c_supervision_state_t wz_capi_c_supervision_get_state(uint8_t checkpoint);
+/* Write to out whether every supervised checkpoint is armed.
+ * WZ_CAPI_C_E_NOT_FOUND with none supervised, Z_ENULL for a NULL out; false on
+ * every error. */
+z_result_t wz_capi_c_supervision_get_healthy(bool *out);
+/* Write to out the state of the checkpoint, one of the four above. Z_EINVAL
+ * for a checkpoint the process does not watch, Z_ENULL for a NULL out; zeroed
+ * on every error. */
+z_result_t wz_capi_c_supervision_get_state(uint8_t checkpoint,
+                                           wz_capi_c_supervision_state_t *out);
 
 /* ---- The resource snapshot (feature resource-snapshot) ------------- *
  *
@@ -1443,9 +1448,10 @@ typedef z_result_t (*wz_capi_c_snapshot_source_fn)(wz_capi_c_resource_reading_t 
  * may set another, or clear itself, from inside its read. */
 z_result_t wz_capi_c_snapshot_set_source(wz_capi_c_snapshot_source_fn read,
                                          void (*drop)(void *context), void *context);
-/* 1 when a snapshot was taken, 0 when none was due, Z_ENULL for a NULL
- * or closed session. The first call takes one. */
-z_result_t wz_capi_c_snapshot_poll(const z_loaned_session_t *session);
+/* Take a snapshot when one is due and write to out_taken, which may be NULL,
+ * whether one was. Z_ENULL for a NULL or closed session; false on every error.
+ * The first call takes one. */
+z_result_t wz_capi_c_snapshot_poll(const z_loaned_session_t *session, bool *out_taken);
 /* The most bytes read writes: a record of the build's histogram buckets.
  * A record states its own size and bucket count in its header (bytes 2 to
  * 4), and may carry fewer buckets than the build's; a reader reads the

@@ -90,14 +90,22 @@ pub unsafe extern "C" fn wz_capi_c_snapshot_set_source(
 }
 
 /// Take a snapshot if the build's period has passed since the last, of the session `session`'s
-/// received messages and whatever the source answers. 1 when one was taken, 0 when none was due,
-/// `Z_ENULL` for a null or closed session. The first call takes one.
+/// received messages and whatever the source answers, and write to `out_taken`, which may be null,
+/// whether one was. `Z_ENULL` for a null or closed session; false on every error. The first call
+/// takes one.
 ///
 /// # Safety
-/// `session` is a loaned session of this library, or null.
+/// `session` is a loaned session of this library, or null; `out_taken` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_snapshot_poll(session: *const z_loaned_session_t) -> ZResult {
+pub unsafe extern "C" fn wz_capi_c_snapshot_poll(
+    session: *const z_loaned_session_t,
+    out_taken: *mut bool,
+) -> ZResult {
     guarded(|| {
+        if !out_taken.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe { *out_taken = false };
+        }
         // SAFETY: the caller's contract.
         let Some(handle) = (unsafe { session_handle(session) }) else {
             return Z_ENULL;
@@ -108,7 +116,12 @@ pub unsafe extern "C" fn wz_capi_c_snapshot_poll(session: *const z_loaned_sessio
             return crate::result::Z_EGENERIC;
         }
         // What the receive paths of the session's faces have counted, as its engine reads them.
-        ZResult::from(snapshot::poll(|| handle.message_reading()))
+        let taken = snapshot::poll(|| handle.message_reading());
+        if !out_taken.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe { *out_taken = taken };
+        }
+        Z_OK
     })
 }
 
@@ -189,7 +202,16 @@ mod tests {
     fn a_null_session_and_null_outputs_are_refused_without_a_write() {
         // SAFETY: the nulls are what the doors refuse.
         unsafe {
-            assert_eq!(wz_capi_c_snapshot_poll(std::ptr::null()), Z_ENULL);
+            let mut taken = true;
+            assert_eq!(
+                wz_capi_c_snapshot_poll(std::ptr::null(), &mut taken),
+                Z_ENULL
+            );
+            assert!(!taken, "a refused poll took none");
+            assert_eq!(
+                wz_capi_c_snapshot_poll(std::ptr::null(), std::ptr::null_mut()),
+                Z_ENULL
+            );
             let mut length = 5usize;
             assert_eq!(
                 wz_capi_c_snapshot_read(std::ptr::null_mut(), 0, &mut length),

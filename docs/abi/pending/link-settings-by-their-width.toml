@@ -1,0 +1,13 @@
+summary = '''
+`zext_link_settings_t` is 72 bytes, not 112: each of its times is a `uint32_t` of milliseconds, as every length of time a
+program states, and `max_members` and `max_links` are `uint16_t`, so no count past 65535 can be stated and none is
+refused. `retry_most_ms` is named `retry_max_ms`. `initial_sn` stays a `uint64_t`. A program that names `retry_most_ms`
+does not compile, and one built before is refused by its `struct_size`.
+'''
+change = "break"
+reason = '''
+one width for one meaning: a length of time a program states is 32 bits of milliseconds in every struct but this one, and a
+count takes the width of its range. Decided by the owner's delegate on 2027-01-01 for the final shape of the
+interface.
+'''
+approved_by = "the owner's delegate, 2027-01-01"

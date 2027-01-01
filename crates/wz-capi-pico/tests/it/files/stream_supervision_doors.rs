@@ -26,7 +26,7 @@ use wz_capi_pico::closures::{
 };
 #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
 use wz_capi_pico::result::Z_ERR_GENERIC;
-use wz_capi_pico::result::{Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
+use wz_capi_pico::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 use wz_capi_pico::stream_supervision::*;
 #[cfg(feature = "time-base")]
 use wz_capi_pico::time_base::{
@@ -218,6 +218,20 @@ fn poll(this: *const zext_loaned_stream_supervisor_t) -> usize {
     told
 }
 
+/// What `door` says of the supervisor in one byte, read over a value none of them has.
+fn read(
+    door: unsafe extern "C" fn(*const zext_loaned_stream_supervisor_t, *mut u8) -> ZResult,
+    this: *const zext_loaned_stream_supervisor_t,
+) -> (ZResult, u8) {
+    let mut out = 99;
+    let code = unsafe { door(this, &mut out) };
+    (code, out)
+}
+
+fn phase(this: *const zext_loaned_stream_supervisor_t) -> (ZResult, zext_stream_phase_t) {
+    read(zext_stream_supervisor_get_phase, this)
+}
+
 fn add(this: *mut zext_loaned_stream_supervisor_t, period: u32, sender: u32) -> u32 {
     let mut stream = u32::MAX;
     assert_eq!(
@@ -247,28 +261,15 @@ fn a_stream_that_stops_is_told_once_after_the_start_delay_from_the_first_poll() 
     // A deadline of 15 x 2 = 30 ms.
     let stream = add(this, 15, 0xB0B);
 
-    assert_eq!(
-        unsafe { zext_stream_supervisor_get_phase(this) },
-        ZEXT_STREAM_UNCLOCKED,
-        "no poll yet"
-    );
+    assert_eq!(phase(this), (Z_OK, ZEXT_STREAM_UNCLOCKED), "no poll yet");
     assert_eq!(poll(this), 0);
-    assert_eq!(
-        unsafe { zext_stream_supervisor_get_phase(this) },
-        ZEXT_STREAM_DELAYING
-    );
+    assert_eq!(phase(this), (Z_OK, ZEXT_STREAM_DELAYING));
     clock.set(5_099);
     assert_eq!(poll(this), 0);
-    assert_eq!(
-        unsafe { zext_stream_supervisor_get_phase(this) },
-        ZEXT_STREAM_DELAYING
-    );
+    assert_eq!(phase(this), (Z_OK, ZEXT_STREAM_DELAYING));
     clock.set(5_100);
     assert_eq!(poll(this), 0);
-    assert_eq!(
-        unsafe { zext_stream_supervisor_get_phase(this) },
-        ZEXT_STREAM_ACTIVE
-    );
+    assert_eq!(phase(this), (Z_OK, ZEXT_STREAM_ACTIVE));
 
     clock.set(5_130);
     assert_eq!(poll(this), 0, "the deadline, not past it");
@@ -291,7 +292,8 @@ fn a_stream_that_stops_is_told_once_after_the_start_delay_from_the_first_poll() 
     assert_eq!(poll(this), 1);
     let seen = losses.take();
     assert_eq!(seen[0].errors, 2);
-    let notify = unsafe { zext_stream_supervisor_get_notify(this) };
+    let (code, notify) = read(zext_stream_supervisor_get_notify, this);
+    assert_eq!(code, Z_OK);
     match notify {
         ZEXT_STREAM_NOTIFY_LAST_VALUE => {
             assert_eq!(seen[0].value.as_deref(), Some(&payload[..]))
@@ -305,7 +307,10 @@ fn a_stream_that_stops_is_told_once_after_the_start_delay_from_the_first_poll() 
         Z_OK
     );
     assert_eq!(errors, 2);
-    assert_eq!(unsafe { zext_stream_supervisor_get_node_errors(this) }, 2);
+    assert_eq!(
+        read(zext_stream_supervisor_get_node_errors, this),
+        (Z_OK, 2)
+    );
     drop_supervisor(&mut owned);
 }
 
@@ -358,10 +363,7 @@ fn an_absent_sender_is_not_judged_and_a_failing_condition_tells_nothing() {
         clock.set(now);
         assert_eq!(poll(this), 0, "inactive at {now}");
     }
-    assert_eq!(
-        unsafe { zext_stream_supervisor_get_phase(this) },
-        ZEXT_STREAM_INACTIVE
-    );
+    assert_eq!(phase(this), (Z_OK, ZEXT_STREAM_INACTIVE));
     assert!(losses.take().is_empty());
     assert_eq!(
         unsafe { zext_stream_supervisor_set_condition(this, true) },
@@ -369,7 +371,10 @@ fn an_absent_sender_is_not_judged_and_a_failing_condition_tells_nothing() {
     );
     clock.set(60_000);
     assert_eq!(poll(this), 0);
-    assert_eq!(unsafe { zext_stream_supervisor_get_node_errors(this) }, 0);
+    assert_eq!(
+        read(zext_stream_supervisor_get_node_errors, this),
+        (Z_OK, 0)
+    );
     clock.set(60_021);
     assert_eq!(poll(this), 2);
     let seen = losses.take();
@@ -395,15 +400,9 @@ fn a_supervisor_with_no_time_base_runs_on_the_library_s_clock() {
         3,
     );
     let this = unsafe { zext_stream_supervisor_loan(&owned) };
-    assert_eq!(
-        unsafe { zext_stream_supervisor_get_phase(this) },
-        ZEXT_STREAM_UNCLOCKED
-    );
+    assert_eq!(phase(this), (Z_OK, ZEXT_STREAM_UNCLOCKED));
     assert_eq!(poll(this), 0);
-    assert_eq!(
-        unsafe { zext_stream_supervisor_get_phase(this) },
-        ZEXT_STREAM_ACTIVE
-    );
+    assert_eq!(phase(this), (Z_OK, ZEXT_STREAM_ACTIVE));
     assert_eq!(
         unsafe { zext_stream_supervisor_received(this, stream, std::ptr::null(), 0) },
         Z_OK
@@ -501,7 +500,7 @@ fn what_the_table_cannot_hold_is_refused_with_the_code_the_header_names() {
             zext_stream_supervisor_get_stream_errors(this, 0, std::ptr::null_mut()),
             Z_ERR_NULL
         );
-        if zext_stream_supervisor_get_notify(this) == ZEXT_STREAM_NOTIFY_LAST_VALUE {
+        if read(zext_stream_supervisor_get_notify, this) == (Z_OK, ZEXT_STREAM_NOTIFY_LAST_VALUE) {
             let long = [0u8; 9];
             assert_eq!(
                 zext_stream_supervisor_received(this, 0, long.as_ptr(), long.len()),
@@ -517,13 +516,10 @@ fn what_the_table_cannot_hold_is_refused_with_the_code_the_header_names() {
         Z_ERR_NULL,
         "the gravestone"
     );
+    assert_eq!(phase(this), (Z_ERR_NULL, 0));
     assert_eq!(
-        unsafe { zext_stream_supervisor_get_phase(this) },
-        ZEXT_STREAM_NO_SUPERVISOR
-    );
-    assert_eq!(
-        unsafe { zext_stream_supervisor_get_notify(this) },
-        ZEXT_STREAM_NOTIFY_NO_SUPERVISOR
+        read(zext_stream_supervisor_get_notify, this),
+        (Z_ERR_NULL, 0)
     );
 }
 
@@ -659,8 +655,8 @@ fn task_polls_until_it_is_stopped() {
     }
     // The task activates the supervisor at the program's time 0; then the time moves past the
     // deadline.
-    until("the task's first poll", || unsafe {
-        zext_stream_supervisor_get_phase(this) == ZEXT_STREAM_ACTIVE
+    until("the task's first poll", || {
+        phase(this) == (Z_OK, ZEXT_STREAM_ACTIVE)
     });
     losses.stops.store(this, Ordering::SeqCst);
     clock.set(21);

@@ -77,8 +77,7 @@ struct Seen {
     entity: u8,
     id: u64,
     key: Option<String>,
-    zid_len: u8,
-    zid: [u8; 16],
+    node: [u8; 16],
     phase: u8,
 }
 
@@ -141,8 +140,7 @@ unsafe extern "C" fn on_event(
         entity: event.entity,
         id: event.id,
         key,
-        zid_len: event.zid_len,
-        zid: event.zid,
+        node: event.node.id,
         phase: event.phase,
     });
 }
@@ -395,17 +393,15 @@ fn a_watch_hears_its_kind_declared_and_undeclared_by_the_peer_that_declared_it()
                 "declared after the watch"
             );
             if peer_built {
-                assert!(seen.zid_len > 0, "the peer is named: {seen:?}");
                 assert_eq!(
-                    seen.zid, declarer_zid,
+                    seen.node, declarer_zid,
                     "by the zenoh id of the session that declared"
                 );
             } else {
                 assert_eq!(
-                    seen.zid_len, 0,
+                    seen.node, [0u8; 16],
                     "without the capability the peer is not named"
                 );
-                assert_eq!(seen.zid, [0u8; 16]);
             }
         }
         // Every kind has been told to its own watch by now, so a watch told another kind's
@@ -435,9 +431,9 @@ fn a_watch_hears_its_kind_declared_and_undeclared_by_the_peer_that_declared_it()
             assert_eq!(seen.key, named, "the key it was declared on, where known");
             assert_eq!(seen.phase, ZEXT_DECLARATION_PHASE_LIVE);
             if peer_built {
-                assert_eq!(seen.zid, declarer_zid);
+                assert_eq!(seen.node, declarer_zid);
             } else {
-                assert_eq!(seen.zid_len, 0);
+                assert_eq!(seen.node, [0u8; 16]);
             }
         }
 
@@ -461,8 +457,8 @@ fn a_watch_hears_its_kind_declared_and_undeclared_by_the_peer_that_declared_it()
                 assert_eq!(synced.len(), 2, "once per establishment: {synced:?}");
                 assert!(synced.iter().all(|e| e.id == 0 && e.key.is_none()));
                 if peer_built {
-                    assert_eq!(synced[0].zid, declarer_zid);
-                    assert_eq!(synced[1].zid, second_zid);
+                    assert_eq!(synced[0].node, declarer_zid);
+                    assert_eq!(synced[1].node, second_zid);
                 }
             }
         } else {
@@ -700,7 +696,7 @@ fn a_watch_declared_after_the_peer_declared_is_told_what_the_peer_holds_first() 
                 "held by the peer when the watch came"
             );
             if peer_built {
-                assert_eq!(seen.zid, declarer_zid, "named by the peer that holds it");
+                assert_eq!(seen.node, declarer_zid, "named by the peer that holds it");
             }
         }
         let held_id = late[1].2.declared("demo/watch/qbl").unwrap().id;
