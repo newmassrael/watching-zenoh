@@ -3805,7 +3805,12 @@ impl<'a> OutboundMessage<'a> {
         )
     }
 
-    /// An interest: on the Control band, as zenoh's interests ride.
+    /// An interest: on the Control band, as zenoh's interests ride, and waiting for room whatever
+    /// its own QoS says. zenoh-pico sends its interests so, and writes no `ext_qos` on most of them
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `if (_z_send_n_msg(zn, &n_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`).
+    /// A message with none reads as droppable, which would leave a liveliness get's ask to the
+    /// short wait of a put that may be lost.
     pub fn interest(
         qos: crate::sample::QosLevel,
         reliable: bool,
@@ -3813,7 +3818,11 @@ impl<'a> OutboundMessage<'a> {
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         Self::made(
-            Outbound::control(qos, reliable, size),
+            Outbound::control(
+                qos.with_congestion(crate::qos::CongestionControl::Block),
+                reliable,
+                size,
+            ),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
             LossAnswer::ToClient,
             body,
