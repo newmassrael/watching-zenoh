@@ -6381,7 +6381,8 @@ struct RoomTable {
     #[cfg(wz_behind_waiters)]
     in_stack: u32,
     /// How many of those the last ring is still to wake. A wait that finds the bell takes it from the
-    /// others, so each that wakes rings it again until none is left.
+    /// others, so each that wakes rings it again until none is left, and until then no send the ring
+    /// told already waits on the bell beside them (`LinkRooms::sleep`).
     #[cfg(wz_behind_waiters)]
     unrung: u32,
     /// Whether the session closed (`LinkRooms::close`): no send sleeps past it.
@@ -7402,7 +7403,10 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// look, and whether something but the bound ended it.
     ///
     /// Where `on` names nothing the send sleeps on the lock's own wait. One that names a link's room or
-    /// input sleeps in the stack's, beside the bell; a stack that has none bounds it at a look.
+    /// input sleeps in the stack's, beside the bell; a stack that has none bounds it at a look. While
+    /// the last ring is still to wake another send there, the bell is that one's: this send, which the
+    /// ring told already, sleeps on the lock's own wait until none is left to wake, and its caller
+    /// looks again before it sleeps in the stack's.
     #[cfg(wz_behind_waiters)]
     #[inline(never)]
     fn sleep(&self, seen: Option<u32>, on: &mut NamedWaits, bound_us: u64) -> Slept {
@@ -7416,7 +7420,8 @@ impl<W: LinkWaits> LinkRooms<W> {
         if bound_us == 0 || rooms.closed || seen.is_some_and(|seen| seen != rings) {
             return Slept { rings, moved: true };
         }
-        if on.is_empty() {
+        let others_bell = rooms.unrung != 0 && self.bell.is_some();
+        if on.is_empty() || others_bell {
             #[cfg(all(test, feature = "std"))]
             {
                 drop(rooms);
@@ -7426,7 +7431,7 @@ impl<W: LinkWaits> LinkRooms<W> {
                 }
                 self.sleep_us.store(bound_us, Ordering::Relaxed);
                 rooms = lock(&self.rooms);
-                if rooms.closed || rooms.rings != rings {
+                if rooms.closed || rooms.rings != rings || (others_bell && rooms.unrung == 0) {
                     return slept(&rooms);
                 }
             }
@@ -7455,16 +7460,20 @@ impl<W: LinkWaits> LinkRooms<W> {
         let found = self.waits.wait_ready(on, bound_us) != 0;
         let mut rooms = lock(&self.rooms);
         rooms.in_stack = rooms.in_stack.saturating_sub(1);
-        if rooms.rings != rings {
+        let told = rooms.rings != rings;
+        if told {
             rooms.unrung = rooms.unrung.saturating_sub(1);
         }
         let mut slept = slept(&rooms);
         slept.moved |= found;
         let unrung = rooms.unrung;
+        let freed = told && unrung == 0 && rooms.asleep != 0;
         drop(rooms);
         // Taken by this wait, whether it was rung for it or not.
         if unrung != 0 {
             self.ring_bell();
+        } else if freed {
+            self.rung.notify_all();
         }
         slept
     }
