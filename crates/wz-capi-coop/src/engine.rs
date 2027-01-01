@@ -4094,14 +4094,11 @@ pub struct Session<
     /// the step let go of its link (`Self::link_call_ended`).
     #[cfg(wz_leaves_answers)]
     waits_owed: AtomicBool,
-    /// Whether a link had no room for a column's get (`unasked`), so a look that finds none reads one
-    /// word. Set and cleared under the session's lock.
-    #[cfg(wz_asks_again)]
-    unasked: AtomicBool,
-    /// Whether a periodic job may owe a link its word (`direct::beats`), so a put and a look read one word to
-    /// know that none does. Written under the session's lock.
-    #[cfg(wz_beats_wait)]
-    beats_owed: AtomicBool,
+    /// Whether a link had no room for a column's get (`owed::UNASKED`), and whether a periodic job may
+    /// owe a link its word (`owed::BEATS`), so a put and a look that find neither read one word.
+    /// Written under the session's lock.
+    #[cfg(any(wz_asks_again, wz_beats_wait))]
+    looks_owed: owed::Marks,
     /// Whether a row of the faces' table owes the parts of a link it lost to the send place of
     /// another row's face (`direct::Session::pay_joined`), so the session reads one word to know
     /// whether any does. Written under the session's lock.
@@ -22539,10 +22536,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).answers_meet).write(AtomicBool::new(false));
             #[cfg(wz_leaves_answers)]
             addr_of_mut!((*at).waits_owed).write(AtomicBool::new(false));
-            #[cfg(wz_asks_again)]
-            addr_of_mut!((*at).unasked).write(AtomicBool::new(false));
-            #[cfg(wz_beats_wait)]
-            addr_of_mut!((*at).beats_owed).write(AtomicBool::new(false));
+            #[cfg(any(wz_asks_again, wz_beats_wait))]
+            addr_of_mut!((*at).looks_owed).write(owed::Marks::none());
             #[cfg(wz_joins_apart)]
             addr_of_mut!((*at).owes_parts).write(AtomicBool::new(false));
             #[cfg(all(wz_send_lock, not(wz_in_place)))]
@@ -22782,10 +22777,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     answers_meet: _,
                 #[cfg(wz_leaves_answers)]
                     waits_owed: _,
-                #[cfg(wz_asks_again)]
-                    unasked: _,
-                #[cfg(wz_beats_wait)]
-                    beats_owed: _,
+                #[cfg(any(wz_asks_again, wz_beats_wait))]
+                    looks_owed: _,
                 #[cfg(wz_joins_apart)]
                     owes_parts: _,
                 #[cfg(all(wz_send_lock, not(wz_in_place)))]
@@ -25455,7 +25448,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         done.map(|done| (id, done))
                     });
                     #[cfg(wz_beats_wait)]
-                    if ran_one && self.beats_owed.load(Ordering::Acquire) {
+                    if ran_one && self.owes_beats() {
                         marked = self.mark_for_beats(&core.0);
                     }
                     // A job that kept the hold of every link leaves the jobs still due to the read
@@ -29645,7 +29638,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             let roomless = left.less(&left.less(&notes.full()));
                             let waited = unasked::leave_unasked(core, get, &roomless, &routed);
                             if !waited.is_empty() {
-                                self.unasked.store(true, Ordering::Release);
+                                self.looks_owed.set(owed::UNASKED, true);
                                 issue.issued = issue.issued.saturating_add(1);
                                 issue.back = issue.back.less(&waited);
                                 #[cfg(all(wz_counts_refused, wz_request_waits))]

@@ -53,8 +53,8 @@ use wz_session_core::wire_id::RequestId;
 
 #[cfg(wz_owes_answers)]
 use super::room_wait::{link_sender, COMES_BACK};
-use super::seat::this_thread;
 use super::table_rows::{RowsHeld, UnmadeRows};
+use super::{owed::Marks, seat::this_thread};
 
 /// The rows of the queries waited for, which the engine's open hands the table's maker.
 pub(super) type WaitedRows =
@@ -170,13 +170,17 @@ impl<Abi: EngineCallbacks> Drop for TakesRoom<'_, Abi> {
     }
 }
 
+/// A node may wait (`Answered::told`).
+const WAITS: u8 = 1;
+/// A run that puts is under way, or a node stands for a link (`Answered::told`).
+const ASKS: u8 = 1 << 1;
+
 /// The nodes that wait for the Final of their queries.
 pub(super) struct Answered<Abi: EngineCallbacks> {
-    /// Whether a node may wait, so an answer of a session with none costs one atomic read.
-    waits: AtomicBool,
-    /// Whether a run that puts is under way or a node stands for a link: the one word a put asks to find
-    /// it goes to every face it reaches. Written under the lock of the nodes.
-    asks: AtomicBool,
+    /// Whether a node may wait (`WAITS`), so an answer of a session with none costs one atomic read,
+    /// and whether a run that puts is under way or a node stands for a link (`ASKS`): the one word a
+    /// put asks to find it goes to every face it reaches. Written under the lock of the nodes.
+    told: Marks,
     /// The run that puts is inside a put of its own.
     in_put: AtomicBool,
     /// A link asked for its room was looked at since a node kept past the table ran
@@ -212,11 +216,10 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         let at = at.as_ptr();
         // SAFETY: the caller's contract; each field is written once, the lock where it stays.
         unsafe {
-            addr_of_mut!((*at).waits).write(AtomicBool::new(false));
+            addr_of_mut!((*at).told).write(Marks::none());
             os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).nodes)), |nodes| {
                 nodes.write(AnswerWaits::over(rows.table()))
             });
-            addr_of_mut!((*at).asks).write(AtomicBool::new(false));
             addr_of_mut!((*at).run_on).write(AtomicUsize::new(0));
             addr_of_mut!((*at).in_put).write(AtomicBool::new(false));
             #[cfg(wz_owes_answers)]
@@ -249,7 +252,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         let awaited = unsafe { node.as_ref() }.awaited();
         let mut nodes = self.nodes.lock();
         // Told before the row is read: an answer that ends after the read finds it told, and looks.
-        self.waits.store(true, Ordering::SeqCst);
+        self.told.set(WAITS, true);
         // A look before the node asks for its room below is not for it, and nobody may run for that one.
         #[cfg(wz_owes_answers)]
         if nodes.count_past() == 0 {
@@ -309,7 +312,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     /// `generation`, or to any of that link for none (`AnswerWaits::awaits_room`).
     #[cfg(wz_owes_answers)]
     pub(super) fn awaits_room(&self, generation: u64, rid: Option<RequestId>) -> bool {
-        self.waits.load(Ordering::SeqCst) && self.nodes.lock().awaits_room(generation, rid)
+        self.waits() && self.nodes.lock().awaits_room(generation, rid)
     }
 
     /// Whether an answer over the link of `generation` is to be gone on with before another query of that
@@ -317,8 +320,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     pub(super) fn goes_on(&self, generation: u64) -> bool {
-        self.waits.load(Ordering::SeqCst)
-            && (self.past_goes_on() || self.nodes.lock().goes_on(generation))
+        self.waits() && (self.past_goes_on() || self.nodes.lock().goes_on(generation))
     }
 
     /// Have `node` stand for the link `of` names, `answers` saying whether its query is answered still
@@ -335,7 +337,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     ) -> Result<(), AfterRefused> {
         let mut nodes = self.nodes.lock();
         // Told before the row is read, as `Self::keep` tells it.
-        self.waits.store(true, Ordering::SeqCst);
+        self.told.set(WAITS, true);
         let kept = if answers() {
             // SAFETY: the caller's.
             unsafe { nodes.keep_link(node, of) }
@@ -367,17 +369,17 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
 
     /// Say what stands of `nodes`, under whose lock this is called.
     fn tell(&self, nodes: &AnswerWaits<RowsHeld>) {
-        self.waits.store(!nodes.is_empty(), Ordering::SeqCst);
         let asks = nodes.puts_now();
         #[cfg(wz_owes_answers)]
         let asks = asks || nodes.stands_for_links();
-        self.asks.store(asks, Ordering::Relaxed);
+        let waits = if nodes.is_empty() { 0 } else { WAITS };
+        self.told.tell(waits | if asks { ASKS } else { 0 });
     }
 
     /// The Final of the query `names` answers for left behind the whole of its answer, told before its
     /// row goes (`AnswerWaits::went_whole`): one atomic read where no node waits.
     pub(super) fn went_whole(&self, names: &dyn Fn(QueryRow) -> bool) {
-        if self.waits.load(Ordering::SeqCst) {
+        if self.waits() {
             self.nodes
                 .lock()
                 .went_whole(&|generation, rid| names(QueryRow { generation, rid }));
@@ -387,7 +389,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     /// The answer to `query` is over, and what waits for that is left to the next call of
     /// [`Self::run`] (`AnswerWaits::end_told`).
     pub(super) fn end_told(&self, query: QueryRow) {
-        if self.waits.load(Ordering::SeqCst) {
+        if self.waits() {
             self.nodes
                 .lock()
                 .end_told(&|generation, rid| QueryRow { generation, rid } == query);
@@ -441,7 +443,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         #[cfg(wz_owes_answers)]
         let mut passes = None;
         let mut runs = (!quiet).then_some(0);
-        while self.waits.load(Ordering::SeqCst) {
+        while self.waits() {
             let mut nodes = self.nodes.lock();
             #[cfg(wz_owes_answers)]
             nodes.links_looked(&|place| looked(&one_face(place)));
@@ -631,14 +633,20 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     pub(super) fn asks_for_looks(&self) -> bool {
-        self.asks() || self.waits.load(Ordering::SeqCst)
+        self.told.any(ASKS | WAITS, Ordering::SeqCst)
+    }
+
+    /// Whether a node may wait.
+    #[inline(always)]
+    fn waits(&self) -> bool {
+        self.told.any(WAITS, Ordering::SeqCst)
     }
 
     /// Whether a put has anything to ask of the nodes: a run that puts is under way, on this thread or
     /// another, or a node stands for a link.
     #[inline(always)]
     pub(super) fn asks(&self) -> bool {
-        self.asks.load(Ordering::Relaxed)
+        self.told.any(ASKS, Ordering::Relaxed)
     }
 
     /// Whether a node stands for the link of the generation `generation` at place `at`: what that is
@@ -1064,10 +1072,10 @@ mod tests {
             unsafe { table.keep(NonNull::from(&node), row, |_| answers) }
         };
         assert_eq!(keep(1, false), Err(AfterRefused::Over));
-        assert!(!table.waits.load(Ordering::SeqCst));
+        assert!(!table.waits());
         assert_eq!(keep(2, true), Ok(true));
         assert_eq!(keep(3, false), Err(AfterRefused::Over));
-        assert!(table.waits.load(Ordering::SeqCst), "one waits");
+        assert!(table.waits(), "one waits");
         let run = |over: &dyn Fn(OverAsk, QueryRow) -> bool| {
             table.run(
                 over,
@@ -1093,7 +1101,7 @@ mod tests {
         assert_eq!(ran.get(), 0, "CONTROL: answered yet");
         run(&|_, row| row.rid == 2);
         assert_eq!(ran.get(), 1);
-        assert!(!table.waits.load(Ordering::SeqCst), "nothing looked for");
+        assert!(!table.waits(), "nothing looked for");
         assert_eq!(keep(4, true), Ok(true));
         drop(table);
         assert_eq!(ran.get(), 2, "the drop ran what waited");
@@ -1276,7 +1284,7 @@ mod tests {
         run(true);
         assert_eq!(program.ran.get(), 3 * MOST_PUTS + 2, "each its last run");
         assert_eq!(asked.get(), 3);
-        assert!(!table.waits.load(Ordering::SeqCst));
+        assert!(!table.waits());
     }
 
     /// A call that tells of the ends of answers comes back though each run finds another answer over, as
@@ -1363,7 +1371,7 @@ mod tests {
         }
         run(true);
         assert_eq!((program.ran.get(), asked.get()), (ENOUGH, 2), "every one");
-        assert!(!table.waits.load(Ordering::SeqCst));
+        assert!(!table.waits());
     }
 
     /// What waits for the room of a query a full table has no place for is kept past it and run once: by

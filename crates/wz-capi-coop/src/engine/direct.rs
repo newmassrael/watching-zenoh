@@ -16523,11 +16523,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the call of the clock, in a register the program's call would save.
         // A clock may start at 0, which is no reading here, and before every due a look keeps.
         let now_us = self.due.now_us().max(1);
-        let mut bits = 0;
-        let left_us = self.look_left(now_us, || {
-            bits = self.rooms.waits().marks() & self.quiet.marks();
-        });
-        if left_us.is_none() || bits != 0 {
+        let looks = StepRead {
+            now_us,
+            left_us: None,
+        };
+        let kept_us = self.quiet.due_us();
+        if kept_us <= now_us {
+            return looks;
+        }
+        let bits = self.rooms.waits().marks() & self.quiet.marks();
+        let left_us = self.look_left(kept_us, now_us);
+        if left_us.is_none() {
+            return looks;
+        }
+        if bits != 0 {
             return StepRead { now_us, left_us };
         }
         #[cfg(test)]
@@ -16538,14 +16547,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         StepRead { now_us: 0, left_us }
     }
 
-    /// How long from `now_us`, past 0, the look the last read kept stands (`Self::quiet`), by the
-    /// dues as they stand: one read for a step's door and for the report of a step that turned
-    /// something (`Self::report_read`). `None` where none is kept, something came due or the look was
-    /// moved meanwhile. What `marks` reads is of the look this tells of.
+    /// How long from `now_us`, past 0, the look the last read kept stands, its due read as `kept_us`
+    /// (`Self::quiet`), by the dues as they stand: one read for a step's door and for the report of a
+    /// step that turned something (`Self::report_read`). `None` where none is kept, something came due
+    /// or the look was moved since `kept_us` was read.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
-    fn look_left(&self, now_us: u64, marks: impl FnOnce()) -> Option<core::num::NonZeroU64> {
-        let kept_us = self.quiet.due_us();
+    fn look_left(&self, kept_us: u64, now_us: u64) -> Option<core::num::NonZeroU64> {
         if kept_us <= now_us {
             return None;
         }
@@ -16553,7 +16561,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.router_rang() {
             return None;
         }
-        marks();
         let mut links_due = wz_session_core::due_word::LeastDue::NONE;
         for face in self.direct.walked() {
             // Whether the link is established is not asked, as a wait asks it
@@ -23604,7 +23611,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             let (now_us, left_us) = if now_us == 0 {
                 let now_us = self.due.now_us().max(1);
-                (now_us, self.look_left(now_us, || {}))
+                (now_us, self.look_left(self.quiet.due_us(), now_us))
             } else {
                 (now_us, None)
             };
@@ -24727,10 +24734,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let asks = self.answered.asks_for_looks();
             #[cfg(not(feature = "replay-cache"))]
             let asks = false;
-            #[cfg(wz_asks_again)]
-            let asks = asks || self.leaves_unasked();
-            #[cfg(wz_beats_wait)]
-            let asks = asks || self.beats_owed.load(Ordering::Acquire);
+            #[cfg(any(wz_asks_again, wz_beats_wait))]
+            let asks = asks || self.looks_owed.any(u8::MAX, Ordering::Acquire);
             if asks {
                 self.puts_come_again(face, debts);
             }
@@ -26323,7 +26328,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn send_owed_places(&self) {
         let mut from = 0;
         #[cfg(wz_beats_wait)]
-        let beats = self.beats_owed.load(Ordering::Acquire);
+        let beats = self.owes_beats();
         while let Some(at) = self.next_owed_place(from) {
             #[cfg(wz_looks_again)]
             let owes = self.direct.get(at).is_some_and(|face| {
