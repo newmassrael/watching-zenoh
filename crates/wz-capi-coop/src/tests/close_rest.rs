@@ -218,25 +218,22 @@ fn speaks_on(sim: &Sim, at: SocketAddr, every_ms: u64) -> Beside {
 /// that peer's host has.
 #[cfg(all(feature = "link-facts", wz_peer_progress))]
 fn untold_line() -> String {
-    format!(
-        "nothing tells what the peer's host has acknowledged within {LINGER_MS} ms; \
-         what it did acknowledge, its program may not have read"
-    )
+    "nothing tells what the peer's host had acknowledged before the link closed; \
+     what it did acknowledge, its program may not have read"
+        .to_owned()
 }
 
-/// The bytes the one line of `told`, which says nothing else, says the host of a peer that lived had not
+/// The bytes the one line of `told`, which says nothing else, says the peer's host had not
 /// acknowledged.
 #[cfg(feature = "link-facts")]
 fn said_unacknowledged(told: &[String]) -> u32 {
     let [told] = told else {
         panic!("one line: {told:?}");
     };
-    let rest = format!(
-        " bytes the stream took were not acknowledged by the peer's host within {LINGER_MS} ms: \
-         whether they reach it is not known; \
-         what it did acknowledge, its program may not have read"
-    );
-    let bytes = told.strip_suffix(&rest).unwrap_or_else(|| panic!("{told}"));
+    let rest = " bytes the stream took were not acknowledged by the peer's host before the link \
+                closed: whether they reach it is not known; \
+                what it did acknowledge, its program may not have read";
+    let bytes = told.strip_suffix(rest).unwrap_or_else(|| panic!("{told}"));
     bytes.parse().unwrap_or_else(|_| panic!("{told}"))
 }
 
@@ -639,7 +636,8 @@ fn a_peer_that_falls_silent_while_the_close_sleeps_is_waited_for_its_lease_from_
 /// The tokens a link was not told are counted as the close lets go of the session's rows whether the link's
 /// send place is free then or another holds it, as the send a close is made below does, and once: a count
 /// after it finds none. The CONTROL is the free place. Turned red by a count that passes a held link over
-/// (`Session::count_untold_links`), or that leaves what it counted owed (`Replays::count_owed`).
+/// (`Session::count_untold_links`), or that a close finished later makes again
+/// (`EngineHalf::untold_counted`).
 #[cfg(all(
     feature = "link-facts",
     feature = "listen",
@@ -658,7 +656,7 @@ fn what_a_held_link_was_not_told_is_counted_as_a_free_ones_is() {
         let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
         let (_router, engine, _) = tokens_behind_a_full_link(&sim, 4_000, PUT_WAIT_MS, false);
         let before = engine.messages_lost_on_the_books();
-        let count = || engine.count_untold_links();
+        let count = || engine.count_untold_links(&mut crate::engine::HoldersWait::new());
         if held {
             (engine.holding_the_send_place_of(0, count)).expect("the place holds the link");
         } else {
@@ -907,7 +905,7 @@ fn reports_as_told(engine: &IpEngine, told: &[String]) {
         of: "messages",
         bytes: left.bytes,
         unacknowledged: left.unacknowledged,
-        limit_us: LINGER_MS * 1_000,
+        session_closed: true,
     };
     let lines = Vec::from_iter((!line.is_none()).then(|| line.to_string()));
     assert_eq!(told, lines, "{left:?}");
@@ -959,11 +957,13 @@ enum Acknowledged {
     Untold,
 }
 
-/// A close whose link's stack took every put, and whose linger ended with a peer that lives and reads
-/// nothing, says what this end can tell and calls nothing lost: nothing where the peer's host
-/// acknowledged every byte, though its program read none; how many bytes it did not acknowledge, where
-/// it did not; and that nothing tells, where the stack counts none. No message is counted as never left.
-/// One whose peer read all, fell silent for its lease or lost its stream says nothing. The CONTROL is
+/// A close whose link's stack took every put, its peer reading nothing, says what this end can tell and
+/// calls nothing lost, whether its linger ended, the peer fell silent for its lease or ended the stream
+/// first: nothing where the peer's host acknowledged every byte, though its program read none; how many
+/// bytes it did not acknowledge, where it did not (`zext/session.h`, "were not acknowledged: the bytes the
+/// link's stream took and the peer's host had not acknowledged before the link closed, at that limit or
+/// where the peer ended the link or fell silent first"); and that nothing tells, where the stack of a
+/// living peer's link counts none. No message is counted as never left. The CONTROL is
 /// that the peer reads each put, where it reads. Turned red by a close that takes a peer that did not
 /// end its stream for one that lost something (`StreamFlow::unacknowledged` in `wz-runtime-coop`), by a
 /// line said for a count of messages alone (`EngineState::say_never_left`), or by a last turn that
@@ -979,7 +979,9 @@ fn a_close_says_of_a_living_peer_what_its_host_did_not_acknowledge() {
         #[cfg(wz_peer_progress)]
         (Some(WaitEnds::Linger), Acknowledged::Untold),
         (Some(WaitEnds::Lease), Acknowledged::All),
+        (Some(WaitEnds::Lease), Acknowledged::Nothing),
         (Some(WaitEnds::Stream), Acknowledged::All),
+        (Some(WaitEnds::Stream), Acknowledged::Nothing),
         (None, Acknowledged::All),
     ];
     for (driven, (ends, hears)) in [false, true]
@@ -1041,7 +1043,8 @@ fn a_close_says_of_a_living_peer_what_its_host_did_not_acknowledge() {
 
 /// A close says in one line what never left, the puts its link took and the tokens the session held
 /// alike, each one message, as many as its books count lost with it, whatever ended its wait, and in the
-/// same line, apart from it, what the host of a peer that lived did not acknowledge of what did leave.
+/// same line, apart from it, what the peer's host did not acknowledge of what did leave, whichever of the
+/// limit, the lease and the peer's end closed the link (`zext/session.h`, "were not acknowledged").
 /// Turned red by a link that ends within a close and says so apart (`Ending::end`), by a declaration
 /// owed that is counted nowhere (`Session::count_what_stays`) or twice, as a stream that ended refused
 /// it as well (`Reach::send`), or by the line said before the last link went.
@@ -1066,13 +1069,11 @@ fn a_close_says_once_what_never_left_however_its_wait_ends() {
             );
             assert_eq!(tokens_told(&router), 0, "CONTROL: {of}");
             let (messages, bytes) = said_left(&told);
-            let lived = matches!(ends, WaitEnds::Linger);
-            let unacknowledged = told[0].split_once("their link ended first; ");
-            assert_eq!(unacknowledged.is_some(), lived, "{of}");
-            if let Some((_, line)) = unacknowledged {
-                let left = u64::from(said_unacknowledged(&[line.to_owned()]));
-                assert!((1..took.len() as u64 * 800).contains(&left), "{of}");
-            }
+            let (_, unacknowledged) = told[0]
+                .split_once("the close of their session ended first; ")
+                .unwrap_or_else(|| panic!("what its host did not acknowledge: {of}"));
+            let left = u64::from(said_unacknowledged(&[unacknowledged.to_owned()]));
+            assert!((1..took.len() as u64 * 800).contains(&left), "{of}");
             assert_eq!(counted, messages, "{of}");
             let (took, tokens) = (took.len() as u64, TOKENS as u64);
             let reached = WINDOW as u64 / 700 + 1;

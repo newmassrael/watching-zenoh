@@ -29,6 +29,9 @@ mod state;
 mod tests;
 #[cfg(feature = "open-table-tool")]
 mod text;
+#[cfg(feature = "open-table-tool")]
+#[doc(hidden)]
+pub mod tool;
 pub(crate) mod values;
 #[cfg(feature = "open-table-tool")]
 mod write;
