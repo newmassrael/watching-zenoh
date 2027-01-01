@@ -3923,22 +3923,22 @@ fn links_that_never_run_dry_hold_no_connection_off_their_port() {
 /// (`LINKS_SHARE_POOLS`). Each client writes [`TURN_PUTS`] puts before the listener reads, more
 /// than one step of its face takes, so every face holds input until its last put is read; the
 /// listener is read on the test's thread. Each client's puts are checked handed once, in order.
-fn passes_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
+/// `backlog` says what each put weighs and what handing one costs.
+fn passes_of_three_faces(seed: u64, pool: usize, backlog: Backlog) -> Vec<Vec<u8>> {
     const CLIENTS: u8 = 3;
-    // The client and the put's place in its order, and nothing more: each put is a batch small
-    // enough that a receive buffer read to its end holds more of them than one run of a face's
-    // walk takes (`RUN_UNITS` of `wz_session_core::face_read::walk`), so a run ends at its bound
-    // with the rest of its buffer held, and the face keeps that buffer into the next read.
-    const PAYLOAD: usize = 2;
     let sim = Sim::new(seed);
     let (listener, endpoint) = world_reader(&sim, |config| {
         config.max_faces = usize::from(CLIENTS);
+        if let Some(batch) = backlog.batch {
+            config.batch_size = batch;
+        }
         config.limits = super::entity_tables::lowered(|limits| limits.select_rx_pool_buffers(pool));
     });
     // Each put with the pass that handed it, which a read of what is there makes several of.
     type Handed = Vec<(usize, Vec<u8>)>;
     let heard: Arc<wz_host_sync::Mutex<Handed>> = Arc::default();
     let (into, hears) = (heard.clone(), EngineHold::downgrade(&listener));
+    let clock = sim.clock();
     listener
         .declare_entity_on_wire(
             "demo/f/**",
@@ -3950,6 +3950,7 @@ fn passes_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
                     let listener = hears.upgrade().expect("the listener stands");
                     let pass = listener.takes.passes_ended.load(Ordering::SeqCst);
                     into.lock().push((pass, sample.payload.to_vec()));
+                    clock.advance_ms(backlog.cost_ms);
                 }),
             ),
         )
@@ -3963,7 +3964,7 @@ fn passes_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
         .collect();
     for seq in 0..TURN_PUTS {
         for (at, client) in (0u8..).zip(&clients) {
-            let mut payload = vec![b'.'; PAYLOAD];
+            let mut payload = vec![b'.'; backlog.payload];
             payload[0] = at;
             payload[1] = seq;
             put(client, "demo/f/x", &payload);
@@ -4010,6 +4011,29 @@ fn passes_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
 /// The puts each client of [`passes_of_three_faces`] writes.
 const TURN_PUTS: u8 = 48;
 
+/// What the clients of [`passes_of_three_faces`] write, and what its listener's callback takes.
+#[derive(Clone, Copy)]
+struct Backlog {
+    /// The bytes of each put: the client and the put's place in its order lead them.
+    payload: usize,
+    /// The batch the listener advertises; the default's where none is stated.
+    batch: Option<u16>,
+    /// How far the session's clock goes on in each callback.
+    cost_ms: u64,
+}
+
+impl Backlog {
+    /// Each put a batch small enough that a receive buffer read to its end holds more of them than
+    /// one run of a face's walk takes (`RUN_UNITS` of `wz_session_core::face_read::walk`), so a run
+    /// ends at its bound with the rest of its buffer held, and the face keeps that buffer into the
+    /// next read. A callback takes no time.
+    const SMALL: Self = Self {
+        payload: 2,
+        batch: None,
+        cost_ms: 0,
+    };
+}
+
 /// The passes, of those [`passes_of_three_faces`] recorded, in which client `at` still had puts
 /// waiting when the pass began and was handed none.
 fn passed_over(passes: &[Vec<u8>], at: u8) -> Vec<usize> {
@@ -4039,7 +4063,7 @@ fn passed_over(passes: &[Vec<u8>], at: u8) -> Vec<usize> {
 #[test]
 fn a_listeners_read_steps_each_face_that_holds_input_in_its_turn() {
     each_seed(|seed| {
-        let own = passes_of_three_faces(seed, 3);
+        let own = passes_of_three_faces(seed, 3, Backlog::SMALL);
         for at in 0..3 {
             assert!(
                 own.iter().filter(|runs| runs.contains(&at)).count() > 1,
@@ -4062,7 +4086,7 @@ fn a_listeners_read_steps_each_face_that_holds_input_in_its_turn() {
                 "pass {pass} stepped a face twice: {own:?} (seed {seed:#x})"
             );
         }
-        let pooled = passes_of_three_faces(seed, 2);
+        let pooled = passes_of_three_faces(seed, 2, Backlog::SMALL);
         let mut contended = false;
         for at in 0..3 {
             let over = passed_over(&pooled, at);
@@ -4079,6 +4103,58 @@ fn a_listeners_read_steps_each_face_that_holds_input_in_its_turn() {
             "CONTROL: a face waits for the pool where the links share one: {pooled:?} \
              (seed {seed:#x})"
         );
+    });
+}
+
+/// A face that finds the pool dry is read once a face that holds a buffer has handed what it holds,
+/// however long their peers go on sending: a face gives its buffer back spent, and the face that
+/// waits takes it, where the one that gave it back would take it again in the same walk and keep
+/// the waiting peer's sends out for as long as its own peer sends. Each backlog is several buffers
+/// long, and a buffer of [`BATCH`] holds fewer puts than a run takes, so each buffer is read to its
+/// end. With a callback that takes time a walk hands one put, and with one that takes none a walk
+/// runs on. The wait is judged in passes, each of which hands a put at least of every face that
+/// holds a buffer. CONTROL: with a buffer for each face none waits. Turned red by a link that reads
+/// on into the buffer it just gave back while another waits for one
+/// (`StreamFlow::unit_after_read`). Run under each seed of `SEEDS`.
+#[test]
+fn a_face_that_waits_for_a_buffer_is_read_once_one_is_spent() {
+    const BATCH: u16 = 512;
+    const PAYLOAD: usize = 64;
+    // The puts a buffer can hold, and the one its end cuts, which is read to its own end.
+    const SPENT_IN: usize = crate::arena::LINK_RX_BATCHES * BATCH as usize / PAYLOAD + 1;
+    const _: () = assert!(3 * SPENT_IN <= TURN_PUTS as usize, "a backlog of buffers");
+    /// The most passes in a row a face that still had puts waiting was handed none in.
+    fn longest_wait(passes: &[Vec<u8>], at: u8) -> usize {
+        let over = passed_over(passes, at);
+        over.chunk_by(|one, next| next - one == 1)
+            .map(<[usize]>::len)
+            .max()
+            .unwrap_or(0)
+    }
+    each_seed(|seed| {
+        for cost_ms in [1, 0] {
+            let backlog = Backlog {
+                payload: PAYLOAD,
+                batch: Some(BATCH),
+                cost_ms,
+            };
+            let own = passes_of_three_faces(seed, 3, backlog);
+            let pooled = passes_of_three_faces(seed, 2, backlog);
+            for at in 0..3 {
+                assert_eq!(
+                    longest_wait(&own, at),
+                    0,
+                    "CONTROL: client {at} waits with a buffer for each face: {own:?} \
+                     (a callback of {cost_ms} ms, seed {seed:#x})"
+                );
+                let waited = longest_wait(&pooled, at);
+                assert!(
+                    waited <= SPENT_IN,
+                    "client {at} waited {waited} passes in a row for a buffer spent in {SPENT_IN}: \
+                     {pooled:?} (a callback of {cost_ms} ms, seed {seed:#x})"
+                );
+            }
+        }
     });
 }
 
