@@ -553,6 +553,8 @@ pub struct StreamAssembler {
     pending: Vec<HeldSegment>,
     fin_seen: bool,
     rst_seen: bool,
+    /// The sequence number the FIN stood after: the stream ends there.
+    fin_end: Option<u32>,
     /// R311y597 — segments carrying ONLY bytes already delivered.
     ///
     /// [`SegmentOutcome::Duplicate`] decided this from the first commit and
@@ -656,6 +658,7 @@ impl Default for StreamAssembler {
             pending: Vec::new(),
             fin_seen: false,
             rst_seen: false,
+            fin_end: None,
             retransmits: 0,
             out_of_order: 0,
             partial_overlaps: 0,
@@ -995,6 +998,27 @@ impl StreamAssembler {
         self.rst_seen
     }
 
+    /// Whether a segment waits for the bytes before it.
+    pub(crate) fn waiting_behind_a_hole(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Whether no byte more can follow in this direction: it was reset, or it
+    /// sent its FIN and the stream has arrived up to it. A FIN ahead of a hole
+    /// ends nothing until the hole is filled.
+    pub(crate) fn ended(&self) -> bool {
+        if self.rst_seen {
+            return true;
+        }
+        let Some(end) = self.fin_end else {
+            return false;
+        };
+        match self.next_seq {
+            Some(next) => next.wrapping_sub(end) as i32 >= 0,
+            None => self.pending.is_empty(),
+        }
+    }
+
     /// The run holding the byte at `stream_offset`, when one does and the byte
     /// was not trimmed.
     fn run_at(&self, stream_offset: usize) -> Option<Run> {
@@ -1155,6 +1179,11 @@ impl StreamAssembler {
         }
         if seg.fin {
             self.fin_seen = true;
+            self.fin_end = Some(
+                seg.seq
+                    .wrapping_add(u32::from(seg.syn))
+                    .wrapping_add(seg.payload.len() as u32),
+            );
         }
         if seg.payload.is_empty() {
             return SegmentOutcome::NoPayload;

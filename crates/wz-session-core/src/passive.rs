@@ -3764,6 +3764,12 @@ impl PassiveSession {
         *side(&self.sn_steps, usize::from(direction == Direction::B))
     }
 
+    /// Whether `direction` is looking for its framing now: it lost it, and no
+    /// boundary has been confirmed since.
+    pub fn is_desynchronised(&self, direction: Direction) -> bool {
+        self.stream(direction).desync.is_some()
+    }
+
     /// R311y609 — the resynchronisation accounting for one direction so far.
     /// Always zero on a datagram link, which has no framing to lose.
     pub fn resync_accounting(&self, direction: Direction) -> ResyncAccounting {

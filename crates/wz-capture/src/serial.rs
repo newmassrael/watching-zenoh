@@ -135,7 +135,7 @@ pub struct SerialLine {
     /// One COBS reader per interface, in first-seen order, with the capture
     /// packet the first byte of the frame it is inside came in (read only
     /// while the reader is inside one).
-    readers: Vec<(u32, SerialFrameReader, usize)>,
+    readers: Vec<(u32, SerialFrameReader, usize, Option<u64>)>,
     /// The interface provisionally or measuredly holding [`Direction::A`],
     /// once one has been seen.
     a_interface: Option<u32>,
@@ -193,6 +193,8 @@ pub struct SerialFrame {
     /// The capture packet the frame's first byte arrived in: `packet_index`
     /// unless the frame began in an earlier read of the line.
     pub first_packet_index: usize,
+    /// The instant of [`Self::first_packet_index`], when its packet stated one.
+    pub first_at_ns: Option<u64>,
     /// The control byte.
     pub header: u8,
     /// The zenoh transport message the frame carried, still encoded.
@@ -237,29 +239,35 @@ impl SerialLine {
     /// READ of the line and not a frame boundary — a frame may span packets and
     /// a packet may hold several — which is why the reader is retained per
     /// interface and this returns a list.
-    pub fn push(&mut self, interface: u32, packet_index: usize, bytes: &[u8]) -> Vec<SerialFrame> {
+    pub fn push(
+        &mut self,
+        interface: u32,
+        packet_index: usize,
+        at_ns: Option<u64>,
+        bytes: &[u8],
+    ) -> Vec<SerialFrame> {
         self.census.bytes += bytes.len();
         if !self.readers.iter().any(|(id, ..)| *id == interface) {
             self.readers
-                .push((interface, SerialFrameReader::new(), packet_index));
+                .push((interface, SerialFrameReader::new(), packet_index, at_ns));
             self.census.interfaces = self.readers.len();
             self.census.direction_unattributed = self.readers.len() < 2;
             if self.a_interface.is_none() {
                 self.a_interface = Some(interface);
             }
         }
-        let (reader, began) = self
+        let (reader, began, began_at) = self
             .readers
             .iter_mut()
             .find(|(id, ..)| *id == interface)
-            .map(|(_, reader, began)| (reader, began))
+            .map(|(_, reader, began, began_at)| (reader, began, began_at))
             .expect("just inserted");
         // A reader already inside a frame completes it with these bytes or
         // later, and the frame began where the reader entered it.
-        let first = if reader.mid_frame() {
-            *began
+        let (first, first_at) = if reader.mid_frame() {
+            (*began, *began_at)
         } else {
-            packet_index
+            (packet_index, at_ns)
         };
         // A framing error is returned by `feed` at the frame it happened on,
         // and the reader has ALREADY resynchronised past it. So the loop
@@ -277,6 +285,7 @@ impl SerialLine {
                             interface,
                             packet_index,
                             first_packet_index: if k == 0 { first } else { packet_index },
+                            first_at_ns: if k == 0 { first_at } else { at_ns },
                             header: frame.header,
                             payload: frame.payload,
                         });
@@ -303,7 +312,11 @@ impl SerialLine {
         }
         // The frame the reader is inside now began here, unless no frame ended
         // in these bytes and it is still the one it was inside before.
-        *began = if out.is_empty() { first } else { packet_index };
+        (*began, *began_at) = if out.is_empty() {
+            (first, first_at)
+        } else {
+            (packet_index, at_ns)
+        };
         self.census.frames += out.len();
         for frame in &out {
             if is_handshake(frame.header) {
@@ -359,6 +372,16 @@ impl SerialLine {
     /// What this line turned out to hold.
     pub fn census(&self) -> SerialCensus {
         self.census
+    }
+
+    /// The earliest instant of the first byte of a frame a reader is inside
+    /// now, or `None` when it is inside none or the packet stated no instant.
+    pub(crate) fn partial_since(&self) -> Option<u64> {
+        self.readers
+            .iter()
+            .filter(|(_, reader, ..)| reader.mid_frame())
+            .filter_map(|(.., at_ns)| *at_ns)
+            .min()
     }
 
     /// Whether anything has been read at all, which is what a report branches
@@ -481,10 +504,10 @@ mod tests {
         let (head, tail) = wire.split_at(wire.len() / 2);
         let mut line = SerialLine::default();
         assert!(
-            line.push(0, 0, head).is_empty(),
+            line.push(0, 0, None, head).is_empty(),
             "half a frame is not a frame"
         );
-        let got = line.push(0, 1, tail);
+        let got = line.push(0, 1, None, tail);
         assert_eq!(got.len(), 1, "and the other half completes it");
         assert_eq!(got[0].payload, b"hello");
         assert_eq!(
@@ -504,12 +527,12 @@ mod tests {
         let second = encode_frame(0, b"two").expect("encodes");
         let (head, tail) = first.split_at(first.len() / 2);
         let mut line = SerialLine::default();
-        assert!(line.push(0, 3, head).is_empty(), "half a frame");
-        assert!(line.push(0, 4, &[]).is_empty(), "a read of nothing");
+        assert!(line.push(0, 3, None, head).is_empty(), "half a frame");
+        assert!(line.push(0, 4, None, &[]).is_empty(), "a read of nothing");
         // The first frame's tail and the second frame's first two bytes.
         let mut rest = tail.to_vec();
         rest.extend_from_slice(&second[..2]);
-        let got = line.push(0, 5, &rest);
+        let got = line.push(0, 5, None, &rest);
         assert_eq!(got.len(), 1, "the first frame completes");
         assert_eq!(got[0].payload, b"one");
         assert_eq!(
@@ -517,10 +540,10 @@ mod tests {
             (5, 3),
             "completed in 5, begun in 3"
         );
-        let got = line.push(0, 6, &second[2..]);
+        let got = line.push(0, 6, None, &second[2..]);
         assert_eq!(got.len(), 1, "the second frame completes");
         assert_eq!((got[0].packet_index, got[0].first_packet_index), (6, 5));
-        let got = line.push(0, 7, &encode_frame(0, b"three").expect("encodes"));
+        let got = line.push(0, 7, None, &encode_frame(0, b"three").expect("encodes"));
         assert_eq!(got.len(), 1);
         assert_eq!(
             (got[0].packet_index, got[0].first_packet_index),
@@ -542,17 +565,18 @@ mod tests {
 
         let mut line = SerialLine::default();
         // Interface 7 is seen FIRST and is provisionally A...
-        line.push(7, 0, &encode_frame(0, b"data").expect("encodes"));
+        line.push(7, 0, None, &encode_frame(0, b"data").expect("encodes"));
         assert_eq!(line.direction_of(7), Direction::A);
         assert!(
             !line.census().roles_witnessed,
             "and nothing has proved it yet"
         );
         // ...but interface 7 turns out to be the RESPONDER, so it is B.
-        line.push(9, 1, &encode_frame(0, b"data").expect("encodes"));
+        line.push(9, 1, None, &encode_frame(0, b"data").expect("encodes"));
         line.push(
             7,
             2,
+            None,
             &encode_frame(SERIAL_FLAG_INIT | SERIAL_FLAG_ACK, &[]).expect("encodes"),
         );
         assert!(line.census().roles_witnessed, "the wire settled it");
@@ -567,7 +591,7 @@ mod tests {
     #[test]
     fn a_single_interface_capture_reports_its_direction_as_unattributed() {
         let mut line = SerialLine::default();
-        line.push(0, 0, &encode_frame(0, b"data").expect("encodes"));
+        line.push(0, 0, None, &encode_frame(0, b"data").expect("encodes"));
         let census = line.census();
         assert_eq!(census.interfaces, 1);
         assert!(
@@ -575,8 +599,8 @@ mod tests {
             "one wire's worth of capture holds both halves"
         );
         let mut two = SerialLine::default();
-        two.push(0, 0, &encode_frame(0, b"data").expect("encodes"));
-        two.push(1, 1, &encode_frame(0, b"data").expect("encodes"));
+        two.push(0, 0, None, &encode_frame(0, b"data").expect("encodes"));
+        two.push(1, 1, None, &encode_frame(0, b"data").expect("encodes"));
         assert!(
             !two.census().direction_unattributed,
             "and two interfaces are two wires -- the CONTROL that keeps the \
@@ -620,7 +644,12 @@ mod tests {
         // pico's ORDINARY path: the initiator's bare INIT is the first thing on
         // the line, and it alone names a side.
         let mut ordinary = SerialLine::with_limit(Some(1));
-        ordinary.push(7, 0, &encode_frame(SERIAL_FLAG_INIT, &[]).expect("encodes"));
+        ordinary.push(
+            7,
+            0,
+            None,
+            &encode_frame(SERIAL_FLAG_INIT, &[]).expect("encodes"),
+        );
         assert!(
             ordinary.census().roles_witnessed,
             "one frame settles pico's ordinary connect: {:?}",
@@ -636,12 +665,17 @@ mod tests {
         // responder's RESET therefore needs one more frame before a role lands.
         let mut retried = SerialLine::with_limit(Some(2));
         let reset = encode_frame(SERIAL_FLAG_RESET, &[]).expect("encodes");
-        retried.push(9, 0, &reset);
+        retried.push(9, 0, None, &reset);
         assert!(
             !retried.census().roles_witnessed,
             "RESET is a handshake frame that names nobody"
         );
-        retried.push(7, 1, &encode_frame(SERIAL_FLAG_INIT, &[]).expect("encodes"));
+        retried.push(
+            7,
+            1,
+            None,
+            &encode_frame(SERIAL_FLAG_INIT, &[]).expect("encodes"),
+        );
         assert!(
             retried.census().roles_witnessed,
             "two frames is the deepest pico's own loop can push the settle"
@@ -658,7 +692,12 @@ mod tests {
         // This is what makes "any bound at or above 1 is harmless to a capture
         // that includes bring-up" a measurement instead of a restatement.
         let mut too_tight = SerialLine::with_limit(Some(0));
-        too_tight.push(7, 0, &encode_frame(SERIAL_FLAG_INIT, &[]).expect("encodes"));
+        too_tight.push(
+            7,
+            0,
+            None,
+            &encode_frame(SERIAL_FLAG_INIT, &[]).expect("encodes"),
+        );
         assert!(
             too_tight.census().committed_positionally && !too_tight.census().roles_witnessed,
             "a ceiling of 0 refuses the handshake in its own first frame: {:?}",
@@ -677,8 +716,13 @@ mod tests {
              ordering of pico's connect loop"
         );
         let mut at_shipped = SerialLine::with_limit(Some(shipped));
-        at_shipped.push(9, 0, &reset);
-        at_shipped.push(7, 1, &encode_frame(SERIAL_FLAG_INIT, &[]).expect("encodes"));
+        at_shipped.push(9, 0, None, &reset);
+        at_shipped.push(
+            7,
+            1,
+            None,
+            &encode_frame(SERIAL_FLAG_INIT, &[]).expect("encodes"),
+        );
         assert!(
             at_shipped.census().roles_witnessed && !at_shipped.census().committed_positionally,
             "so the shipped preset settles the worst ordering by measurement"
@@ -712,9 +756,9 @@ mod tests {
         // Interface 7 first, so positionally A. Three frames, one past the
         // ceiling of two.
         for at in 0..3 {
-            line.push(7, at, &data);
+            line.push(7, at, None, &data);
         }
-        line.push(9, 3, &data);
+        line.push(9, 3, None, &data);
         assert!(
             line.census().committed_positionally,
             "past the ceiling the line stops waiting: {:?}",
@@ -728,6 +772,7 @@ mod tests {
         line.push(
             7,
             4,
+            None,
             &encode_frame(SERIAL_FLAG_INIT | SERIAL_FLAG_ACK, &[]).expect("encodes"),
         );
         assert_eq!(
@@ -748,11 +793,12 @@ mod tests {
         // THE CONTROL that keeps the commitment from being unconditional: the
         // same frames under a ceiling they do not reach let the handshake win.
         let mut patient = SerialLine::with_limit(Some(64));
-        patient.push(7, 0, &data);
-        patient.push(9, 1, &data);
+        patient.push(7, 0, None, &data);
+        patient.push(9, 1, None, &data);
         patient.push(
             7,
             2,
+            None,
             &encode_frame(SERIAL_FLAG_INIT | SERIAL_FLAG_ACK, &[]).expect("encodes"),
         );
         assert!(patient.census().roles_witnessed && !patient.census().committed_positionally);
@@ -772,7 +818,7 @@ mod tests {
         let at = wire.len() / 2;
         wire[at] ^= 0xFF;
         let mut line = SerialLine::default();
-        let got = line.push(0, 0, &wire);
+        let got = line.push(0, 0, None, &wire);
         let census = line.census();
         assert!(got.is_empty(), "a frame that fails its CRC is not a frame");
         assert_eq!(

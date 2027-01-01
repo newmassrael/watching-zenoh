@@ -3231,7 +3231,13 @@ pub unsafe extern "C" fn wz_dissect_live_lost(handle: *const live::LiveDissectio
 /// It is the instant of the packet that carried the first byte of the earliest
 /// message still being assembled (a message split across packets, a segment
 /// held ahead of a hole, a record still arriving), or the latest instant pushed
-/// when no message is in progress. Where the framing unit a message travels in
+/// when no message is in progress. Bytes that nothing may ever read hold
+/// nothing: those of a direction that was reset or finished, or that was not
+/// read as zenoh (undecided, looking for its framing, or never read a unit),
+/// and every byte once [`wz_dissect_live_end`] was called. A message such a
+/// direction reads after all is stamped no earlier than the instant the capture
+/// stood at when it was let go of, so its `ts_ns` can be later than its
+/// packet's. Where the framing unit a message travels in
 /// began in an earlier packet than the message (its length prefix arrived
 /// first), it is that earlier packet's instant: never late, and early by at
 /// most the packets between the two. [`WZ_DISSECT_NO_TIMESTAMP`] until a packet
