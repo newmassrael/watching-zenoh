@@ -452,6 +452,55 @@ mod of_a_group {
         });
     }
 
+    /// The frames of a member that came from another address before its JOIN there were refused, and are
+    /// none of those it lost: each number it sent is read, refused or missed. The CONTROLs are a move with
+    /// none refused behind one with some, and a node no member was met by before. Turned red by frames of an
+    /// address no row knows that are noted nowhere, or by a note that outlives the JOIN it was for
+    /// (`MulticastDispatcher::turned_away_head`).
+    #[test]
+    fn what_came_from_a_new_address_ahead_of_its_join_is_refused_and_not_missed() {
+        each_seed(|seed| {
+            for rule in rules() {
+                let case = format!("{rule:?} (seed {seed:#x})");
+                let sim = Sim::new(seed);
+                let member = member(&sim, rule, 8);
+                let mut node = Node::new(7);
+                let first = node.socket.local().port();
+                let join = node.join(0, 0);
+                node.sends(&sim, &member, &join);
+                node.sends(&sim, &member, &frame(0, true));
+                let mut stranger = Node::new(9);
+                stranger.sends(&sim, &member, &frame(4, true));
+                assert_eq!(unread(&member), (0, 1), "one not met yet, {case}");
+                node.moves_to(first + 1);
+                for sn in [1, 3] {
+                    node.sends(&sim, &member, &frame(sn, true));
+                }
+                assert_eq!(unread(&member), (0, 3), "ahead of its JOIN, {case}");
+                let join = node.join(5, 0);
+                node.sends(&sim, &member, &join);
+                assert_eq!(unread(&member), (2, 3), "two lost beside them, {case}");
+                node.sends(&sim, &member, &frame(5, true));
+                let join = stranger.join(5, 0);
+                stranger.sends(&sim, &member, &join);
+                assert_eq!(unread(&member), (2, 3), "CONTROL: met first, {case}");
+                for (port, next) in [(first + 2, 8), (first + 1, 11)] {
+                    node.moves_to(port);
+                    let join = node.join(next, 0);
+                    node.sends(&sim, &member, &join);
+                    node.sends(&sim, &member, &frame(next, true));
+                }
+                let back = if rule == GroupJoinRule::Pico { 2 } else { 5 };
+                assert_eq!(
+                    unread(&member),
+                    (4 + back, 3),
+                    "CONTROL: none refused, {case}"
+                );
+                SessionDrive::close(&*member);
+            }
+        });
+    }
+
     /// A node that is back at an address it stood at lost none of what was heard of it at another: its JOIN
     /// counts what none of its addresses heard, and no more. Turned red by a JOIN judged by what was heard
     /// at its own address alone (`MulticastDispatcher::frames_missed_by`).
