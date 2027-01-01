@@ -3867,6 +3867,19 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// answers nothing.
     #[cfg(feature = "group")]
     fn answer_member(&mut self, record: &InPlaceRecord<'_, '_>) -> bool {
+        // Answered or not, as the declarations around it are counted.
+        if record
+            .interest()
+            .is_some_and(wz_session_core::interest_build::asks_by_own_number)
+        {
+            #[cfg(feature = "threads")]
+            self.hold();
+            if let Some(group) = self.group.as_ref().filter(|group| !group.left) {
+                group.notes.ask_heard(record.sender());
+            }
+            #[cfg(feature = "threads")]
+            self.let_go();
+        }
         let Some(group) = &self.group else {
             return false;
         };

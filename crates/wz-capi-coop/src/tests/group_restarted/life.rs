@@ -27,8 +27,7 @@ struct Living {
     /// Whether its JOINs say its life.
     named: bool,
     life: u32,
-    /// How many declarations and retractions it made in this life that named no Interest, heard or not:
-    /// an answer to [`Ask::again`] names none, so whoever hears it takes it for one of these.
+    /// How many declarations and retractions it made in this life that named no Interest, heard or not.
     changes: u32,
     /// The next number of its reliable channel.
     next: u64,
@@ -40,7 +39,14 @@ struct Living {
 impl Living {
     /// The node's first life, met at `at` by the JOIN it begins with.
     fn begins(world: &Hears, id: u8, at: &'static str, named: bool) -> Self {
-        let node = Self {
+        let node = Self::unheard(id, at, named);
+        node.beacons(world);
+        node
+    }
+
+    /// The node's first life, the JOIN it begins with lost.
+    fn unheard(id: u8, at: &'static str, named: bool) -> Self {
+        Self {
             id,
             at,
             named,
@@ -49,9 +55,7 @@ impl Living {
             next: 0,
             holds: Vec::new(),
             deaf: false,
-        };
-        node.beacons(world);
-        node
+        }
     }
 
     /// The node starts again at `at`, and nothing of that is heard yet.
@@ -107,16 +111,23 @@ impl Living {
         self.says(world, reaches, |sn| retraction(sn, id));
     }
 
+    /// It asks its group for tokens on `**`: the key declared under a number, the ask, and the number
+    /// taken back, in one frame.
+    fn asks(&mut self, world: &Hears) {
+        const ASK: &[u8] =
+            b"\x1e\x20\xff\xff\x03\x00\x02**\x39\x05\x58\xff\xff\x03\x1e\x01\xff\xff\x03";
+        self.says(world, true, |sn| {
+            let sn = u8::try_from(sn).ok().filter(|sn| *sn < 0x80);
+            [&[0x25, sn.expect("a number of one byte")], ASK].concat()
+        });
+    }
+
     fn answers(&mut self, world: &Hears, ask: Ask) {
         if self.deaf {
             return;
         }
         for held in self.holds.clone().into_iter().filter(|_| ask.tokens) {
-            if ask.named().is_none() {
-                self.says_again(world, held, true);
-            } else {
-                self.says(world, true, |sn| token(sn, held, ask.named()));
-            }
+            self.says(world, true, |sn| token(sn, held, Some(ask.id)));
         }
         self.says(world, true, |sn| ends(sn, ask.id));
     }
@@ -390,6 +401,55 @@ fn a_token_said_again_hides_no_end_of_it_that_is_lost() {
     assert_eq!(asked.len(), 1, "and of its end: {asked:?}");
     assert_eq!(kinds(&world.takes_told()), [(Delete, NEW)]);
     SessionDrive::close(&*world.session);
+}
+
+/// The key a node declares for an ask of its own and takes back behind it is no change of what it
+/// declares: its JOINs count none, so whoever hears the ask counts none either, and a token of its lost
+/// behind any number of asks is asked for and told. The CONTROL is the same with no ask heard. Turned red
+/// by the two words counted as heard (`MulticastDispatcher::ask_heard`), or by the ask not told from
+/// others (`interest_build::asks_by_own_number`).
+#[test]
+fn a_nodes_own_asks_hide_no_token_of_it_that_is_lost() {
+    for asks in 0..3 {
+        let (mut world, mut node) = settled_one(true);
+        for _ in 0..asks {
+            node.asks(&world);
+        }
+        let asked = goes_on(&mut world, &mut node, LEASE_MS);
+        assert_eq!(asked, [], "{asks}: an ask of the node's is no change");
+        node.declares(&world, (2, NEW), false);
+        let asked = goes_on(&mut world, &mut node, LEASE_MS);
+        assert_eq!(kinds(&world.takes_told()), [(Put, NEW)], "{asks}");
+        assert_eq!(asked.len(), 1, "{asks}: {asked:?}");
+        SessionDrive::close(&*world.session);
+    }
+}
+
+/// What a node said ahead of the first JOIN of it that is heard is in the count of that JOIN, though it is
+/// read behind it: a token of its lost next is asked for and told, whether it had asked its group before
+/// the JOIN too or not. The CONTROL is the token said ahead, told at the JOIN with no answer. Turned red by
+/// what is read so counted again (`multicast_rx::hand_unmet`).
+#[test]
+fn what_is_read_behind_the_join_that_counts_it_hides_no_token_lost() {
+    for asks in 0..3 {
+        let mut world = Hears::opens(LEASE_MS);
+        world.passes(1_500);
+        let mut node = Living::unheard(NODE, OLD_AT, true);
+        node.declares(&world, (1, OLD), true);
+        for _ in 0..asks {
+            node.asks(&world);
+        }
+        node.beacons(&world);
+        let told = world.takes_told();
+        assert_eq!(kinds(&told), [(Put, OLD)], "CONTROL: {asks}, as it is met");
+        goes_on(&mut world, &mut node, 3 * LEASE_MS);
+        assert_eq!(world.takes_told(), [], "CONTROL: {asks}, nothing more");
+        node.declares(&world, (2, NEW), false);
+        let asked = goes_on(&mut world, &mut node, LEASE_MS);
+        assert_eq!(kinds(&world.takes_told()), [(Put, NEW)], "{asks}");
+        assert_eq!(asked.len(), 1, "{asks}: {asked:?}");
+        SessionDrive::close(&*world.session);
+    }
 }
 
 /// What a node declared or took back while it had no link to say it by took no number, and its count

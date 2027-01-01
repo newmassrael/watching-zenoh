@@ -875,7 +875,7 @@ mod of_a_group {
     /// the row that remembered it, and by itself, where the token of another takes its row past the
     /// session's quota of them. The CONTROLs are the node back in another life, whose tokens ended with
     /// the one before, and a node that takes no row of another. Turned red by a row taken with nothing
-    /// said (`MulticastDispatcher::took_over`), or by a token bound in the place of another as in an
+    /// said (`MulticastDispatcher::takes_row`), or by a token bound in the place of another as in an
     /// empty one (`DeclareCame::lost_a_row`).
     #[test]
     fn each_token_let_go_of_for_room_while_its_node_is_away_is_counted() {

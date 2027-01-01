@@ -384,7 +384,7 @@ impl Group {
         } else if asked.is_none() {
             self.misses(node);
         }
-        self.declares(node, token(id, key, asked.and_then(Ask::named)));
+        self.declares(node, token(id, key, asked.map(|ask| ask.id)));
     }
 
     /// Whether the session reads what `node` says next.
@@ -760,7 +760,7 @@ impl Group {
             for (id, key) in self.nodes[node].tokens.clone() {
                 let meets = |asked: &String| keyexpr_intersects(asked, KEYS[key]);
                 if ask.tokens && on.as_ref().is_none_or(meets) {
-                    if every && ask.named().is_some() && self.is_heard(node) {
+                    if every && self.is_heard(node) {
                         self.nodes[node].shows = true;
                         self.nodes[node].kept = [false; 2];
                     }

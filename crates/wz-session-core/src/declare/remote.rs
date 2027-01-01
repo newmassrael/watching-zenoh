@@ -3933,8 +3933,8 @@ mod tests {
 
     /// What a member of two addresses said by one number at each stands under a name of its own, and a doubt
     /// of its life takes both and gives both back; a word that names a number it said at the other alone
-    /// is of that one. Turned red by names kept for one address (`RemoteDeclPeer::free_nameless`,
-    /// `RemoteDeclPeer::unname`), or by a number looked for at the address of the word alone
+    /// is of that one. Turned red by names kept for one address (`RemoteDeclPeer::aside`,
+    /// `RemoteDeclPeer::renames_kind`), or by a number looked for at the address of the word alone
     /// (`TableView::said_before`).
     #[cfg(all(
         feature = "session-multicast",

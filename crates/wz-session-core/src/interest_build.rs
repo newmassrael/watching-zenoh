@@ -896,6 +896,19 @@ pub fn key_asked(
     (parts.id != 0).then_some(parts.id)
 }
 
+/// Whether `interest` asks for tokens on a key its sender declared ahead of it for this ask alone, and
+/// takes back behind it in the same frame (`crate::group_ask::TokenAsk`): the one form a session names
+/// the key of such an ask by a number of its own in.
+#[cfg(feature = "session-multicast")]
+pub fn asks_by_own_number(interest: &wz_codecs::interest::InterestView<'_>) -> bool {
+    interest.c()
+        && interest_body(&interest.header_c_or_f)
+            .filter(|body| body.to())
+            .and_then(|body| body.keyexpr.as_option())
+            .map(|key| crate::wireexpr_resolve::ViewedParts::of(&key.body))
+            .is_some_and(|key| key.senders && key.id != 0 && key.suffix.is_none())
+}
+
 /// Whether `id` is of an ask a session made its group: of an ask's width, and its top bit set.
 #[cfg(feature = "session-multicast")]
 const fn of_group_ask(id: u64) -> bool {
@@ -911,8 +924,7 @@ const fn of_group_ask(id: u64) -> bool {
 /// two such members to one that asked for what stands has the tokens of both under the ids each counts
 /// from one, at which a third opens its transport anew.
 ///
-/// This, [`asks_tokens_again`] and [`says_tokens_unnamed`] are all that says how the ask and its
-/// answer are written and read.
+/// This and [`asks_tokens_again`] are all that says how the ask is written and read.
 #[cfg(feature = "session-multicast")]
 pub const TOKENS_AGAIN: InterestAsk = InterestAsk::tokens(false, true);
 
@@ -925,14 +937,6 @@ pub fn asks_tokens_again(interest: &wz_codecs::interest::InterestView<'_>) -> bo
         && of_group_ask(interest.interest_id)
         && interest_body(&interest.header_c_or_f)
             .is_some_and(|body| body.header & EVERY_KIND == ask.kinds.bits())
-}
-
-/// Whether the tokens said in answer to the ask `id` for `kinds`, the bits of [`InterestKinds`], name
-/// no ask, as those said unasked do: each is one its hearers may hold already, under the id and on the
-/// key it was said by before. The end of the answer names the ask.
-#[cfg(feature = "session-multicast")]
-pub const fn says_tokens_unnamed(id: u64, kinds: u8) -> bool {
-    of_group_ask(id) && kinds == TOKENS_AGAIN.kinds.bits()
 }
 
 /// Whether `interest` asks its receiver to say what it declared and holds: where it asks for what
@@ -1731,8 +1735,7 @@ mod tests {
     }
 
     /// The ask for the tokens a group's members hold is told from every other by its form and its id: it
-    /// asks for no declaration that stands by its flags, and yet for what its reader holds, whose tokens
-    /// name no ask in answer to it. The CONTROLs are the same form under an id of a session's own count,
+    /// asks for no declaration that stands by its flags, and yet for what its reader holds. The CONTROLs are the same form under an id of a session's own count,
     /// or on the ask for what stands, of another kind or of tokens among others, and the end of one:
     /// those that ask for what stands are read so by their flag alone. Turned red by an id not looked at
     /// (`of_group_ask`), or by the kinds read in part (`asks_tokens_again`).
@@ -1749,15 +1752,14 @@ mod tests {
             let wire = asked.wire();
             let mut cursor = sce_forge_runtime::codec::SceCursor::new(&wire);
             let view = wz_codecs::interest::InterestView::decode(&mut cursor).expect("one read");
-            let unnamed = says_tokens_unnamed(id, ask.kinds.bits());
-            (asks_tokens_again(&view), asks_what_stands(&view), unnamed)
+            (asks_tokens_again(&view), asks_what_stands(&view))
         };
         let id = u64::from(GROUP_ASK) | 6;
-        assert_eq!(read(id, TOKENS_AGAIN), (true, true, true));
+        assert_eq!(read(id, TOKENS_AGAIN), (true, true));
         for id in [6, u64::from(GROUP_ASK) << 1, u64::from(GROUP_ASK) << 1 | id] {
-            assert_eq!(read(id, TOKENS_AGAIN), (false, false, false), "{id:#x}");
+            assert_eq!(read(id, TOKENS_AGAIN), (false, false), "{id:#x}");
         }
-        let (again, asks, _) = read(id, InterestAsk::FINAL);
+        let (again, asks) = read(id, InterestAsk::FINAL);
         assert!(!again && !asks, "the end of one");
         for current in [false, true] {
             for kinds in [
@@ -1769,13 +1771,45 @@ mod tests {
                     current,
                     ..TOKENS_AGAIN
                 };
-                assert_eq!(read(id, ask), (false, current, false), "{ask:?}");
+                assert_eq!(read(id, ask), (false, current), "{ask:?}");
             }
         }
         let stands = InterestAsk::tokens(true, false);
-        assert_eq!(read(6, stands), (false, true, false));
-        let (again, asks, _) = read(id, stands);
+        assert_eq!(read(6, stands), (false, true));
+        let (again, asks) = read(id, stands);
         assert!(!again && asks);
+    }
+
+    /// An ask for tokens by a number of its sender's own is told from every other: from one that spells its
+    /// key, that names none, that names the number of a key beside a text, that is for another kind, and
+    /// that is for what is to come alone. Turned red by any term of `asks_by_own_number` taken away.
+    #[cfg(all(feature = "session-multicast", feature = "codec-declare"))]
+    #[test]
+    fn an_ask_by_a_number_of_its_senders_own_is_told_from_every_other() {
+        const NUMBER: crate::wire_id::ExprId = crate::wire_id::ExprId::MAX;
+        let reads = |kinds, current, key| {
+            let asked = build_interest_exact(5, kinds, current, !current, key);
+            let wire = asked.expect("an Interest").wire();
+            let mut cursor = sce_forge_runtime::codec::SceCursor::new(&wire);
+            let view = wz_codecs::interest::InterestView::decode(&mut cursor).expect("one read");
+            asks_by_own_number(&view)
+        };
+        let tokens = InterestKinds::TOKENS;
+        assert!(reads(tokens, true, Some((NUMBER, None))));
+        for (kinds, current, key) in [
+            (tokens, true, None),
+            (tokens, true, Some((0, Some("**")))),
+            (tokens, true, Some((NUMBER, Some("/**")))),
+            (tokens, false, Some((NUMBER, None))),
+            (InterestKinds::SUBSCRIBERS, true, Some((NUMBER, None))),
+        ] {
+            assert!(!reads(kinds, current, key), "{kinds:?} {current} {key:?}");
+        }
+        let asked = build_interest_in_key(5, NUMBER).expect("an Interest");
+        let wire = asked.wire();
+        let mut cursor = sce_forge_runtime::codec::SceCursor::new(&wire);
+        let view = wz_codecs::interest::InterestView::decode(&mut cursor).expect("one read");
+        assert!(!asks_by_own_number(&view), "for the key of the number");
     }
 
     /// The MODE axis is independent of the kind axis, and all three non-Final

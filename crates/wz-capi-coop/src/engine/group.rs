@@ -5584,7 +5584,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             return;
         }
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
-        let after_ms = JOIN_BEGUN_MS << (JOINS_BEGUN + 1 - near);
+        let after_ms = JOIN_BEGUN_MS << JOINS_BEGUN.saturating_add(1).saturating_sub(near);
         *due_ms = (*due_ms).min(now_ms.saturating_add(after_ms));
     }
 
@@ -6067,7 +6067,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     pub(super) fn say_tokens(&self, holds: bool) {
         let begun = self.cells().beacons_near() != 0;
         if holds {
-            self.cells().say_tokens(1 + u32::from(begun));
+            self.cells().say_tokens(if begun { 2 } else { 1 });
             self.arm_row();
         } else if begun {
             self.cells().owe_tokens_behind(2);
@@ -7632,6 +7632,14 @@ impl<
     pub(super) fn change_heard(&self, sender: u64) {
         if let Some(table) = self.member_table() {
             table.change_heard(sender);
+        }
+    }
+
+    /// The same node asked its group by a number of its own (`MulticastDispatcher::ask_heard`). Under the
+    /// session's lock.
+    pub(super) fn ask_heard(&self, sender: u64) {
+        if let Some(table) = self.member_table() {
+            table.ask_heard(sender);
         }
     }
 
