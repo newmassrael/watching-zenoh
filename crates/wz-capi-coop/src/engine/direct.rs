@@ -462,7 +462,7 @@ type LentLeg<'s, C, L> = dyn FaceLeg<C, SinkOf<L>, ()> + 's;
 /// Why a leg that may be dropped holds no place of its row (`Session::leg_place_of`).
 #[cfg(any(wz_face_writes, all(feature = "push", wz_dial_alone, not(wz_one_link))))]
 #[derive(Clone, Copy)]
-enum NoPlace {
+enum LegUnplaced {
     /// It is dropped there, its caller told where so.
     Dropped(bool),
     /// Another thread held the place past the leg's wait.
@@ -31197,7 +31197,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let place = self.leg_place_of(face, at, drops);
         #[cfg(wz_lays_puts)]
         let place = match place {
-            Err(NoPlace::Held) if leg.lays_at(at) => return Ok(Some(None)),
+            Err(LegUnplaced::Held) if leg.lays_at(at) => return Ok(Some(None)),
             Err(_) if judged && drops.is_some() => self.leg_place_of(face, at, None),
             place => place,
         };
@@ -31233,7 +31233,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// as the queue profile says (`Self::behind_held_place`). A look at the row's link lends nothing of the place
     /// (`SiteFacts`), as zenoh-pico's read takes no transmit lock to look at its transport, so a
     /// place found held is a transmit lock found taken. `Ok(None)` while the place holds no parts;
-    /// `Err` where the leg has no hold of it (`NoPlace`).
+    /// `Err` where the leg has no hold of it (`LegUnplaced`).
     // In line: a leg that waits is handed its hold in registers by the one body that takes it
     // (`FaceSite::hold_send`), which an answer of this could not be.
     #[cfg(any(wz_face_writes, all(feature = "push", wz_dial_alone, not(wz_one_link))))]
@@ -31243,7 +31243,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: &'f DirectFace<L, C, Abi>,
         at: usize,
         drops: Drops<'_>,
-    ) -> Result<Option<DirectSend<'f, L, C, Abi>>, NoPlace> {
+    ) -> Result<Option<DirectSend<'f, L, C, Abi>>, LegUnplaced> {
         // A place another thread holds is held only where there are other threads, and only a put
         // may be dropped.
         #[cfg(feature = "push")]
@@ -31260,16 +31260,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "push"))]
         let _ = (at, drops);
         // A put refused inside a call of its own link's is told so (`Self::on_dial_unheld`).
-        self.place_for_door(row).map_err(|_| NoPlace::Dropped(true))
+        self.place_for_door(row)
+            .map_err(|_| LegUnplaced::Dropped(true))
     }
 
     /// Whether the caller of a leg dropped for want of its row's place, as `why` says, is told so.
     #[cfg(any(wz_face_writes, all(feature = "push", wz_dial_alone, not(wz_one_link))))]
-    fn tells_no_place(&self, why: NoPlace) -> bool {
+    fn tells_no_place(&self, why: LegUnplaced) -> bool {
         match why {
-            NoPlace::Dropped(told) => told,
+            LegUnplaced::Dropped(told) => told,
             #[cfg(all(wz_place_turns, not(wz_put_marks)))]
-            NoPlace::Held => self.tells_drop(),
+            LegUnplaced::Held => self.tells_drop(),
         }
     }
 
@@ -31288,7 +31289,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         wait: &DropWait,
         held: Option<DirectSend<'f, L, C, Abi>>,
-    ) -> Result<Option<DirectSend<'f, L, C, Abi>>, NoPlace> {
+    ) -> Result<Option<DirectSend<'f, L, C, Abi>>, LegUnplaced> {
         #[cfg(all(feature = "group", wz_send_waits))]
         let mut held = held;
         #[cfg(all(feature = "group", wz_send_waits))]
@@ -31303,11 +31304,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         drop(held);
         if self.drops_at_once() {
-            return Err(NoPlace::Dropped(true));
+            return Err(LegUnplaced::Dropped(true));
         }
         let mut behind = BehindWaiters::new(true, Some(wait));
         if self.drops_behind(&mut behind, at) {
-            return Err(NoPlace::Dropped(behind.dropped().unwrap_or(false)));
+            return Err(LegUnplaced::Dropped(behind.dropped().unwrap_or(false)));
         }
         self.tried_place_of(row, at, wait)
     }
@@ -31344,13 +31345,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: &'f DirectFace<L, C, Abi>,
         at: usize,
         wait: &DropWait,
-    ) -> Result<Option<DirectSend<'f, L, C, Abi>>, NoPlace> {
+    ) -> Result<Option<DirectSend<'f, L, C, Abi>>, LegUnplaced> {
         #[cfg(not(wz_put_marks))]
         match row.site.try_hold_send() {
             Lend::Lent(send) => Ok(Some(send)),
             Lend::Empty => Ok(None),
             // The send that holds it is below on this thread, and lets go only after this one.
-            Lend::Held if self.is_in_program_call() => Err(NoPlace::Dropped(true)),
+            Lend::Held if self.is_in_program_call() => Err(LegUnplaced::Dropped(true)),
             Lend::Held => self.place_in_turn(row, at, wait),
         }
         #[cfg(wz_put_marks)]
@@ -31361,13 +31362,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Lend::Lent(send) => return Ok(Some(send)),
                 Lend::Empty => return Ok(None),
                 // The send that holds it is below on this thread: room changes nothing.
-                Lend::Held if self.is_in_program_call() => return Err(NoPlace::Dropped(true)),
+                Lend::Held if self.is_in_program_call() => return Err(LegUnplaced::Dropped(true)),
                 Lend::Held => {}
             }
             match self.behind_held_place(row, at) {
                 Behind::TryAgain => wz_host_sync::spin_loop(),
                 Behind::WaitForSession => return Ok(row.site.hold_send(Waiter::Program)),
-                Behind::Dropped { told, .. } => return Err(NoPlace::Dropped(told)),
+                Behind::Dropped { told, .. } => return Err(LegUnplaced::Dropped(told)),
             }
         }
     }
@@ -31379,7 +31380,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// declaration, an answer, a read's look) lets go once its write is done, since a send that
     /// waits for its link's room, or its group's, waits with no place held (`Session::until_room`).
     /// A leg that got no turn within its wait stands behind a thread that may not run
-    /// (`NoPlace::Held`).
+    /// (`LegUnplaced::Held`).
     ///
     /// What such a send leaves is its stand in the face's line for the room (`LinkRooms::behind`),
     /// which the leg reads once it has the place, however it came by it (`Self::leg_place_of`). One hold
@@ -31393,12 +31394,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: &'f DirectFace<L, C, Abi>,
         at: usize,
         wait: &DropWait,
-    ) -> Result<Option<DirectSend<'f, L, C, Abi>>, NoPlace> {
+    ) -> Result<Option<DirectSend<'f, L, C, Abi>>, LegUnplaced> {
         #[cfg(test)]
         self.takes.puts_found_held.fetch_add(1, Ordering::Relaxed);
         #[cfg(wz_transmit_hold)]
         if self.transmit_is_kept() {
-            return Err(NoPlace::Dropped(self.tells_drop()));
+            return Err(LegUnplaced::Dropped(self.tells_drop()));
         }
         #[cfg(wz_behind_waiters)]
         let wait_us = self.turn_left_us(Some(at), wait);
@@ -31407,7 +31408,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_behind_waiters))]
         let wait_us = self.at_most_stated(Some(at), self.wait_before_drop_us);
         if wait_us == 0 {
-            return Err(NoPlace::Held);
+            return Err(LegUnplaced::Held);
         }
         match row
             .site
@@ -31415,7 +31416,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             Lend::Lent(send) => Ok(Some(send)),
             Lend::Empty => Ok(None),
-            Lend::Held => Err(NoPlace::Held),
+            Lend::Held => Err(LegUnplaced::Held),
         }
     }
 
@@ -31945,7 +31946,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(Some(send)) => Ok(send),
             Ok(None) => Err(self.lost_group(row).unwrap_or(GroupsSent::MISSED)),
             #[cfg(wz_lays_on_groups)]
-            Err(NoPlace::Held) if self.laid_on_group(row, put, sender) => {
+            Err(LegUnplaced::Held) if self.laid_on_group(row, put, sender) => {
                 Err(GroupsSent::row(Ok(0), true))
             }
             Err(why) => {
