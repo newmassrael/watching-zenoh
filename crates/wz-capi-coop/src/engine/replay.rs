@@ -263,9 +263,34 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
             counted.set(counted.get().saturating_add(messages));
             return Wrote::Took;
         }
+        let ask = (self.ask(), owed);
+        // A link its caller holds lent is sent over in this frame: the send over one that is to be
+        // tried for has one body for its tries, and a frame of it.
+        #[cfg(any(all(wz_send_waits, wz_plans), feature = "link-facts"))]
+        if let Self::Lent(actions) = self {
+            return send_over(actions, change, key, push_id, ask, ended);
+        }
+        self.on_link(wire, |actions| {
+            send_over(actions, change, key, push_id, ask, ended)
+        })
+        .unwrap_or(Wrote::NoRoom)
+    }
+
+    /// [`Self::send_here`] of a change an operation tells as it makes it, owed to nobody: what the link
+    /// lost before it is not read for it.
+    #[cfg(not(wz_plans))]
+    #[inline(always)]
+    fn send_made<Abi: EngineCallbacks>(
+        &self,
+        wire: &super::FaceLink<'_, C, L, Abi>,
+        change: &Delta<'_>,
+        key: Option<&KeyBeside<'_>>,
+        push_id: PushId,
+        ended: &mut bool,
+    ) -> Wrote {
         let ask = self.ask();
         self.on_link(wire, |actions| {
-            send_over(actions, change, key, push_id, (ask, owed), ended)
+            send_change(Some(change), key, push_id, ask, ended, actions)
         })
         .unwrap_or(Wrote::NoRoom)
     }
@@ -5624,15 +5649,21 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             return self.change_as_asked(read, change, key);
         }
         let _ = read;
-        let (push_id, change) = (self.push_id, Some(change));
+        let push_id = self.push_id;
         let ended = &mut self.sends_ended;
         #[cfg(wz_plans)]
         {
-            let ask = (Some(RoomAsk::Tries), false);
-            send_over(over, change, key, push_id, ask, ended)
+            send_change(
+                Some(change),
+                key,
+                push_id,
+                Some(RoomAsk::Tries),
+                ended,
+                over,
+            )
         }
         #[cfg(not(wz_plans))]
-        over.send_here(self.wire, change, key, push_id, false, ended)
+        over.send_made(self.wire, change, key, push_id, ended)
     }
 
     /// [`Self::change`] where the face is told what its peer asks for: a peer told of its own
