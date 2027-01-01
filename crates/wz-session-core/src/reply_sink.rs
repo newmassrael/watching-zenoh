@@ -62,8 +62,8 @@ pub enum LostBefore {
     Nothing,
     /// A message of one node or another, since the get's reply before it: which one's is not known.
     OfAny,
-    /// A message of the node that answers with this one, since that node's reply before it, and nothing
-    /// that may be another's.
+    /// A message of the node whose sample this one is, since that node's reply before it, and nothing that
+    /// may be another's.
     OfResponder,
 }
 
@@ -142,6 +142,16 @@ pub struct ReplyRef<'a> {
 }
 
 impl<'a> ReplyRef<'a> {
+    /// The node whose sample this is, as the sample says: of its source, or else of who stamped it. None
+    /// where it says neither.
+    #[cfg(feature = "storage-profile")]
+    pub fn sample_node(&self) -> Option<&'a [u8]> {
+        match (&self.source_info, &self.timestamp) {
+            (Some(source), _) => Some(source.zid()),
+            (None, stamp) => stamp.as_ref().map(|stamp| stamp.zid),
+        }
+    }
+
     /// Whether `gate` admits this reply, come from a peer: one on a key the gate takes, its refusal
     /// counted there. An Err names no key and is always admitted.
     pub fn admitted_by(&self, gate: &mut crate::key_gate::KeyGate<'_>) -> bool {

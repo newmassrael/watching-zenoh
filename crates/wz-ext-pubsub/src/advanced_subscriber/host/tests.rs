@@ -402,12 +402,17 @@ impl Script {
 
     /// [`Self::reply`], where a message of the node was lost since the reply before (`after_loss`).
     fn reply_after(&self, get: usize, reply: &InboundReply, after_loss: bool) {
-        let callback = self.calling(get, 0);
         let after_loss = if after_loss {
             LostBefore::OfAny
         } else {
             LostBefore::Nothing
         };
+        self.reply_past(get, reply, after_loss);
+    }
+
+    /// [`Self::reply`], after what was lost that `after_loss` says.
+    fn reply_past(&self, get: usize, reply: &InboundReply, after_loss: LostBefore) {
+        let callback = self.calling(get, 0);
         callback.call(&ReplyRef {
             after_loss,
             ..reply.record()
@@ -9163,6 +9168,65 @@ fn a_sample_a_history_lost_is_asked_for_again_where_its_answers_fill_the_room() 
         });
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What one node lost is no loss of another's: a history of two nodes each of whose samples an answer
+/// brought after none was lost is whole, and is asked for no more. It is of every source that node has one of,
+/// one first met after it too. The CONTROL is a loss nobody names the node of, after which the other's
+/// first is asked for again. Turned red by a loss of one node told of every source
+/// (`State::follows_loss`), or of the one it was told with alone.
+#[test]
+fn what_one_node_lost_is_told_of_its_own_sources_alone() {
+    use LostBefore::{Nothing, OfAny, OfResponder};
+    /// Who a sample is of: the node that loses, its numbered publisher, or the other node.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Of {
+        Loses,
+        Numbers,
+        Other,
+    }
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let sample = |of: Of, v: u8| match of {
+        Of::Loses => stamped(v),
+        Of::Numbers => reply(u32::from(v), v),
+        Of::Other => {
+            let mut other = stamped(v);
+            if let InboundReplyBody::Put { timestamp, .. } = &mut other.body {
+                *timestamp = Some(TimestampHint::new(u64::from(v) << 32, &[0x03]).unwrap());
+            }
+            other
+        }
+    };
+    for (name, loses, lost, met_after, asked) in [
+        ("one node's", Of::Loses, OfResponder, Of::Other, 2),
+        ("CONTROL: of nobody named", Of::Loses, OfAny, Of::Other, 3),
+        (
+            "another source of it",
+            Of::Numbers,
+            OfResponder,
+            Of::Loses,
+            3,
+        ),
+    ] {
+        counting_in(1024 * 1024, &options, |script, _, losses| {
+            // Each answer loses one the other brings, and the other source comes behind that.
+            for (get, held) in [[1, 3, 4, 5], [1, 2, 3, 5]].iter().enumerate() {
+                let mut before = 0;
+                for &v in held {
+                    let after = if v == before + 1 { Nothing } else { lost };
+                    script.reply_past(get, &sample(loses, v), after);
+                    before = v;
+                }
+                for v in [11, 12] {
+                    script.reply_past(get, &sample(met_after, v), Nothing);
+                }
+                script.calling(get, 0).note_end(GetOutcome::HOLED_EARLIER);
+                script.end_leg(get, 0);
+            }
+            assert_eq!(script.get_count(), asked, "{name}");
+            assert_eq!(losses.load(Ordering::SeqCst), 0, "{name}");
+        });
+    }
 }
 
 /// Two histories out at once, whose answers come among each other: together whole they count nothing, and

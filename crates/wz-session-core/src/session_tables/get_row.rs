@@ -820,26 +820,33 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
 
     /// A reply that came from the face at place `at`, or from the member of a group there tagged `sender`, is
     /// let through, with the session held: what was lost before it ([`Self::lose_reply`]), which no later
-    /// one is told. `is_its` says that the member answers with it for its own node.
+    /// one is told. `is_its` says whether its sample is of the member's own node, where it says of whose.
+    ///
+    /// From the first that is of another node on, what one member loses may be of any node's, and is kept
+    /// apart no more: what was lost before is told again with that one.
     #[cfg(feature = "storage-profile")]
-    pub(super) fn passes_loss(&mut self, at: usize, sender: u64, is_its: bool) -> LostBefore
+    pub(super) fn passes_loss(&mut self, at: usize, sender: u64, is_its: Option<bool>) -> LostBefore
     where
         L: crate::get_legs::LegColumn,
     {
         #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
-        let of_its = self.replies.has(ShortOf::HOLED.0) && self.owed.take_loss_of(at, sender);
+        let (joined, of_its) = {
+            let lost = self.replies.has(ShortOf::HOLED.0);
+            let ended = is_its == Some(false) && self.owed.end_marks(at).is_some();
+            (ended && lost, lost && self.owed.take_loss_of(at, sender))
+        };
         #[cfg(not(all(feature = "session-multicast", feature = "reply-loss-marks")))]
-        let of_its = {
+        let (joined, of_its) = {
             let _ = (at, sender);
-            false
+            (false, false)
         };
         #[cfg(feature = "reply-loss-marks")]
-        let of_any = self.replies.set(LOST_SINCE, false);
+        let of_any = self.replies.set(LOST_SINCE, false) | joined;
         #[cfg(not(feature = "reply-loss-marks"))]
-        let of_any = false;
+        let of_any = joined;
         match (of_any, of_its) {
             (false, false) => LostBefore::Nothing,
-            (false, true) if is_its => LostBefore::OfResponder,
+            (false, true) if is_its == Some(true) => LostBefore::OfResponder,
             _ => LostBefore::OfAny,
         }
     }
@@ -852,7 +859,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         L: crate::get_legs::LegColumn,
     {
         let lost = match at {
-            Some(at) => self.owed.end_marks(at),
+            Some(at) => self.owed.end_marks(at) == Some(true),
             None => self.owed.lost_some(),
         };
         if lost {
@@ -1294,7 +1301,7 @@ mod tests {
         }
         for first in [None, Some(GetFate::Lost)] {
             let mut get = row(None);
-            let passes = |get: &mut Row| get.passes_loss(0, 0, false);
+            let passes = |get: &mut Row| get.passes_loss(0, 0, None);
             assert_eq!(passes(&mut get), LostBefore::Nothing, "CONTROL");
             let _ = first.map(|why| get.cut(why));
             get.cut(GetFate::Holed);

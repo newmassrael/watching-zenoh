@@ -9444,9 +9444,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             | crate::reply_hold::Consolidated::Refused(_) => {
                 // The calls of one get never overlap: a reply let through beside one waits for its
                 // end, behind those that wait already ([`Self::take_waiting`]).
-                let its = (reply.responder.zip(member)).is_some_and(|((node, _), member)| {
-                    crate::peer_target::names_node(node, member)
-                });
+                let its = member
+                    .zip(reply.sample_node())
+                    .map(|(member, node)| crate::peer_target::names_node(node, member));
                 let after_loss = row.passes_loss(at, sender, its);
                 if <F::Latch as RowLatch>::OTHER_THREADS {
                     let mut place = match taken.take() {
