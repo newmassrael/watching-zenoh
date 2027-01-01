@@ -341,7 +341,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The close returned before its last link went.
         #[cfg(feature = "link-facts")]
         if !reads {
-            self.say_what_the_close_left(&mut super::HoldersWait::new());
+            self.say_what_the_close_left(&mut super::direct::HoldersWait::new());
         }
         reads
     }
