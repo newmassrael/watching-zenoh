@@ -23388,7 +23388,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (next_due_ms, faces_up) = self.report_read(read);
         Ok(StepReport {
             next_due_ms,
-            faces_up: faces_up.unwrap_or(0),
+            faces_up,
             writes_not_sent: self.take_writes_not_sent(),
             sends_not_made: self.rooms.waits().take_sends_not_made(),
         })
