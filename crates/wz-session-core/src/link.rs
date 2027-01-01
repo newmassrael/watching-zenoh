@@ -1935,10 +1935,12 @@ pub trait BoxedLinkDriver {
 
     /// The frames this link answered sent and its wire never took, dropped as the link ended or gave
     /// up on its wire, and what they carried, since this was last asked: asked of a link that
-    /// writes nothing more, it drops what it holds unwritten first. The default is a link that
+    /// writes nothing more, it drops what it holds unwritten first. So does one its session has
+    /// `given_up`, which is given no further step to write it in. The default is a link that
     /// answers a frame sent once its wire took it, or that keeps no count.
     #[cfg(feature = "link-loss-count")]
-    fn take_unwritten(&self) -> LostFrames {
+    fn take_unwritten(&self, given_up: bool) -> LostFrames {
+        let _ = given_up;
         LostFrames::NONE
     }
 

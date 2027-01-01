@@ -6033,10 +6033,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// The frames answered sent that the link dropped unwritten since this was last asked
     /// ([`BoxedLinkDriver::take_unwritten`]). A link that writes still may write what it holds, so
     /// it is asked for nothing and its send half is not reached for: one that writes nothing more
-    /// drops what it holds first, as its next step would.
+    /// drops what it holds first, as its next step would. So does one its session has `given_up`: a
+    /// link the program's thread alone writes may hold frames at its session's close, which that thread
+    /// has no step left for.
     #[cfg(feature = "link-loss-count")]
-    pub(crate) fn take_unwritten(&self) -> wz_session_core::link::LostFrames {
-        let ended = self.unwritable();
+    pub(crate) fn take_unwritten(&self, given_up: bool) -> wz_session_core::link::LostFrames {
+        let ended = given_up || self.unwritable();
         #[cfg(feature = "fragment-pacing")]
         let ended = ended || self.datagram().is_some_and(|peer| peer.paced.gone());
         if !ended {
@@ -15349,16 +15351,16 @@ mod tests {
         };
         assert_eq!(send(behind, 6, 3), LinkSendOutcome::Sent, "waits its turn");
         assert_eq!(
-            link.take_unwritten(),
+            link.take_unwritten(false),
             LostFrames::NONE,
             "it may leave still"
         );
         link.pipe().fails_behind.set(true);
         assert_eq!(send(first, 5, 5), LinkSendOutcome::Sent, "taken whole");
         assert!(link.error().is_some(), "CONTROL: the link failed");
-        let lost = link.take_unwritten();
+        let lost = link.take_unwritten(false);
         assert_eq!((lost.frames, lost.messages), (1, 3), "the one behind it");
-        assert_eq!(link.take_unwritten(), LostFrames::NONE, "counted once");
+        assert_eq!(link.take_unwritten(false), LostFrames::NONE, "counted once");
 
         let link = trying();
         let refused = lend(&link, b"lost");
@@ -15372,7 +15374,37 @@ mod tests {
             Carried::messages(7),
         );
         assert_eq!(told, LinkSendOutcome::Dropped(LinkDropCause::WriterGone));
-        assert_eq!(link.take_unwritten(), LostFrames::NONE, "its sender's");
+        assert_eq!(link.take_unwritten(false), LostFrames::NONE, "its sender's");
+    }
+
+    /// What a link that stands was answered for and holds unwritten is counted once its session gives
+    /// the link up, which then has no step left to write it in. Turned red by a count that waits for
+    /// the link to end.
+    #[cfg(feature = "link-loss-count")]
+    #[test]
+    fn a_link_given_up_counts_what_it_holds_unwritten() {
+        use wz_session_core::link::LostFrames;
+
+        let link = trying();
+        link.pipe().takes.set(Some(0));
+        let held = lend(&link, b"held");
+        let sent = link.tx_slot_send_carrying(
+            held.slot,
+            held.headroom,
+            4,
+            Reliability::Reliable,
+            Priority::DEFAULT,
+            Carried::messages(3),
+        );
+        assert_eq!(sent, LinkSendOutcome::Sent, "CONTROL: held for room");
+        assert_eq!(link.take_unwritten(false), LostFrames::NONE, "it stands");
+        let lost = link.take_unwritten(true);
+        assert_eq!(
+            (lost.frames, lost.messages),
+            (1, 3),
+            "its session gave it up"
+        );
+        assert_eq!(link.take_unwritten(true), LostFrames::NONE, "counted once");
     }
 
     /// A frame the stream took whole is answered sent though the frame published behind it fails

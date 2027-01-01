@@ -1356,13 +1356,20 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// after which nothing is left to ask.
     #[cfg(feature = "link-loss-count")]
     pub fn count_unwritten(&self) {
+        self.count_held_unwritten(false);
+    }
+
+    /// [`Self::count_unwritten`], and of a link its session has `given_up`, which stands maybe and has
+    /// no step left to write what it holds.
+    #[cfg(feature = "link-loss-count")]
+    fn count_held_unwritten(&self, given_up: bool) {
         use crate::runtime_cell::WordCell;
         use core::sync::atomic::Ordering::Relaxed;
 
         let Some(driver) = self.hold() else {
             return;
         };
-        let unwritten = crate::link::BoxedLinkDriver::take_unwritten(&*driver);
+        let unwritten = crate::link::BoxedLinkDriver::take_unwritten(&*driver, given_up);
         if unwritten == crate::link::LostFrames::NONE {
             return;
         }
@@ -1416,8 +1423,9 @@ impl<R: SessionRuntime> LinkTx<R> {
 
     /// Run `sends`, what its session holds still for this half's link, which ended or which the
     /// session gives up on: each message sent in it is answered as sent and counted as never left
-    /// ([`Self::count_never_left`]), as it would have been written, and none reaches the link. The
-    /// link's send gate is closed from here on. The caller holds the link's send place, so no other
+    /// ([`Self::count_never_left`]), as it would have been written, and none reaches the link. What the
+    /// link was handed before and holds unwritten is counted so too. The link's send gate is closed from
+    /// here on. The caller holds the link's send place, so no other
     /// thread sends in it.
     #[cfg(feature = "link-loss-count")]
     pub fn sends_nowhere(&self, sends: impl FnOnce()) {
@@ -1426,6 +1434,7 @@ impl<R: SessionRuntime> LinkTx<R> {
 
         self.transport_available.close();
         FlagCell::store(&self.nowhere, true, Relaxed);
+        self.count_held_unwritten(true);
         sends();
         FlagCell::store(&self.nowhere, false, Relaxed);
     }
