@@ -25597,7 +25597,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "local-subscriber"))]
         let takes = false;
         OwnNode {
-            zid: self.zid.as_slice(),
+            zid: self.zid.padded(),
             takes,
         }
     }

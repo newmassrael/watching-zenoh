@@ -116,6 +116,13 @@ impl SessionZid {
         self.bytes
     }
 
+    /// [`Self::to_padded`] lent: the form a set of nodes is asked about a session's own node in
+    /// (`peer_target::names_node`), which counts no zeros and cuts none.
+    #[inline(always)]
+    pub const fn padded(&self) -> &[u8; ZID_MAX] {
+        &self.bytes
+    }
+
     /// The bytes the handshake sends.
     pub fn as_slice(&self) -> &[u8] {
         let zeros = u128::from_le_bytes(self.bytes).leading_zeros() / u8::BITS;

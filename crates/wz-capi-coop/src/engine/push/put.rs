@@ -2421,7 +2421,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let remote = match put.by {
             PutBy::Options(opts) => {
                 opts.allowed_destination.allows_remote()
-                    && opts.target().takes_links(self.zid.as_slice())
+                    && opts.target().takes_links(self.zid.padded())
             }
             PutBy::Plain(params) => params.destination.allows_remote(),
             PutBy::Bare(..) => true,
@@ -2662,7 +2662,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // addressed to a set is the session's own only where the set names it.
         #[cfg(feature = "local-subscriber")]
         let sent = match put.by {
-            PutBy::Options(opts) if opts.target().takes_own(self.zid.as_slice()) => {
+            PutBy::Options(opts) if opts.target().takes_own(self.zid.padded()) => {
                 #[cfg(feature = "transport-shm")]
                 if let Some(owed) = put.own {
                     owed.set(Some(AtLinks {
@@ -5460,7 +5460,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PutBy::Options(opts) => {
                 self.local_subscribers
                     && opts.allowed_destination.allows_local()
-                    && opts.target().takes_own(self.zid.as_slice())
+                    && opts.target().takes_own(self.zid.padded())
                     && tables(&core.app).own_sample_reaches_any(keyexpr)
             }
             PutBy::Plain(_) | PutBy::Bare(..) => false,

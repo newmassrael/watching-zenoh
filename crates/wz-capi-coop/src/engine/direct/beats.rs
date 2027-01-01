@@ -145,14 +145,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn told_of_a_pass(
         &self,
         put: &PutOn<'_>,
-        made: FilteredPut,
+        mut made: FilteredPut,
     ) -> FilteredPut {
         if self.beats_owed.load(Ordering::Acquire)
             && put.restates()
             && matches!(made, FilteredPut::Sent(Ok(_)))
             && self.passed_over_here()
         {
-            return FilteredPut::Sent(Err(FanoutError::NoRoom));
+            made = FilteredPut::Sent(Err(FanoutError::NoRoom));
         }
         made
     }
