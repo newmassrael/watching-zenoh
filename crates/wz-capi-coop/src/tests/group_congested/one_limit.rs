@@ -20,9 +20,9 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::{answer_on, answer_with, filling_member_of, CLOSE_WAIT, DROP_WAIT};
-use crate::tests::sim::{each_seed, Sim, StandIn, SESSION_HOST};
+use crate::tests::sim::{each_seed, Dialler, Sim, StandIn, SESSION_HOST};
 use crate::tests::world_group::{open_member_under, MemberEngine, GROUP_AT};
-use crate::tests::Stated;
+use crate::tests::{CatchAll, Stated};
 use crate::EngineHold;
 
 /// What a put may take past its wait: a look at a link.
@@ -42,6 +42,17 @@ pub(super) fn member_beside(
     tune: impl FnOnce(&mut Stated),
     select: impl FnOnce(&mut SessionPolicy),
 ) -> (EngineHold<MemberEngine>, Peers) {
+    member_beside_those_of(sim, &sim.dialler(), links, tune, select)
+}
+
+/// [`member_beside`], the peers begun by `dialler`.
+fn member_beside_those_of(
+    sim: &Sim,
+    dialler: &Dialler,
+    links: u8,
+    tune: impl FnOnce(&mut Stated),
+    select: impl FnOnce(&mut SessionPolicy),
+) -> (EngineHold<MemberEngine>, Peers) {
     let to = SocketAddr::new(SESSION_HOST, 7447);
     let member = filling_member_of(
         sim,
@@ -56,7 +67,7 @@ pub(super) fn member_beside(
     let peers = (0..links)
         .map(|at| {
             let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3 + at));
-            let peer = sim.tcp_stand_in_dialling(host, to, 0xc1 + at, WhatAmI::Client);
+            let peer = dialler.tcp(host, to, 0xc1 + at, WhatAmI::Client, CatchAll::None);
             sim.reads_until(&member, "the peer's link", || {
                 peer.established() && member.faces_up() == usize::from(at) + 1
             });
@@ -163,6 +174,197 @@ impl Scene {
             }
         }
     }
+}
+
+/// What each token the members below declare behind what their links and groups have no room for begins with.
+#[cfg(all(feature = "liveliness", wz_window_waits, not(wz_told_at_once)))]
+const TOKEN: &str = "demo/close/both";
+
+/// A reader of the group's datagrams on a host of its own, which reads at each turn of the world: when
+/// it was first told [`TOKEN`], on the world's clock.
+#[cfg(all(feature = "liveliness", wz_window_waits, not(wz_told_at_once)))]
+fn group_told_at(
+    sim: &Sim,
+) -> (
+    crate::tests::sim::Beside,
+    std::rc::Rc<core::cell::Cell<Option<u64>>>,
+) {
+    use crate::tests::sim::SimUdpSocket;
+    use wz_runtime_coop::udp_link::DatagramSocket as _;
+    use wz_runtime_coop::ClockSource as _;
+
+    let host = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 200));
+    let reader =
+        SimUdpSocket::bind(SocketAddr::new(host, GROUP_AT.port())).expect("a host of its own");
+    reader.receive_group(GROUP_AT);
+    let (reader, clock) = (core::cell::RefCell::new(reader), sim.clock());
+    let told = std::rc::Rc::new(core::cell::Cell::new(None));
+    let tells = std::rc::Rc::clone(&told);
+    let reads = sim.beside_each_turn(move || {
+        let mut buf = vec![0; usize::from(u16::MAX)];
+        while let Ok(Some(got)) = reader.borrow_mut().try_recv(&mut buf) {
+            let mut texts = buf[..got.len].windows(TOKEN.len());
+            if tells.get().is_none() && texts.any(|text| text == TOKEN.as_bytes()) {
+                tells.set(Some(clock.now_us()));
+            }
+        }
+    });
+    (reads, told)
+}
+
+/// Declare tokens on `member`, whose group is full, until its full link keeps no more of them and the session
+/// owes it one: how many.
+#[cfg(all(feature = "liveliness", wz_window_waits, not(wz_told_at_once)))]
+fn tokens_until_owed(member: &MemberEngine) -> usize {
+    (1..=MOST)
+        .find(|nth| {
+            member
+                .declare_entity_on_wire(
+                    &format!("{TOKEN}/{nth}"),
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::token(()),
+                )
+                .expect("the token is declared");
+            member.links_owe()
+        })
+        .expect("CONTROL: a full link is owed what it has no room for")
+}
+
+/// How many tokens `peer` was told.
+#[cfg(all(feature = "liveliness", wz_window_waits, not(wz_told_at_once)))]
+fn tokens_told(peer: &StandIn) -> usize {
+    peer.seen(|seen| {
+        let changes = seen.entity_changes.iter();
+        changes.filter(|(change, _)| *change == "token").count()
+    })
+}
+
+/// A close owed a token by its group and by its link, neither of which has room, sleeps for both: each is
+/// told the token as its own room comes, the group first and the link a second after it, and the close
+/// looks at them, and asks for their room, a few times in all. The CONTROLs are that neither was told ahead of
+/// the close, and that the close waited for the later. Turned red by a rest that names the one and leaves
+/// out the other, or that is a look where it names both (`Session::rest_for_room`).
+#[cfg(all(feature = "liveliness", wz_window_waits, not(wz_told_at_once)))]
+#[test]
+fn a_close_sleeps_for_the_room_of_its_group_and_of_its_link_at_once() {
+    use wz_runtime_coop::ClockSource as _;
+
+    const GROUP_FULL_US: u64 = 500_000;
+    const LINK_FULL_US: u64 = 1_500_000;
+    /// What the group is heard to be told in past its room: its reader is turned as the next wait ends,
+    /// which the lease of the link's peer bounds.
+    const TELLS_US: u64 = 10_000_000 / 64;
+    const MOST_LOOKS: usize = 64;
+    each_seed(|seed| {
+        let kept = Scene::kept(seed, 1);
+        let scene = Scene::new(seed, 1, true);
+        let (peer, at) = &scene.peers[0];
+        scene.fill_links();
+        for _ in 0..kept {
+            let (told, _) = scene.put(CongestionControl::Block);
+            assert!(told.is_ok(), "CONTROL: {seed:#x}: {told:?}");
+        }
+        let (_reads, group_told) = group_told_at(&scene.sim);
+        scene.sim.fill_group_for(GROUP_AT, GROUP_FULL_US);
+        let tokens = tokens_until_owed(&scene.member);
+        assert_eq!(
+            (group_told.get(), tokens_told(peer)),
+            (None, 0),
+            "CONTROL: {seed:#x}"
+        );
+
+        let clock = scene.sim.clock();
+        let from_us = clock.now_us();
+        scene.sim.room_again_at(*at, from_us + LINK_FULL_US);
+        let looked = || {
+            scene
+                .member
+                .takes
+                .last_looks
+                .load(core::sync::atomic::Ordering::Relaxed)
+        };
+        let before = looked();
+        let _ = scene.sim.take_asked_waits();
+        SessionDrive::close(&*scene.member);
+        let asked = scene.sim.take_asked_waits().len();
+        let took_us = clock.now_us() - from_us;
+        scene.sim.turns_to_rest();
+        let of = format!("seed {seed:#x}, closed in {took_us} us");
+        assert!(took_us >= LINK_FULL_US, "CONTROL: {of}");
+        let group_us = group_told.get().map(|at_us| at_us - from_us);
+        assert!(
+            group_us.is_some_and(|us| us <= GROUP_FULL_US + TELLS_US),
+            "{of}: the group told at {group_us:?}"
+        );
+        assert_eq!(tokens_told(peer), tokens, "{of}");
+        let looks = looked() - before;
+        assert!(looks <= MOST_LOOKS, "{of}: {looks} looks");
+        assert!(asked <= MOST_LOOKS, "{of}: {asked} waits asked");
+    });
+}
+
+/// A close hears the peer of a link fall silent while it waits for its group's room too: a peer that
+/// says once that it lives, long before the group takes what it is owed, is waited for the lease it said
+/// from there, and not from the end of the group's wait. The CONTROLs are that the group was told its
+/// token, and that the close waited for the link past that. Turned red by a rest no silence bounds while a group
+/// waits (`Session::look_at_owed`).
+#[cfg(all(
+    feature = "liveliness",
+    wz_window_waits,
+    wz_peer_progress,
+    not(wz_told_at_once)
+))]
+#[test]
+fn a_close_hears_its_link_fall_silent_while_its_group_waits() {
+    use wz_runtime_coop::ClockSource as _;
+
+    const LEASE_MS: u64 = 4_000;
+    const SPEAKS_AT_US: u64 = 100_000;
+    const GROUP_FULL_US: u64 = 3_000_000;
+    /// The part of the lease between two looks at the peer, which hears of it and then of its silence, and
+    /// the looks the close ends in.
+    const LATE_US: u64 = LEASE_MS * 1_000 / 64 * 2 + 30_000;
+    let seed = wz_host_test_support::seeds::SEEDS[0];
+    let kept = Scene::kept(seed, 1);
+    let sim = Sim::new(seed);
+    let (member, peers) = member_beside_those_of(
+        &sim,
+        &sim.dialler().leasing(LEASE_MS),
+        1,
+        |config| config.tx_queue.expiry_keeps_session = true,
+        |_| {},
+    );
+    let scene = Scene { sim, member, peers };
+    let (peer, at) = &scene.peers[0];
+    scene.fill_links();
+    // Its own KeepAlives would say that it lives.
+    peer.freeze();
+    for _ in 0..kept {
+        let (told, _) = scene.put(CongestionControl::Block);
+        assert!(told.is_ok(), "CONTROL: {told:?}");
+    }
+    let (_reads, group_told) = group_told_at(&scene.sim);
+    scene.sim.fill_group_for(GROUP_AT, GROUP_FULL_US);
+    let _ = tokens_until_owed(&scene.member);
+    let clock = scene.sim.clock();
+    let from_us = clock.now_us();
+    let (at, spoke) = (*at, core::cell::Cell::new(false));
+    let _speaks = scene.sim.beside_each_turn(move || {
+        if clock.now_us() >= from_us + SPEAKS_AT_US && !spoke.replace(true) {
+            crate::tests::sim::speak_beside(at);
+        }
+    });
+    SessionDrive::close(&*scene.member);
+    let took_us = scene.sim.clock().now_us() - from_us;
+    let group_us = group_told.get().map(|at_us| at_us - from_us);
+    assert!(group_us.is_some(), "CONTROL: closed in {took_us} us");
+    assert!(
+        took_us > LEASE_MS * 1_000,
+        "CONTROL: closed in {took_us} us, the group told at {group_us:?}"
+    );
+    let most_us = SPEAKS_AT_US + LEASE_MS * 1_000 + LATE_US;
+    assert!(took_us <= most_us, "closed in {took_us} us, past {most_us}");
 }
 
 /// A put held by a full link alone sleeps for that link's room, in a session that joins a group which

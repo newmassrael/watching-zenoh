@@ -200,3 +200,104 @@ impl<T: Stated> Out<T> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A struct of two words: `struct_size` and one member a program may set.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Pair {
+        struct_size: usize,
+        value: usize,
+    }
+
+    // SAFETY: `repr(C)`, `struct_size` first, two words with no padding, zero a valid value.
+    unsafe impl Stated for Pair {
+        const BASE: usize = words(1);
+    }
+
+    /// A struct of three words, a program's later one of [`Pair`].
+    type Wider = [usize; 3];
+
+    const OWN: usize = words(2);
+
+    /// A read takes no more than the program states: a short struct reads zero past its end, a
+    /// longer one is read where its tail is zero and refused where it is not, and one short of the
+    /// base is refused. Turned red by a read of the struct's whole size whatever the program states.
+    #[test]
+    fn a_struct_is_read_as_far_as_the_program_states() {
+        let short: usize = words(1);
+        // SAFETY: one word is readable, which the word states.
+        let read = unsafe { read_one(ptr::from_ref(&short).cast::<Pair>()) };
+        assert_eq!(
+            read,
+            Some(Pair {
+                struct_size: words(1),
+                value: 0
+            })
+        );
+        for (tail, want) in [(0, true), (1, false)] {
+            let wide: Wider = [words(3), 7, tail];
+            // SAFETY: the three words are readable, which the first states.
+            let read = unsafe { read_one(wide.as_ptr().cast::<Pair>()) };
+            assert_eq!(
+                read.map(|pair| pair.value),
+                want.then_some(7),
+                "tail {tail}"
+            );
+        }
+        let under: usize = words(0);
+        // SAFETY: one word is readable, which is all a struct under the base is asked.
+        assert_eq!(
+            unsafe { read_one(ptr::from_ref(&under).cast::<Pair>()) },
+            None
+        );
+    }
+
+    /// An array is strided by what its first element states, and refused where two state
+    /// different sizes. Turned red by a stride of this build's struct.
+    #[test]
+    fn rows_are_strided_by_what_the_first_states() {
+        let rows: [Wider; 2] = [[words(3), 1, 0], [words(3), 2, 0]];
+        // SAFETY: two elements of the size the first states.
+        let read = unsafe { read_rows(rows.as_ptr().cast::<Pair>(), 2) };
+        let values: Option<Vec<usize>> =
+            read.map(|rows| rows.iter().map(|row| row.value).collect());
+        assert_eq!(values, Some(std::vec![1, 2]));
+        let mixed: [Wider; 2] = [[words(3), 1, 0], [words(2), 2, 0]];
+        // SAFETY: as above, the second read no further than the first states.
+        assert!(unsafe { read_rows(mixed.as_ptr().cast::<Pair>(), 2) }.is_none());
+        // SAFETY: nothing is read where the count is zero.
+        let none = unsafe { read_rows(ptr::null::<Pair>(), 0) };
+        assert_eq!(none.map(|rows| rows.len()), Some(0));
+    }
+
+    /// A row written is zero past this build's struct and states the program's stride again, and a
+    /// struct written alone goes no further than the program states. Turned red by a write of the
+    /// whole struct past a shorter program's, or a stride left as this build's.
+    #[test]
+    fn a_write_goes_as_far_as_the_program_states() {
+        let mut rows: [Wider; 2] = [[words(3), 9, 9]; 2];
+        // SAFETY: two writable rows of the size the first states.
+        let mut out =
+            unsafe { OutRows::of(rows.as_mut_ptr().cast::<Pair>(), 2) }.expect("a stride");
+        out.put(
+            1,
+            &Pair {
+                struct_size: OWN,
+                value: 5,
+            },
+        );
+        assert_eq!(rows, [[words(3), 9, 9], [words(3), 5, 0]]);
+        let mut short: [usize; 2] = [words(1), 9];
+        // SAFETY: the one word the program states is writable.
+        let out = unsafe { Out::of(short.as_mut_ptr().cast::<Pair>()) }.expect("at the base");
+        out.put(&Pair {
+            struct_size: OWN,
+            value: 5,
+        });
+        assert_eq!(short, [words(1), 9], "the member past it is the program's");
+    }
+}

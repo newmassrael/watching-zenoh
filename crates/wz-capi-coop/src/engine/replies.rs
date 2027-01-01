@@ -27,7 +27,7 @@ use wz_session_core::declare::liveliness_get::token_reply;
 /// Who sent a reply over the face it came by, as its group tells its members apart, and how the
 /// reply names the get it answers: nothing in a build of no group.
 #[derive(Clone, Copy)]
-pub(super) struct ReplyFrom {
+pub(super) struct ReplySender {
     /// The member of the group that sent it, `None` for a link's peer.
     #[cfg(wz_group_senders)]
     pub(super) sender: Option<wz_session_core::session_zid::SessionZid>,
@@ -57,7 +57,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
-        from: ReplyFrom,
+        from: ReplySender,
         #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
@@ -174,7 +174,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
-        from: ReplyFrom,
+        from: ReplySender,
         #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {

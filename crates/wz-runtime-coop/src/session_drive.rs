@@ -438,6 +438,8 @@ impl AfterUnit {
 pub struct WalkedBy {
     #[cfg(any(test, wz_readers_wait))]
     waits_next: bool,
+    #[cfg(feature = "session-unicast-accept")]
+    awaited: bool,
 }
 
 impl WalkedBy {
@@ -446,13 +448,43 @@ impl WalkedBy {
     pub const READER: Self = Self {
         #[cfg(any(test, wz_readers_wait))]
         waits_next: false,
+        #[cfg(feature = "session-unicast-accept")]
+        awaited: false,
     };
 
     /// A reader whose next act on the link, where the link tells of no input, is a wait on its socket
     /// that input already there ends at once (a level-triggered one), or a read of it. What the link does
     /// not know may be left to that wait: none is lost by it.
     #[cfg(any(test, wz_readers_wait))]
-    pub const WAITER: Self = Self { waits_next: true };
+    pub const WAITER: Self = Self {
+        waits_next: true,
+        #[cfg(feature = "session-unicast-accept")]
+        awaited: false,
+    };
+
+    /// The same reader, `awaited` saying whether another link it reads waits for a receive buffer of
+    /// the pool they share (`SessionDatagramLink::waits_for_buffer`): the walk then ends where its link
+    /// gives its buffer back, so the reader turns to the one that waits before this one takes a buffer
+    /// again. Gone on with, a link whose peer keeps sending would take the buffer it just gave back,
+    /// and the other would find none for as long as that peer sends.
+    #[cfg(feature = "session-unicast-accept")]
+    #[must_use]
+    pub const fn awaited(mut self, awaited: bool) -> Self {
+        self.awaited = awaited;
+        self
+    }
+
+    /// Whether the walk ends where its link gives its buffer back ([`Self::awaited`]).
+    #[cfg(feature = "session-unicast-accept")]
+    pub(crate) const fn leaves_buffer(self) -> bool {
+        self.awaited
+    }
+
+    /// Never: the links of a session that only dials hold their buffers for their life.
+    #[cfg(not(feature = "session-unicast-accept"))]
+    pub(crate) const fn leaves_buffer(self) -> bool {
+        false
+    }
 
     /// Whether the reader waits on the link's socket next ([`Self::WAITER`]).
     #[cfg(any(test, wz_readers_wait))]
@@ -6290,6 +6322,11 @@ impl<
                 }
             }
             None if !turn.ready() => return TakeEnd::Nothing,
+            // A walk that served the session's time let go of its unit, and the buffer with it.
+            None if on && rest.by.leaves_buffer() => {
+                core::hint::cold_path();
+                return TakeEnd::Nothing;
+            }
             None => {
                 let Some(unit) = self.link.next_unit() else {
                     core::hint::cold_path();

@@ -65,7 +65,7 @@ fn a_get_beside_sockets_leaves_as_the_program_says_its_stack_has_room() {
 /// A close waits for the program's full stack with no wait of it bounded at a look, and sends what its
 /// group is owed once the program has room. The CONTROLs are the stack that took nothing before, and the
 /// close that waited. Turned red by a close that names no room of a program's link beside sockets
-/// (`Session::rest_for_groups`).
+/// (`Session::rest_for_room`).
 #[test]
 fn a_close_beside_sockets_waits_for_the_room_the_programs_stack_makes() {
     const KEY: &str = "demo/untold/beside";
