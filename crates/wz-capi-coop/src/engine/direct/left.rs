@@ -25,10 +25,10 @@ use core::hint::cold_path;
 use core::sync::atomic::Ordering;
 
 use wz_session_core::answer_line::{self, Has, LinePlace, Turn, Waited};
+use wz_session_core::network_message::answered_by;
 #[cfg(wz_leaves_declares)]
 use wz_session_core::network_message::declares;
-use wz_session_core::network_message::{answered_by, Answered};
-use wz_session_core::session_tables::{AnswerPlace, GetKind, Reserved};
+use wz_session_core::session_tables::{AnswerPlace, Reserved};
 
 use super::super::get::GetCall;
 use super::super::CallEnd;
@@ -107,20 +107,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             0
         };
         let tables = tables_mut(&mut state.app);
-        let (get, answers) = match answered {
-            Answered::Request(rid) => (
-                wz_session_core::session_tables::get_of_request(rid),
-                GetKind::Query,
-            ),
-            #[cfg(feature = "liveliness-get")]
-            Answered::Interest(id) => (
-                registry::snapshot_asked_of(tables, id, at),
-                GetKind::Snapshot,
-            ),
-            #[cfg(not(feature = "liveliness-get"))]
-            Answered::Interest(_) => return false,
-        };
-        let Some(get) = get else {
+        let Some((get, answers)) = registry::get_answered(tables, answered, at) else {
             return false;
         };
         let place = &row.words.line;

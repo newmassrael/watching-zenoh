@@ -14997,6 +14997,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.link.rearm();
     }
 
+    /// Whether the rest of a frame stands first in the link, for whoever writes on it next
+    /// ([`BoxedLinkDriver::leaves_rest`]).
+    #[inline]
+    pub fn leaves_rest(&self) -> bool {
+        self.link.tx.hold().is_some_and(|link| link.leaves_rest())
+    }
+
+    /// Write on the rest of a frame that stands first in the link, as far as its stream takes it now,
+    /// under the hold the link's sends are made under.
+    pub fn write_rest_on(&self) {
+        let now = crate::link::RoomWait::Drop { wait_us: 0 };
+        if let Some(link) = self.link.tx.hold() {
+            let _ = link.wait_for_room(Priority::DEFAULT, now);
+        }
+    }
+
     /// Offer each batch a conduit keeps because its link had no room to begin it, under that
     /// conduit's lock taken only if free: what the drive does once its link may have written
     /// the frame that stood in the way (`TxRoute::offer_kept`). Nothing where no link answered

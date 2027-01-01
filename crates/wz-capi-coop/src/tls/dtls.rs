@@ -143,7 +143,8 @@ impl<U: DatagramSocket, C: ClockSource + Clone> HostDtls<U, C> {
 
 /// The channel's key of the endpoint in `row` of `keys`, whose text is `endpoint`: none for one
 /// that stated none, and for one the channel does not hold, which [`HostDtls`] refused when it was
-/// made.
+/// made. Out of line: a key is made in this frame, and its caller's holds it once.
+#[inline(never)]
 fn channel_key(
     keys: &[EndpointOwn<TlsPsk>],
     endpoint: &str,
@@ -168,8 +169,8 @@ where
         DtlsSocket::begin_dial(socket, at, &psk, self.clock.clone())
     }
 
-    // Out of line: the port's memory is made in this frame, which no other listener of the session
-    // opens its port under.
+    // Out of line: the key is copied into this frame, which no other listener of the session opens its
+    // port under.
     #[inline(never)]
     fn listen(
         &self,
@@ -179,8 +180,10 @@ where
     ) -> Result<Self::Port, LinkOpenError> {
         let psk = channel_key(&self.listens, endpoint, row)?;
         let socket = U::bind(&self.net, at).map_err(bind_refused::<U>)?;
-        let memory = Block::try_new(PortMemory::new(socket, psk, self.clock.clone()))
-            .map_err(|_| LinkOpenError::NoMemory)?;
+        let mut memory = Block::try_uninit().ok_or(LinkOpenError::NoMemory)?;
+        PortMemory::write_at(&mut memory, socket, psk, self.clock.clone());
+        // SAFETY: written whole just above.
+        let memory = unsafe { memory.assume_init() };
         // A key store with no room for the port's cookie key is worth a later try.
         DtlsPort::new(memory).map_err(|_| LinkOpenError::Exhausted)
     }

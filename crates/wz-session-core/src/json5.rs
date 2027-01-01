@@ -212,7 +212,7 @@ impl Json5Value {
                 copy.try_reserve_exact(items.len())
                     .map_err(|_| CapacityFull(()))?;
                 for item in items {
-                    push_heap_row(&mut copy, item.try_clone()?).map_err(|_| CapacityFull(()))?;
+                    push_heap_row(&mut copy, item.try_clone()?)?;
                 }
                 Json5Value::Array(copy)
             }
@@ -221,8 +221,7 @@ impl Json5Value {
                 copy.try_reserve_exact(entries.len())
                     .map_err(|_| CapacityFull(()))?;
                 for (key, value) in entries {
-                    push_heap_row(&mut copy, (text(key)?, value.try_clone()?))
-                        .map_err(|_| CapacityFull(()))?;
+                    push_heap_row(&mut copy, (text(key)?, value.try_clone()?))?;
                 }
                 Json5Value::Object(copy)
             }

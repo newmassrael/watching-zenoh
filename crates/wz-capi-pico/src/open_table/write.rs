@@ -389,7 +389,10 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
     #[cfg(feature = "key-set-closed")]
     if let Some(set) = key_set {
         if cfg!(target_endian = "big") {
-            return Err(super::frame::absent_part(Part::KeySet));
+            return Err(super::frame::absent(format_args!(
+                "{}",
+                Part::KeySet.says()
+            )));
         }
         out.part(Part::KeySet, &|out| {
             let (text, ends, offsets, members, entities) = set.arrays();

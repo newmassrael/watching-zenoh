@@ -3950,6 +3950,39 @@
 "wz-capi-coop:tests::group_congested::own_sends:::5eea31aa tx-held-wait" = ""
 "wz-capi-coop:tests::group_congested::own_sends:::5eea31aa udp-listen" = ""
 
+# How a get waits for the room of the program's full stack
+# (`tests::group_congested::program_wait::a_get_`), in a build of threads and in one of one thread: the
+# forms of the module below, whose sends name the room they wait for. NOT YET MEASURED.
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:5be2d08c" = "wz-capi-coop|hook|tests::group_congested::program_wait::a_get_|"
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:5be2d08c -default" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:5be2d08c app-transport" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:5be2d08c face-send-places" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:5be2d08c group" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:5be2d08c link-facts" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:5be2d08c listen" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:5be2d08c liveliness" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:5be2d08c multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:5be2d08c push" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:5be2d08c query" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:5be2d08c queryable" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:5be2d08c std" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:5be2d08c threads" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:5be2d08c tx-held-wait" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:a7c40e15" = "wz-capi-coop|hook|tests::group_congested::program_wait::a_get_|"
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:a7c40e15 -default" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:a7c40e15 app-transport" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:a7c40e15 face-send-places" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:a7c40e15 group" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:a7c40e15 link-facts" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:a7c40e15 listen" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:a7c40e15 liveliness" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:a7c40e15 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:a7c40e15 push" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:a7c40e15 query" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:a7c40e15 queryable" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:a7c40e15 std" = ""
+"wz-capi-coop:tests::group_congested::program_wait::a_get_:a7c40e15 tx-held-wait" = ""
+
 # What another thread than the one that steps a session sends on its group past a batch
 # (`tests::group_congested::program_wait::held::`), over a transport the program supplies, in a build
 # of one thread and in one of threads: 7 s of tests on one thread.
