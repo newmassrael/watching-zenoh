@@ -3764,7 +3764,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wait = SendWait::of(droppable).carrying(carries);
         let sent = wait.answer(self.legs_unheld(leg, reached, &wait).map_or(Ok(0), Err));
         if sent.is_err() {
-            return self.prepared_failed(sent, &wait, reached, droppable);
+            return self.prepared_failed(sent, &wait, reached);
         }
         (!self.lost_first(&sent, &wait, reached)).then_some(sent)
     }
@@ -3780,12 +3780,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         sent: Result<usize, FanoutError>,
         wait: &SendWait,
         reached: &DroppedOn,
-        droppable: bool,
     ) -> Option<Result<usize, FanoutError>> {
         if self.lost_first(&sent, wait, reached) {
             return None;
         }
-        Some(self.past_its_drop(sent, || !droppable || wait.dropped_as_one()))
+        Some(self.past_its_drop(sent, || wait.may_not_drop() || wait.dropped_as_one()))
     }
 
     /// Whether a put that came to `error` lost its links to the session's close: no link took it, and
@@ -5442,9 +5441,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         };
         let at = tx.leg_place().unwrap_or(0);
+        // Read once for the whole leg, on both sides of its send.
+        #[cfg(wz_write_reports)]
+        let report = legs.leg.report();
         // A drop before this send was another send's.
         #[cfg(wz_write_reports)]
-        if legs.leg.report().is_some() {
+        if report.is_some() {
             let _ = alone.actions.take_untold_drop();
         }
         #[cfg(wz_put_rings)]
@@ -5478,7 +5480,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             fate
         };
         #[cfg(wz_write_reports)]
-        if let Some(report) = legs.leg.report() {
+        if let Some(report) = report {
             report.settle_on(at, fate, failed, &alone.actions);
         }
         legs.wait

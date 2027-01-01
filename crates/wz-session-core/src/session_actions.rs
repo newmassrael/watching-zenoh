@@ -14017,10 +14017,36 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Answer a push of `message` made at `stage` by `route` on `priority`'s conduit, `droppable` for
-    /// want of room or not, telling the link's writer of it and counting it.
+    /// want of room or not, telling the link's writer of it and counting it. A message pushed is
+    /// answered here, and nothing that only another needs is asked for it
+    /// ([`Self::answer_unpushed`]).
     #[cfg(wz_data_send)]
     #[inline(always)]
     fn answer_push(
+        &self,
+        stage: DispatchStage,
+        message: &crate::transport_tx::OutboundMessage<'_>,
+        route: &crate::transport_tx::TxRoute<'_, R>,
+        priority: Priority,
+        droppable: bool,
+        pushed: crate::transport_tx::Pushed,
+    ) -> Result<Dispatched, SendWireError> {
+        use crate::transport_tx::Pushed;
+        use crate::tx_deadline::PushOutcome;
+        if !matches!(pushed, Pushed::Written(Ok(PushOutcome::Pushed))) {
+            return self.answer_unpushed(stage, message, route, priority, droppable, pushed);
+        }
+        let conduit = message.outbound.conduit;
+        self.tell_pushed(true, priority, conduit.rides);
+        self.count_pushed(stage, route, conduit, priority, message.count);
+        Ok(Dispatched::Sent)
+    }
+
+    /// [`Self::answer_push`] of a push that did not come to `PushOutcome::Pushed`.
+    #[cfg(wz_data_send)]
+    #[cold]
+    #[inline(never)]
+    fn answer_unpushed(
         &self,
         stage: DispatchStage,
         message: &crate::transport_tx::OutboundMessage<'_>,
@@ -14041,8 +14067,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         let conduit = message.outbound.conduit;
         // Told once, whatever came of the push.
-        let sent = matches!(pushed, Pushed::Written(Ok(PushOutcome::Pushed)));
-        self.tell_pushed(sent, priority, conduit.rides);
+        self.tell_pushed(false, priority, conduit.rides);
         #[cfg(any(feature = "transport-stats", feature = "link-loss-count"))]
         let wire_reliability =
             crate::reliability::Reliability::from_reliable_bool(conduit.reliable);
