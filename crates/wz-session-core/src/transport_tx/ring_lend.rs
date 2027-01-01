@@ -103,15 +103,15 @@ impl RingLend {
         reliable: bool,
         hand: RecordHand,
     ) -> PlaceOffer {
-        #[cfg(feature = "link-loss-count")]
-        if let Some(record) = &mut self.claim {
-            record.carry(wire.carried.get());
-        }
         let link = wire.route.own;
         let Some(driver) = link.hold() else {
             self.claim = None;
             return PlaceOffer::Failed;
         };
+        #[cfg(feature = "link-loss-count")]
+        if let Some(record) = &mut self.claim {
+            record.carry(wire.carried.get());
+        }
         let reliability = Reliability::from_reliable_bool(reliable);
         wire.route
             .commit_record(&*driver, &mut self.claim, len, reliability, priority, hand)

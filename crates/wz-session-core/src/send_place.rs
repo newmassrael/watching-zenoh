@@ -1006,12 +1006,15 @@ pub enum Rides {
     /// A body that lays out three: a group's ask for what stands on a key (`group_ask::KeyedAsk`).
     #[cfg(feature = "link-loss-count")]
     Three = 3 << 1,
-    /// One of four: that ask with the one for tokens said again beside it, or the one for the keys.
+    /// One of four: that ask with one beside it (`group_ask::AsksBeside`).
     #[cfg(feature = "link-loss-count")]
     Four = 4 << 1,
-    /// One of five: that ask with both.
+    /// One of five: that ask with two.
     #[cfg(feature = "link-loss-count")]
     Five = 5 << 1,
+    /// One of six: that ask with the three there are.
+    #[cfg(feature = "link-loss-count")]
+    Six = 6 << 1,
 }
 
 impl Rides {
@@ -9302,6 +9305,7 @@ mod tests {
                 (Rides::Three, 3),
                 (Rides::Four, 4),
                 (Rides::Five, 5),
+                (Rides::Six, 6),
             ] {
                 assert_eq!(rides.messages(), messages);
                 #[cfg(feature = "transport-batching")]

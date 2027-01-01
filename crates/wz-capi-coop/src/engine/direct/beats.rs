@@ -15,6 +15,7 @@
 //! due (`Session::look_for_beats`). The mark of a link that ended is dropped with what was owed it,
 //! and a link that never has room keeps its own alone: the others are told at each period.
 
+use super::super::owed::BEATS;
 use super::super::push::PutOn;
 use super::super::seat;
 use super::*;
@@ -25,6 +26,12 @@ use wz_session_core::periodic_jobs::ToLink;
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
+    /// Whether a periodic job may owe a link its word.
+    #[inline(always)]
+    pub(in crate::engine) fn owes_beats(&self) -> bool {
+        self.looks_owed.any(BEATS, Ordering::Acquire)
+    }
+
     /// Leave out of `reached`, the faces `put` goes to, each the periodic job that makes it on this
     /// thread passes over: whether any was left out. Under the hold `core` is.
     #[inline(always)]
@@ -59,7 +66,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 None => true,
                 Some(ToLink::Owed) => {
-                    self.beats_owed.store(true, Ordering::Release);
+                    self.looks_owed.set(BEATS, true);
                     false
                 }
                 Some(ToLink::NotItsRun) => false,
@@ -96,7 +103,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         while let Some(at) = short.next_from(from) {
             from = at.saturating_add(1);
             if core.0.engine.tickers.fell_short(me, at) {
-                self.beats_owed.store(true, Ordering::Release);
+                self.looks_owed.set(BEATS, true);
             } else {
                 left.insert(at);
             }
@@ -147,7 +154,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &PutOn<'_>,
         mut made: FilteredPut,
     ) -> FilteredPut {
-        if self.beats_owed.load(Ordering::Acquire) {
+        if self.owes_beats() {
             self.tell_a_pass(put, &mut made);
         }
         made
@@ -185,7 +192,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         if !any {
-            self.beats_owed.store(false, Ordering::Release);
+            self.looks_owed.set(BEATS, false);
         }
         any
     }

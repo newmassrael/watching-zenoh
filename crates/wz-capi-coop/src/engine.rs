@@ -4094,14 +4094,11 @@ pub struct Session<
     /// the step let go of its link (`Self::link_call_ended`).
     #[cfg(wz_leaves_answers)]
     waits_owed: AtomicBool,
-    /// Whether a link had no room for a column's get (`unasked`), so a look that finds none reads one
-    /// word. Set and cleared under the session's lock.
-    #[cfg(wz_asks_again)]
-    unasked: AtomicBool,
-    /// Whether a periodic job may owe a link its word (`direct::beats`), so a put and a look read one word to
-    /// know that none does. Written under the session's lock.
-    #[cfg(wz_beats_wait)]
-    beats_owed: AtomicBool,
+    /// Whether a link had no room for a column's get (`owed::UNASKED`), and whether a periodic job may
+    /// owe a link its word (`owed::BEATS`), so a put and a look that find neither read one word.
+    /// Written under the session's lock.
+    #[cfg(any(wz_asks_again, wz_beats_wait))]
+    looks_owed: owed::Marks,
     /// Whether a row of the faces' table owes the parts of a link it lost to the send place of
     /// another row's face (`direct::Session::pay_joined`), so the session reads one word to know
     /// whether any does. Written under the session's lock.
@@ -16897,13 +16894,13 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// marked unheard as they are asked, so what a member's answer leaves marked is what it undeclared
     /// where this node did not hear.
     ///
-    /// Their tokens are asked for ahead of the rest where something of them may be missing that a
-    /// liveliness subscriber hears, and as the session joins where one asks for those that stand: on every
-    /// key a wildcard stands for, with an ask for each to say its own again, by which one that reads it says
-    /// them as it declared them (`GroupFace::ask_every_token`), and ahead of that on the key of each subscriber
-    /// that names a chunk none stands for. A subscriber that asks for the history and a get ask for theirs as they are
-    /// declared. The rest is asked for on every key a wildcard stands for, and ahead of that on the key of
-    /// each write filter that names a chunk none stands for (`GroupFace::ask_met`).
+    /// Their tokens are asked for too where something of them may be missing that a liveliness subscriber
+    /// hears, and as the session joins where one asks for those that stand. Both are asked for on every key a
+    /// wildcard stands for in one message, with an ask for each to say its tokens again, by which one that
+    /// reads it says them as it declared them (`GroupFace::ask_every_token`), or the rest alone
+    /// (`GroupFace::ask_returned`). Ahead of that the tokens are asked for on the key of each subscriber that
+    /// names a chunk none stands for, and the rest on that of each such write filter (`GroupFace::ask_met`).
+    /// A subscriber that asks for the history and a get ask for theirs as they are declared.
     ///
     /// Nothing on a group the session asks nothing of
     /// (`GroupDeclarations::asks_for_liveliness`), whose upstream answers no member's Interest
@@ -17343,8 +17340,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             };
             // The keys the members number, which an answer may name what it says by, are asked for in the
             // frame of the first ask made. Where one of them was not heard, an end is read for them too:
-            // of the ask on every key for the tokens, or for the rest where none is for those, which they
-            // are asked for with again, as either datagram may be lost.
+            // of the ask on every key for the tokens, or for the rest where none is for those. They are
+            // asked for with that again, as the first may be lost alone.
             let keys_id = u64::from(push.keys_ask(id));
             let mut named = (!refused).then_some(keys_id);
             // Each ask on a key of the session's own, and whether all were made: one its rules refuse, or
@@ -17360,13 +17357,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             let mut told = None;
             #[cfg(feature = "liveliness")]
             if tokens {
-                // Ahead of the one on every key, the end of whose answer is the end of these too where the
-                // member ended its answer to each (`GroupNotes::answer_ended`).
+                // The end of the answer to the one on every key is the end of these too where the member ended
+                // its answer to each (`GroupNotes::answer_ended`).
                 let mut from = 0;
                 while let Some((past, key)) = next_verbatim(tables(app), group.nth(), from) {
                     let id = push.ask_apart(tables(app).next_entity_id()?);
                     // Whether it left is the whole's to say (`GroupTx::together`).
-                    let asked = group.ask_tokens_held(push, (id, key), (None, named));
+                    let keys = wz_session_core::group_ask::AsksBeside {
+                        keys: named,
+                        ..wz_session_core::group_ask::AsksBeside::NONE
+                    };
+                    let asked = group.ask_tokens_held(push, (id, key), keys);
                     if asked {
                         let _ = tables_mut(app).take_entity_id();
                         apart.made(id, true);
@@ -17375,17 +17376,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                     verbatim &= asked;
                     from = past;
                 }
-                let beside = named.take().or(keys.then_some(keys_id));
-                // The id says that they were asked for: with no ask for them none goes.
-                let says_again = group.ask_every_token(push, id, beside)?;
-                // Said once, by the ask whose answer names the most.
-                let again_id = push.tokens_ask(id);
-                let (id, key) = if says_again {
-                    (again_id, None)
-                } else {
-                    (push.tokens_ask(again_id), Some(group::EVERY_KEY))
-                };
-                told = Some(own(id, [false, false, true], key));
             }
             // What the session's write filters count on a key the ask for the rest is not for.
             let mut from = 0;
@@ -17402,8 +17392,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 filters &= asked;
                 from = past;
             }
-            let beside = named.or((keys && !tokens).then_some(keys_id));
-            if !group.ask_returned(push, id, beside) {
+            let beside = named.or(keys.then_some(keys_id));
+            #[cfg(feature = "liveliness")]
+            if tokens {
+                // The id says that they were asked for: with no ask for them none goes.
+                let says_again = group.ask_every_token(push, id, beside)?;
+                // Said once, by the ask whose answer names the most.
+                let again_id = push.tokens_ask(id);
+                let (id, key) = if says_again {
+                    (again_id, None)
+                } else {
+                    (push.tokens_ask(again_id), Some(group::EVERY_KEY))
+                };
+                told = Some(own(id, [false, false, true], key));
+            }
+            // Asked for in the message of that ask, where there is one and no rule refuses it.
+            let asked = if tokens {
+                !refused
+            } else {
+                group.ask_returned(push, id, beside)
+            };
+            if !asked {
                 return None;
             }
             // Behind the last ask: a member takes them for its own as it reads that one, and reads the
@@ -22529,10 +22538,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).answers_meet).write(AtomicBool::new(false));
             #[cfg(wz_leaves_answers)]
             addr_of_mut!((*at).waits_owed).write(AtomicBool::new(false));
-            #[cfg(wz_asks_again)]
-            addr_of_mut!((*at).unasked).write(AtomicBool::new(false));
-            #[cfg(wz_beats_wait)]
-            addr_of_mut!((*at).beats_owed).write(AtomicBool::new(false));
+            #[cfg(any(wz_asks_again, wz_beats_wait))]
+            addr_of_mut!((*at).looks_owed).write(owed::Marks::none());
             #[cfg(wz_joins_apart)]
             addr_of_mut!((*at).owes_parts).write(AtomicBool::new(false));
             #[cfg(all(wz_send_lock, not(wz_in_place)))]
@@ -22772,10 +22779,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     answers_meet: _,
                 #[cfg(wz_leaves_answers)]
                     waits_owed: _,
-                #[cfg(wz_asks_again)]
-                    unasked: _,
-                #[cfg(wz_beats_wait)]
-                    beats_owed: _,
+                #[cfg(any(wz_asks_again, wz_beats_wait))]
+                    looks_owed: _,
                 #[cfg(wz_joins_apart)]
                     owes_parts: _,
                 #[cfg(all(wz_send_lock, not(wz_in_place)))]
@@ -23378,7 +23383,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (next_due_ms, faces_up) = self.report_read(read);
         Ok(StepReport {
             next_due_ms,
-            faces_up: faces_up.unwrap_or(0),
+            faces_up,
             writes_not_sent: self.take_writes_not_sent(),
             sends_not_made: self.rooms.waits().take_sends_not_made(),
         })
@@ -25445,7 +25450,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         done.map(|done| (id, done))
                     });
                     #[cfg(wz_beats_wait)]
-                    if ran_one && self.beats_owed.load(Ordering::Acquire) {
+                    if ran_one && self.owes_beats() {
                         marked = self.mark_for_beats(&core.0);
                     }
                     // A job that kept the hold of every link leaves the jobs still due to the read
@@ -29635,7 +29640,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             let roomless = left.less(&left.less(&notes.full()));
                             let waited = unasked::leave_unasked(core, get, &roomless, &routed);
                             if !waited.is_empty() {
-                                self.unasked.store(true, Ordering::Release);
+                                self.looks_owed.set(owed::UNASKED, true);
                                 issue.issued = issue.issued.saturating_add(1);
                                 issue.back = issue.back.less(&waited);
                                 #[cfg(all(wz_counts_refused, wz_request_waits))]

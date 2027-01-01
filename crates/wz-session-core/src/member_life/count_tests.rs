@@ -63,9 +63,12 @@ fn the_words_of_a_life_are_counted_on_where_the_count_goes_round() {
                 assert_eq!(joins(states(count), held), (SameMissed, heard), "{case}");
                 let late = states(count.wrapping_sub(1));
                 assert_eq!(joins(late, heard), (Same, heard), "late, {case}");
-                // Its key declared, the ask, and the key taken back.
+                // Its key declared, one ask on it or the two of one message, and the key taken back.
                 let asked = heard.changed().asked().changed();
                 assert_eq!(asked, heard, "an ask of the node's is none, {case}");
+                let both = heard.changed().asked().asked();
+                assert_eq!(both.changed(), heard, "two on one key are none, {case}");
+                assert_eq!(joins(states(count.wrapping_sub(1)), both).0, Same, "{case}");
                 held = heard;
             }
         }
