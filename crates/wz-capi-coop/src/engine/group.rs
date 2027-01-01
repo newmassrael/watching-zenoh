@@ -56,7 +56,9 @@ use wz_session_core::group_step::OwnDues;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{KeyexprExt, LentDeclaration, WrittenDeclaration};
 use wz_session_core::metadata::PushMetadata;
-use wz_session_core::multicast_dispatch::{MulticastConfig, TokensTold};
+use wz_session_core::multicast_dispatch::{
+    MulticastConfig, TokensTold, JOINS_BEGUN, JOIN_BEGUN_MS,
+};
 use wz_session_core::multicast_params::MulticastParams;
 #[cfg(feature = "queryable")]
 use wz_session_core::multicast_reply_sink::MulticastReplySink;
@@ -1164,8 +1166,14 @@ const JOIN_ASKED: u8 = 128;
 const NO_ROOM: u8 = 1;
 /// The host was asked for the group's interface for the JOIN that is yet to leave.
 const IFACE_ASKED: u8 = 2;
-/// The session began in the group: the Close ahead of its first JOIN left (`GroupTx::begins`).
+/// The session began in the group: its first JOIN left.
 const BEGUN: u8 = 4;
+/// One of the beacons due sooner than the group's interval that are yet to leave ([`JOINS_BEGUN`]), the
+/// first JOIN among them, counted by the bits [`BEACONS_NEAR`].
+const BEACON_NEAR: u8 = 8;
+const BEACONS_NEAR: u8 = 7 * BEACON_NEAR;
+/// The join sends from a port the host chose at it (`JoinedGroup::is_sent_from_new_port`).
+const NEW_PORT: u8 = 64;
 /// The most asks of liveliness subscribers a row counts between two steps: past what the member table
 /// tells apart.
 #[cfg(feature = "liveliness")]
@@ -1412,7 +1420,9 @@ pub(super) struct RowCells {
     ///
     /// Beside it, in the same word ([`IFACE_ASKED`]), whether the JOIN that waits had the host asked for
     /// the group's interface (`GroupPump::look_at_interface`), until it leaves. And whether the session
-    /// began in the group ([`BEGUN`]), the one mark every join after keeps.
+    /// began in the group ([`BEGUN`]) and how many of its beacons are yet to come sooner than the group's
+    /// interval ([`BEACONS_NEAR`]), which every join after keeps; and whether this join sends from a port
+    /// no session before it did ([`NEW_PORT`]).
     for_room: AtomicU8,
     /// Whether the group's session ended, written by the step that ended it (`GroupPlace::walk_ends`,
     /// or its begin where the member table is gone, `GroupPlace::walk_begins`) and
@@ -1554,7 +1564,7 @@ impl RowCells {
     /// before left in them goes, and no value of the whole is built to be copied over them.
     fn renew(&mut self) {
         self.took.get_mut().set(false);
-        *self.for_room.get_mut() &= BEGUN;
+        *self.for_room.get_mut() &= BEGUN | BEACONS_NEAR;
         self.end.renew();
         *self.awaits.get_mut() = 0;
         #[cfg(feature = "liveliness")]
@@ -1706,6 +1716,11 @@ impl RowCells {
         } else {
             self.for_room.fetch_and(!NO_ROOM, Ordering::SeqCst);
         }
+    }
+
+    /// How many beacons are yet to come sooner than the group's interval.
+    fn beacons_near(&self) -> u8 {
+        (self.for_room.load(Ordering::Relaxed) & BEACONS_NEAR) / BEACON_NEAR
     }
 
     /// Mark that the host is asked for the interface for the JOIN that is due or waits: whether it was
@@ -2702,6 +2717,12 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // row's send part); a group is joined under the session's lock with no step of it under
         // way, so no reference made through a handle of the join before is live.
         let cells = unsafe { slot.begin() };
+        let own_port = joined.is_sent_from_new_port();
+        #[cfg(all(test, feature = "std"))]
+        let own_port = own_port || super::seams::ports_are_own();
+        if own_port {
+            cells.for_room.fetch_or(NEW_PORT, Ordering::Relaxed);
+        }
         // The group as the session's rules judge this join, where the session governs its groups:
         // its subject is read off the half that sends before the link takes it.
         #[cfg(feature = "access-acl-multicast")]
@@ -4389,8 +4410,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[cfg(wz_lays_on_groups)]
     #[cold]
     #[inline(never)]
-    pub(super) fn send_laid(&self, ask: RoomAsk) -> super::laid::Priorities {
-        let mut past = super::laid::Priorities::NONE;
+    pub(super) fn send_laid(&self, ask: RoomAsk) -> wz_session_core::laid_puts::Priorities {
+        let mut past = wz_session_core::laid_puts::Priorities::NONE;
         while let Some(mut hand) = self.steps.wake.laid.first(past) {
             let put = hand.put();
             if put.generation != self.facts().generation || !self.is_live() {
@@ -5396,29 +5417,18 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         false
     }
 
-    /// Begin the session in the group, where it did not yet: whether its JOIN may leave. The Close ahead
-    /// of its first JOIN ends the member of a life before at this address
-    /// (`SessionLinkActions::send_close_before_join`). It goes once in the session, and a group joined
-    /// again hears none: behind a JOIN of the session it would end the session's own tokens.
-    fn begins(&self) -> bool {
-        let marks = &self.cells().for_room;
-        if marks.load(Ordering::Relaxed) & BEGUN != 0 {
-            return true;
-        }
-        let left = self.actions.send_close_before_join(self.row.params());
-        if left {
-            marks.fetch_or(BEGUN, Ordering::Relaxed);
-        }
-        left
-    }
-
     /// Send the group its JOIN now, with no wait: whether the link took it. The first one it takes
     /// establishes the link, which a handshake does for a link to one peer, since a member drops
     /// every frame of a node whose JOIN it has not heard.
+    ///
+    /// The JOIN the session begins with goes behind a Close (`SessionLinkActions::send_join`), and once
+    /// more by itself: a node of the release before reads nothing of a datagram behind a Close. A Close
+    /// goes once in the session, and a group joined again hears none: it would end the session's own
+    /// tokens. None goes from an address that no life before had, whose session costs its group nothing
+    /// more than its JOINs.
     fn join_at_once(&self) -> bool {
-        if !self.begins() {
-            return false;
-        }
+        let marks = self.cells().for_room.load(Ordering::Relaxed);
+        let ends_former = marks & (BEGUN | NEW_PORT) == 0;
         // A member met from here on may join the group behind it, and awaits another.
         let asked = self
             .cells()
@@ -5427,9 +5437,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let sent = self.actions.send_join_of_list(
             self.row.params(),
             self.facts().list.as_ref().and_then(GroupList::said),
+            ends_former,
         );
         #[cfg(not(feature = "group-key-form"))]
-        let sent = self.actions.send_join(self.row.params());
+        let sent = self.actions.send_join(self.row.params(), ends_former);
         if !sent {
             self.cells().await_join(asked);
             return false;
@@ -5437,6 +5448,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         if !self.actions.is_established() {
             self.actions.enter_established();
         }
+        let near = if ends_former {
+            (JOINS_BEGUN + 1) * BEACON_NEAR
+        } else {
+            0
+        };
+        (self.cells().for_room).fetch_or(BEGUN | near, Ordering::Relaxed);
         (self.cells().for_room).fetch_and(!IFACE_ASKED, Ordering::Relaxed);
         #[cfg(wz_group_beside)]
         if asked & JOIN_ASKED != 0 {
@@ -5450,7 +5467,27 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             self.steps.answered.set(true);
             self.steps.answered_ms.set(now_ms as u32);
         }
+        if ends_former {
+            let _ = self.join_or_owe();
+        }
         true
+    }
+
+    /// A beacon left or is owed: the one after it is due at `due_ms`, or sooner while the session began
+    /// lately ([`JOIN_BEGUN_MS`]).
+    fn beacon_near(&self, due_ms: &mut u64) {
+        let near = self.cells().beacons_near();
+        if near == 0 {
+            return;
+        }
+        (self.cells().for_room).fetch_sub(BEACON_NEAR, Ordering::Relaxed);
+        // The last of them: the next is an interval on.
+        if near == 1 {
+            return;
+        }
+        let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
+        let after_ms = JOIN_BEGUN_MS << JOINS_BEGUN.saturating_add(1).saturating_sub(near);
+        *due_ms = (*due_ms).min(now_ms.saturating_add(after_ms));
     }
 
     /// The JOIN asked of the session left beside the group's own sends: it is the beacon they are due
@@ -5463,6 +5500,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
             let interval_ms = self.row.params().join_interval_ms;
             kept.next.join_ms = wz_session_core::dues::next_due(0, now_ms, interval_ms);
+            self.beacon_near(&mut kept.next.join_ms);
             self.steps.dues.set(kept);
         }
     }
@@ -5627,6 +5665,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                 }
             });
             self.own_sends(join, end_tick);
+            if join {
+                self.beacon_near(&mut kept.next.join_ms);
+            }
             if self.cells().awaits(JOIN_ASKED) {
                 self.arm_for_room();
             }
@@ -5923,13 +5964,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         self.arm_row();
     }
 
-    /// Say the tokens the session holds as it joins the group, its first JOIN having left, and once
+    /// Say the tokens the session `holds` as it joins the group, its first JOIN having left, and once
     /// more an interval of JOINs later, for a member that lost the first
-    /// (`GroupNotes::say_tokens_owed`). Under the row's send place and the session's lock.
+    /// (`GroupNotes::say_tokens_owed`). A session that began with a Close says those it holds by then
+    /// behind its next beacon as well, for a member that read it behind the first. Under the row's send
+    /// place and the session's lock.
     #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
-    pub(super) fn say_tokens(&self) {
-        self.cells().say_tokens(1);
-        self.arm_row();
+    pub(super) fn say_tokens(&self, holds: bool) {
+        let begun = self.cells().beacons_near() != 0;
+        if holds {
+            self.cells().say_tokens(if begun { 2 } else { 1 });
+            self.arm_row();
+        } else if begun {
+            self.cells().owe_tokens_behind(2);
+        }
     }
 
     /// `send`, a send of a message of the session, whose frame is left open for the messages after
@@ -6555,6 +6603,9 @@ where
                 tx.cells().take_awaits(JOIN_ASKED);
             }
             tx.own_sends(join, sends.end_tick);
+            if join {
+                tx.beacon_near(sends.next_join_ms);
+            }
             return true;
         }
         if join {
@@ -6574,6 +6625,8 @@ where
         OwnDues {
             join_ms: match dues.join_ms {
                 0 => 0,
+                // One that left beside brought the next forward.
+                _ if tx.cells().beacons_near() != 0 && kept.join_ms != 0 => kept.join_ms,
                 join_ms => join_ms.max(kept.join_ms),
             },
             alive_ms: dues.alive_ms.max(kept.alive_ms),
@@ -7379,6 +7432,10 @@ impl<
         let walks = owed & WALK_PLACE != 0;
         match ((owed & TOKENS_BEHIND) >> TOKENS_BEHIND_AT).checked_sub(1) {
             Some(0) if walks || tx.told_lately() => self.await_join(AWAITS_TELLING),
+            // Behind the beacon that is due, and not a JOIN that answers a member met ahead of it.
+            Some(_) if self.cells().beacons_near() >= JOINS_BEGUN => {
+                self.await_join(AWAITS_TELLING)
+            }
             Some(left) => self.cells().say_tokens(left),
             None => {}
         }

@@ -767,7 +767,7 @@ tier = "postsubmit"
 cadence = "change"
 reason = "it resolves the profiles with kconfiglib, which provision-kconfiglib.sh installs on the machine and the key does not hold"
 packages = [".:wz-capi-pico-lib"]
-decl = ["configs/profiles/host-peer-ext-admin.conf", "configs/profiles/host-peer-ext-admin-st.conf", "crates/.cargo/capi-nostd.toml"]
+decl = ["configs/profiles/host-peer-ext-admin.conf", "configs/profiles/host-peer-ext-admin-st.conf", "crates/.cargo/capi-nostd.toml", "crates/wz-tls-mbedtls/build.rs", "deploy/pico_windows_c_names.json"]
 
 [[lane]]
 id = "C1x"

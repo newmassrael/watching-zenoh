@@ -1384,7 +1384,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_lays_puts)");
     println!("cargo:rustc-check-cfg=cfg(wz_lays_on_groups)");
     // A place of the faces has a ring of puts written for whoever sends on it next
-    // (`src/engine/laid.rs`), where the open may reserve its address and touch none of its pages, each
+    // (`wz_session_core::laid_puts`), where the open may reserve its address and touch none of its pages, each
     // face's leg is sent under its own place and the reader sends what a place is owed.
     let put_rings = owes_answers && pushes && face_places && set("CARGO_FEATURE_HOST_PAGES");
     // A droppable put another thread's hold of a place keeps out past its wait is laid there, and its

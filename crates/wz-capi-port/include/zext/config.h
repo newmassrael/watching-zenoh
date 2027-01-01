@@ -214,9 +214,15 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * has it wait out of its own wait_before_drop. A put so dropped on every link of
  * a session is told to its caller in a client, and in a peer whose peer-drop-told
  * policy is on, and one dropped on a group where no link was there for it in any
- * peer (ZEXT_SEND_DROPPED, zext/publication.h). At a wait_before_drop of 0 such a
- * message waits for nothing, not for another thread's put that is writing to
- * the same peer either, and may be dropped behind it though the peer has room,
+ * peer (ZEXT_SEND_DROPPED, zext/publication.h). A thread the system stops amid its
+ * own put keeps its peer, or its group, until it runs again. What other threads
+ * put there meanwhile that may be dropped waits its wait_before_drop at most and
+ * is then kept, answered as sent, up to 64 messages of 64 KiB in all there, which
+ * leave first once that thread runs; the next is dropped, told and counted as above. A
+ * library built with no place for them drops each as its wait ends. At a
+ * wait_before_drop of 0 such a message waits for nothing, not for another
+ * thread's put that is writing to the same peer either, and may be dropped behind
+ * it though the peer has room,
  * as zenoh-pico's is in a client and on a group; a zenoh-pico peer's waits
  * there with no bound. A program whose threads put beside one another and that
  * does not want this states a short wait, as 10000 (10 ms). At a
@@ -257,6 +263,11 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * close-tells-peers policy on, over a link that is neither compressed nor a
  * low-latency one and whose request ids are of 32 bits or more. Any other
  * peer, and one that does not answer, is waited for as under "wait".
+ * Under either value a peer whose link carried none of the program's messages
+ * (no value, declaration or answer, and nothing that takes one back) is asked
+ * nothing and not waited for: it has nothing of the program's left to read.
+ * Such a peer may see its link break off in place of the session's Close where
+ * the session had not read all the peer sent, as with zenoh-pico.
  * A name zenoh's config does not have, a value of a form it
  * does not take (null for an object such as connect or scouting among them),
  * a member stated twice, mode "router", more than one locator of

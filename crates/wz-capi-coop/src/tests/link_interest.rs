@@ -3251,6 +3251,50 @@ fn hold_queryable(session: &IpEngine, key: &str) -> EntityRow {
         .id
 }
 
+/// A liveliness subscriber the session declares on `key`, named whole, with no history: its row.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+fn watch_tokens(session: &IpEngine, key: &str) -> EntityRow {
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    let sink = wz_capi_port::LivelinessSink::shared(|_sample: LivelinessSample<'_>| {});
+    session
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::liveliness_subscriber(false, sink),
+        )
+        .expect("the session declares the liveliness subscriber")
+        .id
+}
+
+/// A write filter of the session that asks for the subscribers on `key`, named whole: its row.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+fn ask_for_subscribers(session: &IpEngine, key: &str) -> wz_capi_port::FilterId {
+    session
+        .declare_write_filter(
+            wz_capi_port::FilterPlane::Subscribers,
+            key,
+            &WireKey::literal(),
+            Some(wz_session_core::declare_form::InterestAsk {
+                mapping_id: 0,
+                suffix: Some(key),
+                aggregate: false,
+            }),
+            Locality::Remote,
+            None,
+        )
+        .expect("the session declares the write filter")
+        .id
+}
+
 /// The kinds of entity the tests of the order of kinds declare, mixed, in the order declared.
 #[cfg(all(
     feature = "interest-answer",
@@ -3378,8 +3422,11 @@ fn a_current_interest_is_answered_by_the_kinds_it_asks_one_after_another_as_zeno
 /// token, then the push's `DeclareFinal`, as zenoh-pico pushes them to a new peer
 /// (`vendor/zenoh-pico/src/session/interest.c` @
 /// `_Z_RETURN_IF_ERR(_z_interest_send_decl_queryable(zn, 0, peer, NULL));`), by the one walk an
-/// Interest's answer takes. Turned red by a push that walks the one table of entities in its slot
-/// order, the order declared (`told_pass` read by no step of `SessionTables::next_declared`).
+/// Interest's answer takes. What the session asks its peer goes before all of them, though declared
+/// last: the peer sends to a subscriber as soon as it reads it, and the tokens the session asked for
+/// before that it hears of first. Turned red by a push that walks the one table of entities in its slot
+/// order, the order declared (`told_pass` read by no step of `SessionTables::next_declared`), or by
+/// one that tells an ask after what the session offers.
 #[cfg(all(
     feature = "interest-answer",
     feature = "queryable",
@@ -3405,6 +3452,8 @@ fn a_new_peer_is_pushed_the_declarations_one_kind_after_another_as_zenoh_pico_pu
             SessionPolicy::defaults(),
         );
         declare_mixed(&listener);
+        let _tokens = watch_tokens(&listener, "mixed/*");
+        let _filter = ask_for_subscribers(&listener, "mixed/*");
         let peer = sim.tcp_stand_in_dialling(PEER_HOST, LISTENER_AT, 0xc5, WhatAmI::Peer);
         sim.turns_until("the DeclareFinal of the push", || {
             peer.seen(|s| !s.initial_finals.is_empty())
@@ -3428,7 +3477,143 @@ fn a_new_peer_is_pushed_the_declarations_one_kind_after_another_as_zenoh_pico_pu
             ],
             "the kinds of the push, in the order they reached the wire"
         );
+        assert_eq!(
+            peer.seen(|s| s.declares_before_interests.clone()),
+            [0, 0],
+            "how many declarations came before each ask"
+        );
     });
+}
+
+/// A client that asks for the tokens and declares its subscriber in one frame, as a node whose link
+/// came up tells both, hears of the listener's token before what the listener's program puts as it
+/// is told of that subscriber, whichever way the listener answers an Interest asked again. Where the
+/// link has no room as the frame comes, so the answer is owed still, a blocking put of that program
+/// ends, whatever its answer, with the link standing: the read that owes the answer is the one the
+/// program holds. The answer goes as the room comes, and a put then. Turned red by
+/// a subscriber's declaration read before the answers its frame put off are written
+/// (`DirectSink::on_declare`), or by a put that waits for an answer its own read owes.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "liveliness",
+    feature = "push",
+    feature = "remote-declaration-watch"
+))]
+#[test]
+fn an_asked_for_token_goes_before_a_put_made_as_the_subscriber_behind_its_ask_is_read() {
+    use crate::EngineHold;
+    use wz_capi_port::DeclWatchSink;
+    use wz_session_core::decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchKey};
+    use wz_session_core::policy::RepeatedCurrentInterest;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    const LIVE: &str = "pub/live";
+    const ASKED: u64 = 31;
+    // Whether the link has no room as the frame comes, but once the put made then ended.
+    for (value, room_late) in [
+        RepeatedCurrentInterest::AnswerEach,
+        RepeatedCurrentInterest::AnswerOnce,
+    ]
+    .into_iter()
+    .flat_map(|value| [false, cfg!(wz_send_waits)].map(|late| (value, late)))
+    {
+        each_seed(|seed| {
+            let case = format!("{value:?}, room late {room_late}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let mut policy = answering();
+            policy
+                .select_repeated_current_interest(value)
+                .expect("a test build admits either value");
+            let config = client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa1),
+                    ..asks
+                })
+                .listen(vec![format!("tcp/{LISTENER_AT}")]);
+            let listener = sim.open_handed_under(SESSION_HOST, config, policy);
+            hold_token(&listener, "alive/pub");
+            let client = sim.tcp_stand_in_dialling_with(
+                CLIENT_HOST,
+                LISTENER_AT,
+                0xc1,
+                WhatAmI::Peer,
+                CatchAll::Held,
+            );
+            sim.turns_until("the listener to hold the client's face", || {
+                listener.faces_up() == 1
+            });
+            sim.turns_to_rest();
+            let told_before = client.seen(|s| s.entity_changes.len());
+            let put = Arc::new(std::sync::Mutex::new(None));
+            let (session, answer) = (EngineHold::downgrade(listener.holder()), put.clone());
+            listener
+                .declare_decl_watch(
+                    DeclPlane::Subscribers,
+                    DeclWatchKey {
+                        keyexpr: Some(LIVE),
+                    },
+                    DeclWatchSink::Shared(Arc::new(move |event: DeclWatchEvent<'_>| {
+                        if let (DeclWatchEvent::Declared { .. }, Some(session)) =
+                            (event, session.upgrade())
+                        {
+                            let sent = session.publish_on_wire_all(
+                                LIVE,
+                                &WireKey::literal(),
+                                b"live",
+                                &PublishOptions::put()
+                                    .with_locality(Locality::Remote)
+                                    .with_congestion_control(CongestionControl::Block),
+                            );
+                            *answer.lock().unwrap() = Some(sent);
+                        }
+                    })),
+                )
+                .expect("a watch of the subscribers");
+            let at = sim
+                .dialled_from(CLIENT_HOST, LISTENER_AT)
+                .expect("the client dialled");
+            if room_late {
+                sim.withhold_room(at);
+            }
+            let ask = InterestAsk {
+                kinds: InterestKinds::TOKENS,
+                current: true,
+                future: true,
+                aggregate: false,
+            };
+            client.send(Command::AskThenSubscribe(ASKED, ask, "alive/**", 9, LIVE));
+            sim.turns_until(&format!("{case}: the put's end"), || {
+                put.lock().unwrap().is_some()
+            });
+            assert_eq!(listener.faces_up(), 1, "{case}: the link stands");
+            sim.give_room(at);
+            sim.turns_until(&format!("{case}: the answer's end"), || {
+                client.seen(|s| s.interest_finals.contains(&ASKED))
+            });
+            if room_late {
+                let later = listener.publish_on_wire_all(
+                    LIVE,
+                    &WireKey::literal(),
+                    b"later",
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                );
+                later.expect("a put the link carries");
+            }
+            sim.turns_until(&format!("{case}: a put"), || {
+                client.seen(|s| !s.samples.is_empty())
+            });
+            let puts_before = client.seen(|s| {
+                let mut told = s.entity_changes[told_before..].iter();
+                told.find(|(kind, _)| *kind == "token").map(|told| told.1)
+            });
+            assert_eq!(puts_before, Some(0), "{case}: the puts before the token");
+        });
+    }
 }
 
 /// What the checker searches of a listener's read that comes to its client's Interest while a send

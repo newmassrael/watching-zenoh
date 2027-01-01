@@ -5177,6 +5177,20 @@ impl<R: SessionRuntime> TxConduits<R> {
         })
     }
 
+    /// How many frames every conduit numbered since each of its counts began at `origin`, each read under
+    /// its conduit's lock: `None` where one holds a batch, whose frame takes its number as it leaves.
+    #[cfg(wz_counts_own_frames)]
+    pub(crate) fn numbered_since(&self, origin: crate::sn::Sn) -> Option<crate::sn::Sn> {
+        self.conduits
+            .iter()
+            .try_fold(0, |sum: crate::sn::Sn, conduit| {
+                hold_conduit::<R, _>(conduit, |batch| {
+                    (!batch.place.holds_batch())
+                        .then(|| sum.wrapping_add(batch.numbers().numbered_since(origin)))
+                })
+            })
+    }
+
     /// How many fragments left of the chain a conduit's place keeps for `sender`
     /// (`SendPlace::kept_chain_sent`), the most of any conduit's, `None` where none keeps one. A
     /// conduit another holds now answers for no chain, as for [`Self::keeps_chain_for`].

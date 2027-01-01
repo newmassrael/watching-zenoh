@@ -528,6 +528,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.set_lease(lease_ms))
     }
 
+    #[cfg(feature = "alloc")]
+    fn listen_no_more(&self) {
+        on_flow!(self, flow => flow.listen_no_more())
+    }
+
     // Out of line: the session's look at a link it bounds is its one caller.
     #[cfg(feature = "reader-never-waits")]
     #[inline(never)]

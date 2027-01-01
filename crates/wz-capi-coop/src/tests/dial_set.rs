@@ -1143,8 +1143,19 @@ fn an_open_that_fails_beside_a_link_waits_for_no_end_of_its_node() {
         } else {
             node.freeze();
             hangs.set(true);
+            let opened = opened.expect("CONTROL: the node answers");
+            // A node sent nothing of the program's is not waited for.
+            opened
+                .publish_on_wire_all(
+                    "demo/dial/set",
+                    &wz_capi_port::WireKey::literal(),
+                    &[0],
+                    &wz_session_core::publish_options::PublishOptions::put()
+                        .with_locality(wz_session_core::locality::Locality::Remote),
+                )
+                .expect("the session sends the put");
             let from_us = clock.now_us();
-            SessionDrive::close(&*opened.expect("CONTROL: the node answers"));
+            SessionDrive::close(&*opened);
             assert!(clock.now_us() > from_us, "CONTROL: a close waits");
         }
         assert!(!node.read_a_close(), "the node hangs");
