@@ -11947,6 +11947,41 @@ fn a_first_sample_past_the_first_number_asks_what_an_empty_history_left_out() {
     }
 }
 
+/// What is before a publisher's first live sample is asked for within the age the subscriber's history is
+/// bounded by: that the history brought nothing may be because all its cache has is older, which the
+/// subscriber did not ask for. The CONTROL is the get of a hole after a sample that was handed on, which
+/// has no such bound. Turned red by a get from no first number that says no age (`ask_recovery`).
+#[test]
+fn what_is_before_a_first_sample_is_asked_for_within_the_histories_age() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers().max_age(30.0))
+        .with_recovery(RecoveryConfig::new());
+    let (_subscriber, delivered, misses) = recording(&script, options);
+    script.answer_leg(0, 0);
+    script.token_callback(0)(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+        token_id: 1,
+    });
+    script.answer_leg(1, 0);
+    script.callback(0)(&sample(50, 50).record());
+    let asked = asked_past(&script, 2);
+    assert!(
+        asked.len() == 1 && asked[0].contains("_sn=..") && asked[0].contains("_time=[now(-30"),
+        "{asked:?}"
+    );
+    script.answer_leg(2, 0);
+    assert_eq!(*delivered.lock().unwrap(), [50]);
+    script.callback(0)(&sample(52, 52).record());
+    let asked = asked_past(&script, 3);
+    assert!(
+        asked.len() == 1 && asked[0].contains("_sn=51..") && !asked[0].contains("_time"),
+        "CONTROL: {asked:?}"
+    );
+    assert!(misses.lock().unwrap().is_empty());
+}
+
 /// A hole behind a publisher's first samples, whose own history never ended nor brought anything, is asked
 /// for again a silence after an answer that lost it, and one that opens meanwhile with it: nothing is told
 /// missed that a cache holds. The CONTROL is what goes on as the history falls silent, all before the
