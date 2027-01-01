@@ -527,6 +527,8 @@ impl AppTransport {
     /// A session driven on the thread whose word is `word` is over, its links let go of: what other
     /// threads left due for them is performed on the calling one. Called from another thread, it
     /// takes that one for gone, and performs on its own what is due for every link let go of there.
+    // Out of line: the drive of a session ends on every way out of its open and at its close.
+    #[inline(never)]
     pub fn end_drive(&self, word: usize) {
         if self.caller() != word {
             self.with(|table| table.end_drive(word));

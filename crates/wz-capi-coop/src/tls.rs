@@ -33,7 +33,7 @@ use wz_runtime_coop::stream_link::WallClock;
 use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen, Taken};
 use wz_runtime_coop::tls_stream::{ChannelPolicy, ClockedAccept, TlsDial, TlsListener, TlsStream};
 use wz_runtime_coop::ClockSource;
-use wz_session_core::bounded::heap_text_copy;
+use wz_session_core::bounded::{heap_text_copy, push_heap_row};
 use wz_session_core::transport_refusal::LinkOpenError;
 
 // The `dtls/` link, of Mbed TLS's datagram sessions under its endpoint's pre-shared key.
@@ -309,14 +309,20 @@ pub(crate) struct EndpointOwn<T> {
 impl<T> EndpointOwn<T> {
     /// What the material of the endpoint `own` `made`, kept among those `held` of its role; `None`,
     /// and `made` let go of, where the heap has no room for it.
+    // Out of line: what is made is moved once, to where it is kept.
+    #[inline(never)]
     pub(crate) fn keep(held: &mut Vec<Self>, own: &EndpointTls, made: T) -> Option<()> {
-        held.try_reserve(1).ok()?;
-        held.push(Self {
-            row: own.row,
-            endpoint: heap_text_copy(&own.endpoint)?,
-            made,
-        });
-        Some(())
+        let endpoint = heap_text_copy(&own.endpoint)?;
+        let row = own.row;
+        push_heap_row(
+            held,
+            Self {
+                row,
+                endpoint,
+                made,
+            },
+        )
+        .ok()
     }
 
     /// What was made for the endpoint in `row` of its role's, whose text is `endpoint`: `None` for

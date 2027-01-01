@@ -24,7 +24,9 @@ use wz_app_frame::e2e_receiver::{Receiver, Verdict};
 use wz_app_frame::e2e_stream_sender::{Rollover, SenderOptions, StreamSender};
 use wz_app_frame::message_catalog::{limits_lent, Catalog, HandleError, LentRows, Message};
 use wz_host_sync::Mutex;
-use wz_session_core::bounded::{heap_rows, push_heap_row, push_heap_text, CapacityFull};
+use wz_session_core::bounded::{
+    heap_rows, insert_heap_row, push_heap_row, push_heap_text, CapacityFull,
+};
 use wz_session_core::byte_cells::zeroed_bytes;
 use wz_session_core::frame_verdict::ProtectRefused;
 use wz_session_core::json5_rows::Refused;
@@ -358,27 +360,23 @@ impl SessionE2e {
     /// and the reason.
     pub(crate) fn make(statement: &E2eStatement, clock: E2eClock) -> Result<Self, ZResult> {
         let (catalog, node) = (&statement.catalog, statement.node);
-        // How many protected messages name the node in the list `named` picks.
-        let rows = |named: fn(&Message) -> &[usize]| {
-            let messages = catalog.messages().iter();
-            messages
-                .filter(|message| message.protection.is_some() && named(message).contains(&node))
-                .count()
-        };
-        let publishes = rows(|message| &message.publishers);
-        let subscribes = rows(|message| &message.subscribers);
-        let mut sends = heap_rows(publishes).map_err(no_room)?;
-        let mut receives = heap_rows(subscribes).map_err(no_room)?;
+        // Asked before a row is made, as each order says how many rows there will be.
+        let messages = catalog.messages();
+        let sent = key_order(messages, node, |message| &message.publishers).map_err(no_room)?;
+        let received =
+            key_order(messages, node, |message| &message.subscribers).map_err(no_room)?;
+        let mut sends = heap_rows(sent.len()).map_err(no_room)?;
+        let mut receives = heap_rows(received.len()).map_err(no_room)?;
         #[cfg(feature = "e2e-supervision")]
-        let mut supervised = heap_rows(subscribes).map_err(no_room)?;
+        let mut supervised = heap_rows(received.len()).map_err(no_room)?;
         #[cfg(feature = "e2e-supervision")]
         let mut value_cell = 0usize;
-        for (index, message) in catalog.messages().iter().enumerate() {
+        for (index, message) in messages.iter().enumerate() {
             if message.protection.is_none() {
                 continue;
             }
-            let publishes = message.publishers.contains(&node);
-            let subscribes = message.subscribers.contains(&node);
+            let publishes = names(&message.publishers, node);
+            let subscribes = names(&message.subscribers, node);
             if !publishes && !subscribes {
                 continue;
             }
@@ -458,8 +456,8 @@ impl SessionE2e {
                 });
             }
         };
-        in_key_order(&mut sends, |row| &*row.key).map_err(no_room)?;
-        in_key_order(&mut receives, |row| &*row.key).map_err(no_room)?;
+        permute(&mut sends, &sent);
+        permute(&mut receives, &received);
         Ok(Self {
             sends: sends.into_boxed_slice(),
             receives: receives.into_boxed_slice(),
@@ -801,32 +799,35 @@ pub(crate) const SYNTHETIC_CATALOG: &str = r#"{
   ],
 }"#;
 
-/// `rows` laid out in the order of their keys. The order is found by one sort of positions,
-/// compiled once for every row type, and the rows are moved into it in place: a sort of each row
-/// type's own would compile a sort for each, and the two kinds of rows here differ in size. The
-/// rows are as they were where the heap has no room for the keys or for the order.
-fn in_key_order<R>(rows: &mut [R], key: impl Fn(&R) -> &str) -> Result<(), CapacityFull<()>> {
-    let mut keys = heap_rows(rows.len())?;
-    for row in rows.iter() {
-        push_heap_row(&mut keys, key(row)).map_err(|_| CapacityFull(()))?;
-    }
-    let order = key_order(&keys)?;
-    permute(rows, &order);
-    Ok(())
+/// Whether `nodes`, a list of a message's, names `node`.
+// Out of line: a table asks it four times over, and each inlined the search.
+#[inline(never)]
+fn names(nodes: &[usize], node: usize) -> bool {
+    nodes.contains(&node)
 }
 
-/// The positions of `keys` in the order of the keys, each placed by a binary search among those
-/// placed before it. Not the library's sort: over positions, a type it sorts with networks of
-/// compares unrolled, it compiles to more than a session's few rows are worth.
+/// A row's key, and its position among the rows of its kind as they are made.
+type Placed<'a> = (&'a str, usize);
+
+/// The rows a table makes of the protected ones of `messages` that name `node` in the list `listed`
+/// picks, one each, in the order of their keys, where the table looks a row up. Each is placed by
+/// a binary search among those placed before it: one body for the two kinds of rows, which are made
+/// in the messages' order and moved into this one ([`permute`]).
+// Not the library's sort: over so few it compiles to more than they are worth.
 #[inline(never)]
-fn key_order(keys: &[&str]) -> Result<Vec<usize>, CapacityFull<()>> {
-    let mut order: Vec<usize> = heap_rows(keys.len())?;
-    for (at, key) in keys.iter().enumerate() {
-        let place = order.partition_point(|placed| keys.get(*placed).is_some_and(|k| k <= key));
-        push_heap_row(&mut order, at).map_err(|_| CapacityFull(()))?;
-        if let Some(after) = order.get_mut(place..) {
-            after.rotate_right(1.min(after.len()));
-        }
+fn key_order<'a>(
+    messages: &'a [Message],
+    node: usize,
+    listed: fn(&Message) -> &[usize],
+) -> Result<Vec<Placed<'a>>, CapacityFull<()>> {
+    let made = messages
+        .iter()
+        .filter(|message| message.protection.is_some() && names(listed(message), node));
+    let mut order: Vec<Placed<'a>> = heap_rows(made.clone().count())?;
+    for (at, message) in made.enumerate() {
+        let key = message.key_expr.as_str();
+        let place = order.partition_point(|(placed, _)| *placed <= key);
+        insert_heap_row(&mut order, place, (key, at)).map_err(|_| CapacityFull(()))?;
     }
     Ok(order)
 }
@@ -834,11 +835,12 @@ fn key_order(keys: &[&str]) -> Result<Vec<usize>, CapacityFull<()>> {
 /// `rows` rearranged so that the row at each place is the one that stood at `order`'s position
 /// for it, by swaps: the row that stood at a place already passed was swapped away along
 /// `order`, so it is followed there.
-fn permute<R>(rows: &mut [R], order: &[usize]) {
+fn permute<R>(rows: &mut [R], order: &[Placed<'_>]) {
+    let stood_at = |place: usize| order.get(place).map(|(_, position)| *position);
     for at in 0..rows.len() {
-        let mut from = order.get(at).copied().unwrap_or(at);
+        let mut from = stood_at(at).unwrap_or(at);
         while from < at {
-            from = order.get(from).copied().unwrap_or(at);
+            from = stood_at(from).unwrap_or(at);
         }
         if let Some((head, tail)) = rows.split_at_mut_checked(from) {
             if let (Some(here), Some(there)) = (head.get_mut(at), tail.first_mut()) {
@@ -856,22 +858,41 @@ mod tests {
     use wz_session_core::reliability::Reliability;
 
     /// Rows come out in the order of their keys whatever order they were made in, each with its
-    /// own payload. Turned red by `permute` following the wrong chain or `key_order` comparing
-    /// anything but the keys.
+    /// own payload, and a message that is unprotected or names the node in the other list alone has
+    /// none. Turned red by `permute` following the wrong chain, or by `key_order` comparing
+    /// anything but the keys or counting a message that makes no row.
     #[test]
     fn rows_are_laid_out_in_the_order_of_their_keys() {
+        let message = |key: &str, more: &str| {
+            alloc::format!(
+                "{{key_expr: '{key}', id: {}, publishers: ['src'], subscribers: ['dst']{more}}},",
+                key.bytes().map(usize::from).sum::<usize>()
+            )
+        };
+        let protected = |key| message(key, ", protection: {profile: 'ev', values: {}}");
         let made = ["m/c", "m/a", "m/d", "m/b", "a"];
-        let mut rows: Vec<(&str, usize)> = made.iter().copied().zip(0..).collect();
-        in_key_order(&mut rows, |row| row.0).expect("room for the order");
+        let mut messages: alloc::string::String = made.map(protected).concat();
+        messages.insert_str(0, &message("m/0", ""));
+        let (before, _) = SYNTHETIC_CATALOG
+            .split_once("messages: [")
+            .expect("the catalog's messages");
+        let catalog = alloc::format!("{before}messages: [{messages}]}}");
+        let statement = E2eStatement::read("src", &catalog).expect("the catalog is read");
+        let messages = statement.catalog.messages();
+        let order = key_order(messages, statement.node, |message| &message.publishers)
+            .expect("room for the order");
         assert_eq!(
-            rows,
-            vec![("a", 4), ("m/a", 1), ("m/b", 3), ("m/c", 0), ("m/d", 2)]
+            order,
+            [("a", 4), ("m/a", 1), ("m/b", 3), ("m/c", 0), ("m/d", 2)]
         );
-        let mut none: Vec<(&str, usize)> = Vec::new();
-        in_key_order(&mut none, |row| row.0).expect("nothing is asked for");
+        let mut rows = made;
+        permute(&mut rows, &order);
+        assert_eq!(rows, ["a", "m/a", "m/b", "m/c", "m/d"]);
+        let none = key_order(messages, statement.node, |message| &message.subscribers)
+            .expect("nothing is asked for");
         assert!(none.is_empty());
         let mut cycle = ['a', 'b', 'c', 'd'];
-        permute(&mut cycle, &[2, 0, 3, 1]);
+        permute(&mut cycle, &[2, 0, 3, 1].map(|from| ("", from)));
         assert_eq!(cycle, ['c', 'a', 'd', 'b']);
     }
 

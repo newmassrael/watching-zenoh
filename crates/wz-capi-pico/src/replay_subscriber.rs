@@ -637,6 +637,9 @@ unsafe fn payload_bytes<'a>(payload: *const z_loaned_bytes_t) -> Option<&'a [u8]
 
 impl Outlet {
     /// Judge `frame` and hand it to the program: a reply when `from` names its publisher.
+    // One body for a live sample, a reply and a held sample: each site inlined the verdict and the sample
+    // written for the program over again.
+    #[inline(never)]
     fn hand_on(&mut self, frame: &[u8], from: Option<&[u8]>, now: Option<u32>) {
         let Some(callback) = self.callback.as_ref() else {
             return;
@@ -687,6 +690,7 @@ impl Outlet {
 impl State {
     /// Hand on, in arrival order, every held sample the round has released, each from the program's
     /// storage it lies in.
+    #[inline(never)]
     fn release(&mut self, now: Option<u32>) {
         let Some(round) = self.round.as_mut() else {
             return;
@@ -733,6 +737,14 @@ impl State {
         }
     }
 }
+
+/// A change of the round, handed it, the joining of the pieces under `segmented` and the clock's
+/// present time; it answers the row of a publisher to be asked ([`Shared::changed`]).
+type RoundChange<'c> = &'c mut dyn FnMut(
+    &mut ReplaySubscriber<'static>,
+    Option<&mut PieceJoiner>,
+    Option<u32>,
+) -> Option<usize>;
 
 /// What a payload is, once joined: itself, or the frame its pieces make.
 enum Joining {
@@ -811,70 +823,58 @@ impl Shared {
         }
     }
 
-    /// The query of row `slot` came to its own deadline; what its round held is handed on.
-    fn timed_out(&self, slot: usize) {
+    /// One change of the round: `change` made at the clock's present time, every held sample it
+    /// released handed on, and the publisher of the row it answers, which is to be asked. `change` is
+    /// handed the joining of the pieces too, under `segmented`. Nothing for a dropped subscriber, whose
+    /// round is gone.
+    // One body for every change, which is what each asked in a body of its own.
+    #[inline(never)]
+    fn changed(&self, change: RoundChange<'_>) -> Option<Ask> {
         let mut guard = locked(&self.state);
         let state = &mut *guard;
         let now = state.clock.now();
-        if let Some(round) = state.round.as_mut() {
+        let next = change(state.round.as_mut()?, state.joiner.as_mut(), now);
+        state.release(now);
+        state.ask_of(next?)
+    }
+
+    /// The query of row `slot` came to its own deadline; what its round held is handed on.
+    fn timed_out(&self, slot: usize) {
+        self.changed(&mut |round, _, now| {
             round.timed_out(slot, now);
-            state.release(now);
-        }
+            None
+        });
     }
 
     /// The query of row `slot` ended; the next publisher to ask, if one waits.
     fn query_ended(&self, slot: usize) -> Option<Ask> {
-        let mut guard = locked(&self.state);
-        let state = &mut *guard;
-        let now = state.clock.now();
-        if let Some(joiner) = state.joiner.as_mut() {
-            joiner.close(slot as u64);
-        }
-        let next = state.round.as_mut()?.query_ended(slot, now);
-        state.release(now);
-        next.and_then(|slot| state.ask_of(slot))
+        self.changed(&mut |round, joiner, now| {
+            if let Some(joiner) = joiner {
+                joiner.close(slot as u64);
+            }
+            round.query_ended(slot, now)
+        })
     }
 
     /// A queryable was declared on the replay key by `zid` under `declaration`; the publisher to
     /// ask, if it is to be asked now.
     fn appeared(&self, zid: &[u8], declaration: u64) -> Option<Ask> {
-        let mut guard = locked(&self.state);
-        let state = &mut *guard;
-        let now = state.clock.now();
-        let slot = state
-            .round
-            .as_mut()?
-            .appeared(zid, declaration, now)
-            .ok()
-            .flatten()?;
-        state.ask_of(slot)
+        self.changed(&mut |round, _, now| round.appeared(zid, declaration, now).ok().flatten())
     }
 
     /// The queryable `zid` declared under `declaration` was undeclared.
     fn gone(&self, zid: &[u8], declaration: u64) {
-        let mut guard = locked(&self.state);
-        let state = &mut *guard;
-        let now = state.clock.now();
-        if let Some(round) = state.round.as_mut() {
+        self.changed(&mut |round, _, now| {
             round.gone(zid, declaration, now);
-            state.release(now);
-        }
+            None
+        });
     }
 
     /// The watch told, from its start, of a queryable `zid` holds on the replay key under
     /// `declaration`; the publisher to ask, if the table holds none under that declaration and it is
     /// to be asked now.
     fn found(&self, zid: &[u8], declaration: u64) -> Option<Ask> {
-        let mut guard = locked(&self.state);
-        let state = &mut *guard;
-        let now = state.clock.now();
-        let slot = state
-            .round
-            .as_mut()?
-            .found(zid, declaration, now)
-            .ok()
-            .flatten()?;
-        state.ask_of(slot)
+        self.changed(&mut |round, _, now| round.found(zid, declaration, now).ok().flatten())
     }
 
     /// The watch lost `count` declarations: the rounds' picture of the publishers may be stale,
@@ -945,13 +945,10 @@ impl Shared {
 
     /// Look at the deadlines now, and hand on what a round that ended released.
     fn poll(&self) {
-        let mut guard = locked(&self.state);
-        let state = &mut *guard;
-        let now = state.clock.now();
-        if let Some(round) = state.round.as_mut() {
+        self.changed(&mut |round, _, now| {
             round.poll(now);
-            state.release(now);
-        }
+            None
+        });
     }
 }
 
