@@ -2453,10 +2453,11 @@ fn past_the_room(
     }
 }
 
-/// A history whose first answer lost all past its first values, its end with them, comes whole in the time
-/// of its get, before the values put live since, and counts none: its publisher keeps it still, and that
-/// the answer fell silent is told well within a get's time, however short that is. Turned red by a get
-/// that waits out its time for the end it lost, after which what is live goes on and the rest never comes.
+/// A history whose first answer lost all past its first values, its end with them, comes whole before the
+/// values put live since, and counts none: its publisher keeps it still, and it is asked for the rest once
+/// the answer fell silent, a second after its last word, or as the get's time is over where that is no
+/// longer. Turned red by a get given up as its time is over, after which what is live goes on and the rest
+/// never comes.
 #[cfg(all(
     feature = "std",
     feature = "push",
