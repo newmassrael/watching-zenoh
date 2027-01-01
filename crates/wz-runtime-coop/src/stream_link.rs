@@ -16797,35 +16797,33 @@ mod tests {
             quiet_us
         }
 
-        /// The close of a link that carried none of its program's messages ends once the peer's stack has
-        /// every byte, whatever lease the peer said: that peer has nothing of theirs to read. CONTROL: one
-        /// that carried a message listens on. Turned red by a close that listens to either alike
-        /// (`StreamState::listen_no_more`).
+        /// A link told that its close listens for nothing of its peer ends once the peer's stack has every
+        /// byte, whatever lease the peer said. CONTROL: one told nothing listens for the lease. Turned red
+        /// by a close that listens to either alike (`StreamState::listen_no_more`).
         #[cfg(feature = "codec-close")]
         #[test]
-        fn a_close_of_a_link_that_carried_nothing_listens_to_no_peer() {
+        fn a_close_told_to_listen_no_more_ends_once_its_peers_stack_has_every_byte() {
             use crate::session_drive::{CloseTurn, SessionDatagramLink};
-            for carries in [false, true] {
+            for listens in [true, false] {
                 let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-                let (actions, held) = if carries {
-                    carried(trying_link(), &runtime)
-                } else {
-                    established(trying_link(), &runtime)
-                };
+                let (actions, held) = carried(trying_link(), &runtime);
                 // SAFETY: the copy is read while the link's parts, which hold its sink, live.
                 let link = unsafe { held.pump().reference() };
                 let leased_us = leased_us(&link, &actions);
+                if !listens {
+                    wz_session_core::link::BoxedLinkDriver::listen_no_more(&*link);
+                }
                 pipe(&link).acknowledged.set(true);
                 actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
                 let _ = link.close_turn(5);
-                let turn = if carries {
+                let turn = if listens {
                     CloseTurn::Reads {
                         due_us: 5 + leased_us,
                     }
                 } else {
                     CloseTurn::Ended
                 };
-                assert_eq!(link.read_out_turn(5), turn, "carried: {carries}");
+                assert_eq!(link.read_out_turn(5), turn, "listens: {listens}");
             }
         }
 
