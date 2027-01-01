@@ -195,11 +195,6 @@ fn a_node_that_opened_just_now_takes_every_ask_for_what_stands() {
 
 /// What a write filter of `session`'s on `key` says from its declaration on: whether a subscriber of the
 /// group's matches.
-#[cfg(all(
-    feature = "connectivity",
-    feature = "filter-listeners",
-    feature = "push"
-))]
 fn counted(session: &Member, key: &str) -> Arc<Mutex<Vec<bool>>> {
     let filter = session
         .declare_write_filter(
@@ -227,11 +222,6 @@ fn counted(session: &Member, key: &str) -> Arc<Mutex<Vec<bool>>> {
 /// that stands stays. The CONTROL is the same on a key `**` is for. Turned red by a row let go of by an ask
 /// that was not for it (`RemoteDeclPeer::mark_asked`), or by no ask for the filter's key
 /// (`next_verbatim_filter`).
-#[cfg(all(
-    feature = "connectivity",
-    feature = "filter-listeners",
-    feature = "push"
-))]
 #[test]
 fn a_subscriber_on_a_verbatim_key_stands_until_its_node_says_so() {
     each_seed(|seed| {
@@ -281,11 +271,6 @@ fn a_subscriber_on_a_verbatim_key_stands_until_its_node_says_so() {
 /// asks are not for it: the answers that leave it out end nothing. The CONTROL is a subscriber on a key
 /// `**` is for, which the answers leave out as its node took it back unheard. Turned red by a row let go of
 /// by an ask that was not for it (`Session::mark_asked`).
-#[cfg(all(
-    feature = "connectivity",
-    feature = "filter-listeners",
-    feature = "push"
-))]
 #[test]
 fn a_subscriber_on_a_verbatim_key_no_ask_was_for_stays_known() {
     each_seed(|seed| {
