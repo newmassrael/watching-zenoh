@@ -10080,7 +10080,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// A snapshot whose issue left some of the tokens the session knows to be handed
-    /// ([`Self::leave_tokens`]) and no call of which runs, with the id it is asked under. Asked by
+    /// ([`Self::leave_tokens`]) and no call of which runs, with the id it is asked under; one that runs is
+    /// told to look as it ends. Asked by
     /// the maker of a call whose end answers
     /// [`Finish::Again`](crate::row_callback::Finish::Again), once no reply waits ([`Self::take_waiting`]).
     #[cfg(all(feature = "storage-profile", feature = "liveliness-get"))]
@@ -10088,7 +10089,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn next_tokens_left(&self) -> Option<(crate::wire_id::InterestId, PendingGetHandle)> {
         let mut cursor = 0;
         while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
-            if row.tokens_left() && row.fate() == GetFate::Standing && !row.callback.running() {
+            let left = row.tokens_left() && row.fate() == GetFate::Standing;
+            // A call begun since the one they were left to ended is left them in its turn.
+            if left && !row.callback.leave() {
                 return Some((row.interest(), handle));
             }
         }
