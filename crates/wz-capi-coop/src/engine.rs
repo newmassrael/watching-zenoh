@@ -12940,11 +12940,14 @@ impl BatchSteps {
                 self.finds_no_room(at);
             }
         }
+        // One held past the step is late and not lost: it leaves ahead of the next message of its conduit.
+        #[cfg(wz_windows_wait)]
+        let waits = held.keeps();
         #[cfg(not(wz_windows_wait))]
-        let (_, lost) = (at, lost || held.keeps());
+        let (_, waits) = (at, false);
         if lost {
             self.lost.set(true);
-        } else if sent.is_some() && !held.keeps() {
+        } else if sent.is_some() && !waits {
             self.took.set(self.took.get().saturating_add(1));
         }
     }
@@ -12953,6 +12956,17 @@ impl BatchSteps {
     #[cfg(wz_windows_wait)]
     fn keeps(&self) -> bool {
         !(self.drops.get().is_empty() && self.blocks.get().is_empty())
+    }
+
+    /// The step's wait is over: a window that still holds what it held took it, late and not lost.
+    #[cfg(wz_windows_wait)]
+    fn takes_kept(&self) {
+        let kept = self
+            .drops
+            .get()
+            .len()
+            .saturating_add(self.blocks.get().len());
+        self.took.set(self.took.get().saturating_add(kept));
     }
 
     /// The pass at hand leaves what the window at place `at` holds to the next.
@@ -12968,8 +12982,8 @@ impl BatchSteps {
 struct WindowStepped {
     /// How many windows took it.
     took: usize,
-    /// Whether one lost what it held, or holds it still past its wait. A message another link took is
-    /// lost on that one all the same, and the step does not know which of what it held that is.
+    /// Whether one lost what it held. A message another link took is lost on that one all the same, and
+    /// the step does not know which of what it held that is.
     lost: bool,
     /// Whether it was made on a transport: a window took it or lost what it held to its link.
     seen: bool,
@@ -33268,6 +33282,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// given up its wait for room (`Self::step_written`), as zenoh-pico's client writes its
     /// batch to its blocking socket before the step returns
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_flush_buffer(ztc, peers);`).
+    /// A step that waits for no room (`Self::waits_for_no_room`) leaves what found none to leave late,
+    /// and counts it written.
     pub fn batch_step(&self, step: BatchStep) -> BatchStepped {
         #[cfg(any(wz_face_places, wz_send_lock))]
         let (took, written) = self.step_written(step, false).unwrap_or((0, false));
@@ -33364,6 +33380,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Some(stepped.seen || self.has_transport());
             }
         };
+        // Late, as a put its link took in part is there.
+        #[cfg(wz_room_asks)]
+        if self.waits_for_no_room() {
+            return Some(true);
+        }
         let Some(core) = self.live() else {
             return Some(false);
         };
@@ -33589,6 +33610,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(at) = owed else {
                 return self.has_transport();
             };
+            // Late, as a put its link took in part is there.
+            #[cfg(wz_room_asks)]
+            if self.waits_for_no_room() {
+                return true;
+            }
             let left_us = until_us.saturating_sub(now_us);
             if left_us == 0 {
                 return false;
@@ -33636,8 +33662,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// One a wait was not made for, as a thread that reads the session makes none
     /// (`Self::waits_for_no_room`), and one whose bound was `steps`' own, stays as it was, to leave
-    /// ahead of the next message of its conduit. Neither left by this step, which is what the step
-    /// answers.
+    /// ahead of the next message of its conduit or by the session's close (`Self::end_batching`). It is
+    /// late and not lost, which is what the step answers: a step answered as refused is one nobody hears.
     #[cfg(wz_windows_wait)]
     #[cold]
     #[inline(never)]
@@ -33682,9 +33708,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 |(), _| (),
             );
         }
-        if steps.keeps() {
-            steps.lost.set(true);
-        }
+        steps.takes_kept();
     }
 
     /// Whether a droppable message a link of the session dropped is told its caller
@@ -33720,12 +33744,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Close the program's batch window ahead of the session's end, within `left_us`, what is left of
     /// the close's time: what it holds was answered as sent, and waits for its links' room as a stop's
     /// does, while the read task still makes that room. What is left of the time then.
+    ///
+    /// Made where the window is closed too: what a stop that waited for no room left is held still.
     // Out of line: what a step of the windows notes would lie under all the close does after it.
     #[inline(never)]
     fn end_batching(&self, left_us: u64) -> u64 {
-        if !self.batching.load(Ordering::SeqCst) {
-            return left_us;
-        }
         let began_us = self.read_out_clock_us();
         let _ = self.window_step(Some(BatchStep::Stop), left_us);
         left_us.saturating_sub(self.read_out_clock_us().saturating_sub(began_us))
