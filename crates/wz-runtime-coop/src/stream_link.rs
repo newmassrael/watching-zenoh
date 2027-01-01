@@ -2424,9 +2424,12 @@ enum PeerRead {
 }
 
 /// Whether a frame of `len` bytes at `priority` is the session's Close, which alone is as long as
-/// one ([`is_close_len`]) at `Priority::Control` (`StreamFlow::tx_last`).
+/// one ([`is_close_len`]) at either priority a Close is handed over at: `Priority::Control` by the
+/// link's last write (`StreamFlow::tx_last`), and `Priority::Background` where the session writes it
+/// in a record the link lends (`TxRoute::send_unframed`). A data frame at that priority states it in
+/// an extension, which alone makes it longer.
 const fn is_close(priority: Priority, len: usize) -> bool {
-    matches!(priority, Priority::Control) && is_close_len(len)
+    matches!(priority, Priority::Control | Priority::Background) && is_close_len(len)
 }
 
 /// Whether a link's last write of `len` bytes is what its session asks its peer ahead of the Close
