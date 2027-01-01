@@ -113,13 +113,13 @@ use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::piece_put::PiecePuts;
 use crate::publication::zext_send_report_t;
 use crate::pubsub::z_loaned_publisher_t;
-#[cfg(not(wz_additional_library))]
-use crate::query::QueryMarshal;
 use crate::query::{
     z_closure_query, z_closure_query_move, z_loaned_query_t, z_owned_closure_query_t,
     z_owned_query_t, z_owned_queryable_t, z_query_clone, z_query_drop, z_query_keyexpr,
     z_query_loan, z_query_move, z_query_reply, z_queryable_move, z_undeclare_queryable,
 };
+#[cfg(not(wz_additional_library))]
+use crate::query_line::next_in_line;
 use crate::refusal_slot::{refuse_document, tell_refusal};
 use crate::replay_subscriber::quota_of_count;
 use crate::result::{
@@ -609,13 +609,11 @@ impl Waits for Kept {
         let first = match last {
             // SAFETY: a kept query, copied as it came from the one its callback was lent, so this
             // line holds it alone; the new one is another such.
-            Some(last) => unsafe {
-                core::mem::replace(&mut *QueryMarshal::next_in_line(last.handle()), own)
-            },
+            Some(last) => unsafe { core::mem::replace(&mut *next_in_line(last.handle()), own) },
             None => own,
         };
         // SAFETY: as above.
-        unsafe { QueryMarshal::next_in_line(self.handle()).write(first) };
+        unsafe { next_in_line(self.handle()).write(first) };
         self
     }
 
@@ -623,13 +621,13 @@ impl Waits for Kept {
         // SAFETY: the last names the first, and that the second or, alone, itself: each of them lined up
         // by `behind`, so held by its line alone.
         unsafe {
-            let first = (*QueryMarshal::next_in_line(last.handle())).take();
+            let first = (*next_in_line(last.handle())).take();
             let Some(first) = first.filter(|first| first.as_ptr() != last.handle()) else {
                 return (last, None);
             };
             let first = Self::at(first);
-            let second = (*QueryMarshal::next_in_line(first.handle())).take();
-            QueryMarshal::next_in_line(last.handle()).write(second);
+            let second = (*next_in_line(first.handle())).take();
+            next_in_line(last.handle()).write(second);
             (first, Some(last))
         }
     }

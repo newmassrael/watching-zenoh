@@ -4104,6 +4104,18 @@
 "wz-capi-coop:tests::group_congested::untold:::dca9e900 std" = ""
 "wz-capi-coop:tests::group_congested::untold:::dca9e900 transport-stats" = ""
 
+# The Close a session that begins again at its address sends its group first, as a zenoh node, a node
+# of the release before and a wz node read it in its turn or late, with the tokens said behind the
+# JOINs after it (`tests::group_first_close::`, 5), which no other leg compiles.
+# NOT YET MEASURED.
+"wz-capi-coop:tests::group_first_close:::e57dbe5b" = "wz-capi-coop|hook|tests::group_first_close::|"
+"wz-capi-coop:tests::group_first_close:::e57dbe5b app-transport" = ""
+"wz-capi-coop:tests::group_first_close:::e57dbe5b group" = ""
+"wz-capi-coop:tests::group_first_close:::e57dbe5b interest-answer" = ""
+"wz-capi-coop:tests::group_first_close:::e57dbe5b listen" = ""
+"wz-capi-coop:tests::group_first_close:::e57dbe5b liveliness" = ""
+"wz-capi-coop:tests::group_first_close:::e57dbe5b session-counts" = ""
+
 # The endpoint a session reads its group by, as its admin space reads it, over a group transport
 # the program supplies, in a build of one thread that reads its faces' changes
 # (`tests::group_held::`, 1).
@@ -4238,6 +4250,28 @@
 "wz-capi-coop:tests::handshake_faults:::6eaadac3" = "wz-capi-coop|lane|tests::handshake_faults::|"
 "wz-capi-coop:tests::handshake_faults:::6eaadac3 connectivity" = ""
 "wz-capi-coop:tests::handshake_faults:::6eaadac3 link-dtls" = ""
+
+# The tag two ends know the Close of their datagram link by, in the build of the one lock its senders
+# take in turn (`threads`) and in the build of one thread. NOT YET MEASURED.
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05" = "wz-capi-coop|hook|tests::handshake_faults::link_tag::|"
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05 -default" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05 connectivity" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05 datagram-close-tag" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05 push" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05 query" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05 queryable" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05 std" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05 threads" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05 udp-listen" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::3492e3d2" = "wz-capi-coop|hook|tests::handshake_faults::link_tag::|"
+"wz-capi-coop:tests::handshake_faults::link_tag:::3492e3d2 -default" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::3492e3d2 connectivity" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::3492e3d2 datagram-close-tag" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::3492e3d2 push" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::3492e3d2 query" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::3492e3d2 queryable" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::3492e3d2 std" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::3492e3d2 udp-listen" = ""
 
 # The tag two ends know the Close of their datagram link by (`datagram-close-tag`), over `udp/` in the
 # simulated world, which brings a datagram again in a build with a query.

@@ -63,7 +63,7 @@ fn named(peer: Option<SessionZid>) -> Option<SessionZid> {
 
 /// The keys a history owes its subscriber, each once, with the id of the first token on it.
 #[cfg(feature = "liveliness-by-key")]
-pub(super) type KnownKeys = std::vec::IntoIter<(u64, String)>;
+pub(super) type KnownKeys = alloc::vec::IntoIter<(u64, String)>;
 
 /// A token of the session's own a hold declared or retracted, as its own liveliness subscribers are
 /// told it once the hold is let go of (`Session::hand_own_token`).
@@ -199,7 +199,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ..KnownTokens::of_faces(row.key().asked(), row.links())
         };
         let mut known: Vec<(u64, String)> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = alloc::collections::BTreeSet::new();
         let mut cursor = registry::HistoryCursor::START;
         let keys = LentKeys::from(self.keys);
         while let Some(key) =
