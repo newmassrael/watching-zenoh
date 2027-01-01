@@ -1192,20 +1192,6 @@ fn open_on_program_socket_under(
     open_on_program_socket_stating(sim, holds, |_| {}, select)
 }
 
-/// [`open_on_program_socket_under`], of a member of `config`.
-#[cfg(all(
-    feature = "app-transport",
-    any(feature = "transport-stats", feature = "liveliness")
-))]
-fn open_on_program_socket_of(
-    sim: &Sim,
-    holds: bool,
-    config: crate::tests::Stated,
-    select: impl FnOnce(&mut wz_session_core::limits::SessionLimits, &mut SessionPolicy),
-) -> OnProgramSocket {
-    open_on_program_socket_from(sim, holds, config, |_| {}, select)
-}
-
 /// [`open_on_program_socket_under`], its config changed by `state` first.
 #[cfg(all(
     feature = "app-transport",
