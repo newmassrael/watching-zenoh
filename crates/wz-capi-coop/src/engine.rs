@@ -7408,7 +7408,7 @@ impl<W: LinkWaits> LinkRooms<W> {
         if bound_us == 0 || rooms.closed || seen.is_some_and(|seen| seen != rings) {
             return Slept { rings, moved: true };
         }
-        let others_bell = rooms.unrung != 0 && self.bell.is_some();
+        let others_bell = rooms.in_stack.owes_a_ring() && self.bell.is_some();
         if on.is_empty() || others_bell {
             #[cfg(all(test, feature = "std"))]
             {
@@ -7419,7 +7419,10 @@ impl<W: LinkWaits> LinkRooms<W> {
                 }
                 self.sleep_us.store(bound_us, Ordering::Relaxed);
                 rooms = lock(&self.rooms);
-                if rooms.closed || rooms.in_stack.rings() != rings {
+                if rooms.closed
+                    || rooms.in_stack.rings() != rings
+                    || (others_bell && !rooms.in_stack.owes_a_ring())
+                {
                     return slept(&rooms);
                 }
             }
