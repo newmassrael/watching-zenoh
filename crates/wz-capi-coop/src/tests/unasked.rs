@@ -1004,8 +1004,8 @@ fn a_retried_put_dropped_behind_each_links_holder_is_one_drop_of_the_session() {
             (ordinary.clone()).with_admission_retry(AdmissionRetry::new(3, 1_000).expect("passes"));
         for (of, options) in [("ordinary", ordinary), ("retried", retried)] {
             let before = counts();
-            let answer = engine.with_place_held(0, || {
-                engine.with_place_held(1, || {
+            let answer = engine.with_place_held(0, false, || {
+                engine.with_place_held(1, false, || {
                     engine.publish_on_wire_all("demo/fill", &WireKey::literal(), b"held", &options)
                 })
             });
