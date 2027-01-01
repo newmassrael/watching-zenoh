@@ -4970,15 +4970,18 @@ pub enum LegEnded {
 }
 
 /// What the standing gets of one owner have of what a face was asked by them
-/// ([`SessionTables::heard_of_face`]).
+/// ([`SessionTables::heard_of_face`]), the worse of two after the other.
 #[cfg(feature = "reply-loss-marks")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FaceHeard {
     /// All of it, and each reply was handed.
     Whole,
     /// The face sent all of it, but a call of one of the gets runs or is waited for, and a reply of
     /// the face may be in it or behind it.
     BehindACall,
+    /// The face owes none of them anything, but one that ended is still to be told so, with what it is
+    /// short of.
+    Untold,
     /// The face sent its end, but a reply of some face one of the gets asked was lost or may have been, or
     /// a face was not asked: nothing says whose that was.
     Holed,

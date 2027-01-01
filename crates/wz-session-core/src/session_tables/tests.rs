@@ -6967,6 +6967,46 @@ fn a_face_is_heard_apart_from_every_other() {
     assert_eq!(tables.heard_of_face(column, HEARD, LINK), FaceHeard::Whole);
 }
 
+/// A query that ended and whose end is not told yet waits for no face: one that owes the others nothing is
+/// told apart from one that owes them its answer, which is so whichever ended beside it. Nothing it
+/// answered is whole until that end is told. Turned red by an untold end read as an answer still to
+/// come (`SessionTables::heard_of_face`).
+#[cfg(feature = "reply-loss-marks")]
+#[test]
+fn a_query_that_ended_untold_waits_for_no_face() {
+    use crate::get_legs::LegOwes;
+    const HEARD: usize = 3;
+    const OWES: usize = 5;
+    const LINK: u64 = 0;
+    let mut tables = keys_open(latched_tables());
+    let place = 7u32;
+    let column = GetsOwner::of_column(&place, 100);
+    let ask = |tables: &mut LatchedTables, faces: &[usize]| {
+        let get = tables
+            .reserve_get(&PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                deadline: u64::MAX,
+            })
+            .unwrap()
+            .fill(latched(1), false, Some(column), &[], GetArrival::default())
+            .0
+            .handle;
+        for &at in faces {
+            assert!(tables.owe_leg(get, at, LegOwes::Final));
+        }
+        get
+    };
+    let over = ask(&mut tables, &[HEARD]);
+    assert_eq!(tables.heard_of_face(column, HEARD, LINK), FaceHeard::InPart);
+    assert_eq!(tables.answer_leg(over, HEARD), Some(LegEnded::Over));
+    assert_eq!(tables.heard_of_face(column, HEARD, LINK), FaceHeard::Untold);
+    ask(&mut tables, &[OWES]);
+    assert_eq!(tables.heard_of_face(column, HEARD, LINK), FaceHeard::Untold);
+    assert_eq!(tables.heard_of_face(column, OWES, LINK), FaceHeard::InPart);
+}
+
 /// Nothing a face answered is whole to a column whose query lacks a part of an answer, a face not asked
 /// or a reply lost, though a link lost before cut the query first. The CONTROL is the lost link alone.
 /// Turned red by the first cut read as the only one (`GetRow::cut`).
