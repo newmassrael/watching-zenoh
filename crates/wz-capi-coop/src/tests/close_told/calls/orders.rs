@@ -549,6 +549,8 @@ impl Act for Stood {
         sim.takes_a_write_past_an_end();
         // A thread that waits for the session, the put behind or the read, has it first.
         let handed_on = Arc::new(AtomicBool::new(false));
+        // Only a close left to another thread is taken up again, which the other builds have not.
+        #[cfg(wz_close_hands_on)]
         (engine.takes.before_close_goes_on).set(Box::new({
             let handed_on = Arc::clone(&handed_on);
             move || {
