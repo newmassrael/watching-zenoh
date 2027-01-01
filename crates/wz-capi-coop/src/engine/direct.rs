@@ -2988,9 +2988,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let at = self.records.face.at();
         #[cfg(wz_group_senders)]
         let named = self.sender();
-        #[cfg(feature = "group")]
+        #[cfg(all(feature = "group", feature = "query"))]
         let node = self.node_of(sender);
-        #[cfg(not(feature = "group"))]
+        #[cfg(not(all(feature = "group", feature = "query")))]
         let node = sender;
         self.under_hold(|core| {
             #[cfg(wz_group_senders)]
