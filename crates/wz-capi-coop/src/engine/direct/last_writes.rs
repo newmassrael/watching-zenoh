@@ -370,6 +370,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Offer each link and group the batches its send place holds, and each link's stack the rest of
     /// what it was handed.
     fn offer_rows(&self, by: &mut HoldersWait) {
+        // Where each write ends in its call no link is left owing one.
+        #[cfg(not(any(feature = "app-transport", wz_runtime_link_owes)))]
+        let _ = by;
         #[cfg(feature = "app-transport")]
         if self.program_drives() {
             for face in self.direct.slots().flatten() {
