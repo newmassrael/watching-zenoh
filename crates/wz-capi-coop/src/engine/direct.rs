@@ -14948,7 +14948,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let closes = self.engine.is_closing();
             #[cfg(feature = "link-facts")]
             if let Some(records) = records_of(self.slot) {
-                (self.engine).count_what_stays(state, self.face, &records.actions, closes);
+                // What is staged for the link lies under its send place, which the loss a read finds as its
+                // session closes does not hold.
+                #[cfg(wz_place_waits)]
+                let tried = (closes && self.placing.is_none())
+                    .then(|| self.face.site.try_hold_for_placing())
+                    .flatten();
+                #[cfg(wz_place_waits)]
+                let placed = self.placing.is_some() || tried.is_some();
+                #[cfg(not(wz_place_waits))]
+                let placed = true;
+                (self.engine).count_what_stays(state, self.face, &records.actions, closes, placed);
             }
             // The face's facts go with its link: what its queries left owed is sent on no link
             // the row holds from here (`DirectWords::generation`).
