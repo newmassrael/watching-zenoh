@@ -32053,7 +32053,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The chain the group keeps of it is for no one else to send or to cut.
         #[cfg(wz_lays_on_groups)]
         let held = match held {
-            Err(why) if begun && !matches!(why, NoPlace::Closing) => {
+            Err(why) if begun && !matches!(why, LegUnplaced::Closing) => {
                 self.leg_place_of(row, at, None)
             }
             held => held,

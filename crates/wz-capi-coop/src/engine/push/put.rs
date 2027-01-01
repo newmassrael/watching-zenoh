@@ -750,6 +750,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.session.lay_put(self.legs, at)
     }
 
+    #[cfg(wz_lays_puts)]
+    fn has_begun(&self) -> bool {
+        self.legs.wait.has_begun()
+    }
+
     #[cfg(wz_write_reports)]
     fn no_link(&mut self, at: usize) {
         if let Some(report) = self.legs.leg.report() {
