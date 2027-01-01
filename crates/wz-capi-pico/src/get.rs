@@ -1213,7 +1213,7 @@ const fn consolidation_of(
 /// encoding, the attachment, the source info and the cancellation token, each null where the
 /// struct has no such field. Read by the door that knows the struct, typed
 /// (`z_get_options_t::moved_at`, `z_querier_get_options_t::moved_at`,
-/// `z_liveliness_get_options_t::moved_at`), and taken there once ([`Moved::take`]).
+/// `z_liveliness_get_options_t::moved_at`), and taken there once ([`moved_in`]).
 #[derive(Clone, Copy)]
 pub(crate) struct MovedAt {
     pub(crate) payload: *mut z_moved_bytes_t,
@@ -1459,7 +1459,7 @@ struct MovedParts {
 }
 
 impl Drop for Moved {
-    // Out of line: the doors of each kind of get share this one body, as they do [`Moved::taken`].
+    // Out of line: the doors of each kind of get share this one body, as they do [`Moved::take`].
     #[inline(never)]
     fn drop(&mut self) {
         // SAFETY: the parts are let go of here alone, and not reached after.
@@ -1472,30 +1472,16 @@ impl Moved {
         Self(core::mem::ManuallyDrop::new(parts))
     }
 
-    /// Take what `at` holds: `None` where the options move no part of a value in, as zenoh-pico's
-    /// door drops nothing of a null field, so a get that carries no value makes no record of one.
+    /// Take what `at` holds of a value, written where `moved` lies.
     ///
     /// # Safety
     /// Each pointer of `at` is null or a moved value of its kind this crate produced, its source
     /// info null or a valid one.
-    #[inline(always)]
-    unsafe fn take(at: MovedAt) -> Option<Self> {
-        if at.holds_no_value() {
-            return None;
-        }
-        // SAFETY: the caller's.
-        Some(unsafe { Self::taken(at) })
-    }
-
-    /// What `at` holds of a value, taken.
-    ///
-    /// # Safety
-    /// As [`Self::take`].
     // Out of line: the doors of each kind of get share this one body, as the one door did.
     #[inline(never)]
-    unsafe fn taken(at: MovedAt) -> Self {
+    unsafe fn take(at: &MovedAt, moved: &mut Option<Self>) {
         // SAFETY: the caller's.
-        unsafe {
+        *moved = Some(unsafe {
             Self::of(MovedParts {
                 payload: crate::bytes::take_moved_bytes(at.payload),
                 attachment: crate::bytes::take_moved_bytes(at.attachment),
@@ -1505,7 +1491,7 @@ impl Moved {
                 #[cfg(not(feature = "unstable-api"))]
                 source_info: None,
             })
-        }
+        });
     }
 
     /// The get's closure, adopted ([`adopted`]); then a payload or an attachment that had no room
@@ -1564,6 +1550,27 @@ impl Moved {
             parts.source_info.as_ref(),
         );
     }
+}
+
+/// What a door's options hold, read by `at` and taken: the parts of a value into `moved`, which
+/// stays `None` where they move none in, as zenoh-pico's door drops nothing of a null field, so a
+/// get that carries no value makes no record of one; and the cancellation token.
+///
+/// # Safety
+/// Each pointer `at` reads is null or a moved value of its kind this crate produced, its source
+/// info null or a valid one.
+// Out of line: where the options hold the parts is read in a frame that has returned before the
+// get is issued.
+#[inline(never)]
+unsafe fn moved_in(at: impl FnOnce() -> MovedAt, moved: &mut Option<Moved>) -> Option<TokenRef> {
+    let at = at();
+    // SAFETY: the caller's.
+    let token = unsafe { taken_token(at) };
+    if !at.holds_no_value() {
+        // SAFETY: the caller's.
+        unsafe { Moved::take(&at, moved) };
+    }
+    token
 }
 
 /// The cancellation token `at` holds, taken; none in a build without the unstable API, whose
@@ -1783,9 +1790,10 @@ pub(crate) unsafe fn get_on_session(
 ) -> ZResult {
     // SAFETY: the caller's: null or a live struct of this door.
     let options = unsafe { options.as_ref() };
-    let at = options.map_or(MovedAt::NONE, |options| options.moved_at());
+    let mut moved = None;
+    let at = || options.map_or(MovedAt::NONE, |options| options.moved_at());
     // SAFETY: as above: each moved field is null or a moved value of its kind.
-    let (token, moved) = unsafe { (taken_token(at), Moved::take(at)) };
+    let token = unsafe { moved_in(at, &mut moved) };
     // Named by the order until the session is read, which names the key's wire form.
     let literal = WireKey::literal();
     let mut order =
@@ -1873,9 +1881,10 @@ pub(crate) unsafe fn get_on_querier(
 ) -> ZResult {
     // SAFETY: the caller's: null or a live struct of this door.
     let options = unsafe { options.as_ref() };
-    let at = options.map_or(MovedAt::NONE, |options| options.moved_at());
+    let mut moved = None;
+    let at = || options.map_or(MovedAt::NONE, |options| options.moved_at());
     // SAFETY: as above: each moved field is null or a moved value of its kind.
-    let (token, moved) = unsafe { (taken_token(at), Moved::take(at)) };
+    let token = unsafe { moved_in(at, &mut moved) };
     // SAFETY: the caller's.
     let closure = or_answer!(unsafe { Moved::adopt(&moved, callback) });
     // SAFETY: the caller's: a live loaned querier or null.
@@ -3359,9 +3368,10 @@ mod tests {
     /// `Moved::lend` dropping the querier's encoding.
     #[test]
     fn a_get_that_moves_no_value_in_keeps_no_record_of_one() {
-        // SAFETY: every pointer is null.
-        let none = unsafe { Moved::take(MovedAt::NONE) };
-        assert!(none.is_none());
+        let mut none = None;
+        // SAFETY: nothing is moved in.
+        let token = unsafe { moved_in(|| MovedAt::NONE, &mut none) };
+        assert!(none.is_none() && token.is_none());
         let mut query = QueryAsk::PLAIN;
         Moved::lend(&none, &mut query, None);
         assert_eq!(
@@ -3424,8 +3434,9 @@ mod tests {
                 source_info: source,
                 ..MovedAt::NONE
             };
+            let mut moved = None;
             // SAFETY: a live source, and nothing else moved in.
-            let moved = unsafe { Moved::take(at) };
+            let _ = unsafe { moved_in(|| at, &mut moved) };
             let mut query = QueryAsk::PLAIN;
             Moved::lend(&moved, &mut query, None);
             query.parts.source_info.cloned()
