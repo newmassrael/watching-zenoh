@@ -959,15 +959,12 @@ pub enum Rides {
     /// ([`LostMessages::all`]).
     #[cfg(feature = "link-loss-count")]
     Pair = 2 << 1,
-    /// A body that lays out three: a group's ask for the tokens on a key (`group_ask::TokenAsk`).
+    /// A body that lays out three: a group's ask for what stands on a key (`group_ask::KeyedAsk`).
     #[cfg(feature = "link-loss-count")]
     Three = 3 << 1,
-    /// One of four: that ask with the one for tokens said again beside it, or the one for the keys.
+    /// One of four: that ask with the one for tokens said again beside it.
     #[cfg(feature = "link-loss-count")]
     Four = 4 << 1,
-    /// One of five: that ask with both.
-    #[cfg(feature = "link-loss-count")]
-    Five = 5 << 1,
 }
 
 impl Rides {
@@ -2627,6 +2624,48 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         state.push_lean(&mut io, message, body, reserved, deadline)
     }
 
+    /// Lay `ahead`, a message no frame carries, at the front of a batch of its own on the lane of
+    /// `priority` and `reliable`, for the next push on that lane to open its frame behind
+    /// (`PlaceState::push_behind`): one datagram carries both, so a node hears either with the other.
+    /// Whether it lies there: not before what the place holds or keeps, nor where its link has no room
+    /// now, where that push goes as with nothing laid.
+    #[cfg(wz_lays_ahead)]
+    pub(crate) fn lay_ahead<W: PlaceWire + ?Sized>(
+        &mut self,
+        wire: &W,
+        priority: Priority,
+        reliable: bool,
+        ahead: &[u8],
+    ) -> bool
+    where
+        L: BatchLend<W>,
+    {
+        let (state, mut io) = self.io(wire);
+        let lane = Lane {
+            priority: state.limits.conduit_of(priority),
+            reliable,
+        };
+        state.lay_ahead(&mut io, lane, ahead)
+    }
+
+    /// Whether the batch holds nothing.
+    #[cfg(wz_lays_ahead)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.state.len == 0
+    }
+
+    /// Take back what [`Self::lay_ahead`] laid where no push opened its frame behind it.
+    #[cfg(wz_lays_ahead)]
+    pub(crate) fn take_back_ahead<W: PlaceWire + ?Sized>(&mut self, wire: &W)
+    where
+        L: BatchLend<W>,
+    {
+        let (state, mut io) = self.io(wire);
+        if state.lies_ahead() {
+            state.take_back_ahead(&mut io);
+        }
+    }
+
     /// [`Self::push`] with no wait for room, whatever `tx_queue` gives the message: what a group
     /// sends from inside the wait its senders wait with (a reply its dispatch answers), which a
     /// full socket drops at once.
@@ -2671,6 +2710,97 @@ impl PlaceState {
             in_window: self.windowed(),
             reserved: false,
         }
+    }
+
+    /// [`SendPlace::lay_ahead`].
+    #[cfg(wz_lays_ahead)]
+    fn lay_ahead<L: BatchLend<W>, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W, S>,
+        lane: Lane,
+        ahead: &[u8],
+    ) -> bool {
+        #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+        if self.kept.is_some() {
+            return false;
+        }
+        // Waited for by the push, as its message may be.
+        let ask = RoomAsk::AtOnce { droppable: true };
+        if self.len != 0
+            || self.held()
+            || self.claim(io, lane, BatchKind::Frame, ask) != Reserved::Claimed
+        {
+            return false;
+        }
+        let laid = self.write_at(io, 0, |out| {
+            out.bytes(ahead);
+            Ok(())
+        });
+        let Ok(len) = laid else {
+            self.release(io);
+            return false;
+        };
+        self.len = len;
+        self.lane = lane;
+        true
+    }
+
+    /// Whether the batch is what [`Self::lay_ahead`] laid, and nothing else: no frame or fragment, and
+    /// no datagram kept.
+    #[cfg(wz_lays_ahead)]
+    fn lies_ahead(&self) -> bool {
+        self.len != 0 && self.holds == Holds::Nothing && !self.held()
+    }
+
+    /// Let go of what [`Self::lay_ahead`] laid, and of the lender's bytes with it.
+    #[cfg(wz_lays_ahead)]
+    fn take_back_ahead<L: BatchLend<W>, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W, S>,
+    ) {
+        self.len = 0;
+        self.release(io);
+    }
+
+    /// The push of `message`, its frame opened behind what [`Self::lay_ahead`] laid. `None` where the
+    /// two are not of one lane or do not fit one batch, or the codec refuses the message: what was laid
+    /// is let go of, and the push goes as with nothing laid.
+    // Out of line: a push finds something laid only near a JOIN.
+    #[cfg(wz_lays_ahead)]
+    #[cold]
+    #[inline(never)]
+    fn push_behind<L: BatchLend<W>, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W, S>,
+        lane: Lane,
+        message: PlaceMessage,
+        body: WireWriter<'_>,
+        ride: PlaceRide,
+        deadline: &mut impl SenderDeadline,
+    ) -> Option<PushOutcome> {
+        let at = self.len;
+        let head = FrameHead {
+            lane,
+            sn: io.sns.next(lane.priority, lane.reliable),
+        };
+        let written = if self.lane == lane && self.claim_holds(io) {
+            self.write_message(io, at, Some(head), body).ok()
+        } else {
+            None
+        };
+        let Some(written) = written else {
+            // Nothing its sender said was lost with it.
+            self.lost = false;
+            self.take_back_ahead(io);
+            return None;
+        };
+        self.len = at.saturating_add(written);
+        self.holds = Holds::Frame;
+        self.opened(message.rides);
+        #[cfg(any(not(wz_ring_place), test))]
+        io.lend.began();
+        // The one message of its batch, which its link lent the room of.
+        Some(self.written(io, message, ride.in_window, 0, deadline))
     }
 
     /// Send the batch of a window answered as one (`PushDeadline::rides_told`), waiting for nothing.
@@ -2815,6 +2945,12 @@ impl PlaceState {
             }
         }
         let reserved = KEEPS && ride.reserved;
+        #[cfg(wz_lays_ahead)]
+        if self.lies_ahead() {
+            if let Some(pushed) = self.push_behind(io, lane, message, body, ride, deadline) {
+                return Ok(pushed);
+            }
+        }
         // Nothing is open in front of most messages, so the batch is asked for before the call. A
         // batch the window filled may wait in its link's ring for the batches behind it.
         if self.len != 0 {
@@ -8893,12 +9029,7 @@ mod tests {
         }
         #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
         {
-            for (rides, messages) in [
-                (Rides::Pair, 2),
-                (Rides::Three, 3),
-                (Rides::Four, 4),
-                (Rides::Five, 5),
-            ] {
+            for (rides, messages) in [(Rides::Pair, 2), (Rides::Three, 3), (Rides::Four, 4)] {
                 assert_eq!(rides.messages(), messages);
                 #[cfg(feature = "transport-batching")]
                 assert!(!rides.is_held());

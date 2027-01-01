@@ -10,7 +10,6 @@
 use wz_capi_port::{ListenerAsk, PeerLists, SessionApi, SubscriberSink};
 use wz_session_core::multicast_params::GroupJoinRule;
 use wz_session_core::policy::KeepAlivePace;
-use wz_session_core::wire_const::T_MID_JOIN;
 use wz_session_core::WhatAmI;
 
 use super::*;
@@ -124,10 +123,9 @@ fn lost(member: &MemberEngine) -> u64 {
     SessionApi::session_link_counts(member).messages_lost_this_life
 }
 
-/// How many of `datagrams` are JOINs.
+/// How many of `datagrams` are JOINs (`crate::tests::is_beacon`).
 fn joins(datagrams: &[Vec<u8>]) -> usize {
-    let is_join =
-        |datagram: &&Vec<u8>| datagram.first().map(|head| head & 0x1f) == Some(T_MID_JOIN);
+    let is_join = |datagram: &&Vec<u8>| crate::tests::is_beacon(datagram);
     datagrams.iter().filter(is_join).count()
 }
 

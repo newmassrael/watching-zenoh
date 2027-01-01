@@ -7292,7 +7292,7 @@ mod alive {
     /// JOIN of a member that goes on in its life, and by the word of one begun again.
     /// The CONTROLs are the token told alive and gone, and the ask for the rest of what the members
     /// declared, made in each case. Turned red by an ask for tokens in another form
-    /// (`GroupAsk::Tokens`), by one held back beside a node that said nothing it holds
+    /// (`GroupAsk::Keyed`), by one held back beside a node that said nothing it holds
     /// (`MulticastDispatcher::asks_tokens_again`), or by one made of a member in another life than the one
     /// it was let go of in (`NodeDebt::says_again`). Run under each seed of `SEEDS`.
     #[test]
@@ -7513,7 +7513,7 @@ mod alive {
     /// in the one form such a node stays for, and so it is for a member that sent nothing since or that
     /// declared nothing. The CONTROL is the token told alive and gone. Turned red by an ask held back
     /// beside such a node (`MulticastDispatcher::asks_tokens_again`), or by one in another form
-    /// (`GroupAsk::Tokens`). Run under each seed of `SEEDS`.
+    /// (`GroupAsk::Keyed`). Run under each seed of `SEEDS`.
     #[test]
     fn a_node_gone_for_good_holds_back_no_lost_members_token() {
         use LivelinessSampleKind::{Delete, Put};
@@ -10266,7 +10266,7 @@ mod mapped {
             // The second's first datagram that is no beacon is the ask it sends as it comes up.
             let ask = sent
                 .iter()
-                .position(|(from, datagram)| *from == 2 && !is_join(datagram.as_slice()))
+                .position(|(from, datagram)| *from == 2 && !crate::tests::is_beacon(datagram))
                 .expect("the second asked");
             let answer = sent
                 .iter()
@@ -14477,10 +14477,9 @@ mod member_interest {
         let session = open_member(&network, 1, config).expect("the member joins");
         let _asked = subscribe(&session, "demo/answer/a");
         let joins = |since: usize| {
-            said(&network, since, None)
-                .iter()
-                .filter(|said| **said == Said::Join)
-                .count()
+            let sent = network.datagrams.lock().unwrap();
+            let joins = |(_, datagram): &&(u8, Vec<u8>)| crate::tests::is_beacon(datagram);
+            sent[since..].iter().filter(joins).count()
         };
         let reads = || {
             for _ in 0..8 {

@@ -2112,6 +2112,18 @@ pub fn group_ask_id(own: &SessionZid, nth: InterestId) -> InterestId {
     GROUP_ASK | asker & !ASK_NTH | nth & ASK_NTH
 }
 
+/// Beside the same parts, in the place of [`GROUP_ASK`]: the bit of the id a session asks its group under
+/// for each key its members number ([`keys_ask_id`]). No entity id reaches it either.
+const GROUP_KEYS_ASK: InterestId = 1 << 30;
+
+/// The id of the ask for each key the members number that goes ahead of the ask `id` of the same session
+/// ([`group_ask_id`]). No member takes that one for its own: what it declares is in no answer to it. So its
+/// id is not one of those, as a session of an earlier release takes each of them that names no key, and
+/// reads the end of an answer as that of all its sender declares.
+pub const fn keys_ask_id(id: InterestId) -> InterestId {
+    id & !GROUP_ASK | GROUP_KEYS_ASK
+}
+
 /// Which session made its group the ask `id`, as its ids say: `None` for an Interest that is no such
 /// ask.
 pub fn group_asker(id: u64) -> Option<InterestId> {
@@ -2133,15 +2145,16 @@ const ASK_TOKENS: u8 = 1 << 2;
 /// [`ASK_OPENING`].
 #[cfg(feature = "liveliness-subscriber")]
 const ASK_HISTORIES: u32 = 3;
-/// Beside all of them: the last ask was for the keys the members number too.
+/// Beside all of them: the last ask had one ahead of it for the keys the members number.
 const ASK_KEYEXPRS: u8 = 1 << 6;
-/// Beside all of them: one made ahead of it was for those (`crate::group_ask::TokenAsk::keys`).
-const ASK_KEYS_AHEAD: u8 = 1 << 7;
+/// Beside that: the ask for the members' tokens ahead of it was for those on its key too
+/// (`crate::group_ask::KeyedAsk::kinds`).
+const ASK_KEYS_BESIDE: u8 = 1 << 7;
 
 // What lies beside a step leaves the others as they are.
 #[cfg(feature = "liveliness-subscriber")]
 const _: () = assert!(
-    (NodeDebt::HISTORIES << ASK_HISTORIES) & (ASK_STEP | ASK_KEYEXPRS | ASK_KEYS_AHEAD) == 0
+    (NodeDebt::HISTORIES << ASK_HISTORIES) & (ASK_STEP | ASK_KEYEXPRS | ASK_KEYS_BESIDE) == 0
 );
 
 /// Why what a node met at its first address declared is owed as it is admitted ([`NodeDebt`]).
@@ -5305,7 +5318,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if self.ask_step() == ASK_OPENING {
             let asked = self.owes_join.next.asked.get_mut();
             let asks = (*asked >> ASK_HISTORIES & NodeDebt::HISTORIES).saturating_add(asks);
-            let beside = *asked & (ASK_KEYEXPRS | ASK_KEYS_AHEAD) | ASK_OPENING;
+            let beside = *asked & (ASK_KEYEXPRS | ASK_KEYS_BESIDE) | ASK_OPENING;
             *asked = beside | asks.min(NodeDebt::HISTORIES) << ASK_HISTORIES;
         }
         let paused = pause_after(now_ms, &self.config);
@@ -5472,13 +5485,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         asks
     }
 
-    /// Whether an ask for those keys is to go ahead of it in the form that every node ends an answer to
-    /// (`crate::group_ask::TokenAsk::keys`): something was dropped that a member said by such a number, and
-    /// it gave no answer to an ask for its keys alone or something of it was lost (`PeerList::is_mute`). It
-    /// asks for the members' tokens too, which one that nothing was lost of is not to bring on: two nodes of
+    /// Whether the ask for the members' tokens ahead of it is to be for those keys too
+    /// (`crate::group_ask::KeyedAsk::kinds`), and made whatever this session hears of their tokens, as the
+    /// one some nodes end their answer to alone: something was dropped that a member said by such a number,
+    /// and it gave no answer to an ask for its keys alone or something of it was lost (`PeerList::is_mute`).
+    /// One that nothing was lost of is not to bring it on: two nodes of
     /// zenoh-pico that answer with a token by one id have a third open its transport anew
     /// ([`Self::asks_tokens_that_stand`]).
-    pub fn asks_keys_ahead(&self) -> bool {
+    pub fn asks_keys_beside_tokens(&self) -> bool {
         #[cfg(wz_hears_lists)]
         let asks = self.key_list.is_some()
             && (self.peers.iter()).any(|peer| peer.stands() && peer.list().is_mute());
@@ -5487,22 +5501,25 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         asks
     }
 
-    /// The last ask ([`Self::note_asked`]), of this session's own, was for the keys the members number
-    /// too, or one ahead of it was (`ahead`): what one says by the end of its answer is all of them.
-    pub fn note_keyexprs_asked(&self, ahead: bool) {
+    /// The last ask ([`Self::note_asked`]), of this session's own, had one ahead of it for the keys the
+    /// members number, and the one for their tokens was for those too (`beside`) or not: what a member
+    /// says by the end of its answer to either is all of them ([`Self::note_keys_told`]).
+    pub fn note_keyexprs_asked(&self, beside: bool) {
         #[cfg(feature = "group-key-form")]
         for peer in self.peers.iter() {
             peer.list().asked();
         }
-        let asks = if ahead { ASK_KEYS_AHEAD } else { ASK_KEYEXPRS };
+        let asks = ASK_KEYEXPRS | if beside { ASK_KEYS_BESIDE } else { 0 };
         let asked = &self.owes_join.next.asked;
         asked.store(asked.load(Ordering::Relaxed) | asks, Ordering::Relaxed);
     }
 
-    /// Whether the keys the members number were asked for ahead of the last ask.
+    /// Whether the keys the members number were asked for ahead of the last ask, and then whether by the
+    /// one for their tokens too ([`Self::note_keyexprs_asked`]).
     #[cfg(feature = "group-key-form")]
-    pub fn asked_keys_ahead(&self) -> bool {
-        self.owes_join.next.asked.load(Ordering::Relaxed) & ASK_KEYS_AHEAD != 0
+    pub fn asked_keyexprs(&self) -> Option<bool> {
+        let asked = self.owes_join.next.asked.load(Ordering::Relaxed);
+        (asked & ASK_KEYEXPRS != 0).then_some(asked & ASK_KEYS_BESIDE != 0)
     }
 
     /// The member at row `row` ended its answer to that one.
@@ -5567,24 +5584,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// subscribers and queryables it declares, and of its tokens where it said those too
     /// ([`Self::told_tokens`]): one it did not say in it, it declares no more.
     ///
-    /// Whatever of it was lost, one that ended its answer with its keys said each number it gave: where
-    /// what it said by a number of the session's list was dropped until then, it is owed again.
-    ///
     /// `left` is given where the last ask was another member's ([`Self::takes_anothers`]), whose answer may
     /// have begun ahead of this session's hearing the ask, so what it left out may stand yet: where `left`,
     /// whether it left out any of what was asked for that the member is held to declare, it ends nothing,
     /// and this session asks next by itself.
     pub fn note_answered(&self, row: usize, left: Option<impl FnOnce() -> bool>) -> bool {
-        #[cfg(feature = "group-key-form")]
-        if left.is_none() && self.owes_join.next.asked.load(Ordering::Relaxed) & ASK_KEYEXPRS != 0 {
-            let dropped = (self.standing_at(row)).is_some_and(|slot| slot.list().owes_dropped());
-            if self.note_keys_told(row) && dropped {
-                if let Some(debt) = self.debt_at(row) {
-                    debt.unheard();
-                }
-                return false;
-            }
-        }
         let Some(peer) = self.standing_at(row) else {
             return false;
         };
@@ -7200,13 +7204,12 @@ mod tests {
     }
 
     /// A member whose first message was lost is read by the session's list again once it ended an answer to
-    /// this session's own ask for the keys it numbers, whichever of the asks that are for them it ends,
-    /// and not by one that says a number of its own. What it said by a number meanwhile is owed still, by
-    /// the ask it answered so or by the one behind that. The CONTROLs are an ask for no keys, one whose
-    /// answer something was lost of, one made before the member was met, and another member's, which is not
-    /// taken. Turned red by any of them that settles the member (`PeerList::heard_whole`,
-    /// `MulticastDispatcher::takes_anothers`), or by an answer taken for the whole that names what was
-    /// dropped (`MulticastDispatcher::note_answered`).
+    /// this session's own ask for the keys it numbers, and not by one that says a number of its own. What it
+    /// declares is told by its answer to the ask behind that. The CONTROLs are an answer to that one alone,
+    /// one something was lost of, one to an ask made before the member was met, and another member's ask,
+    /// which is not taken. Turned red by any of them that settles the member (`PeerList::heard_whole`,
+    /// `MulticastDispatcher::takes_anothers`, `MulticastDispatcher::note_answered`), or by the tokens asked
+    /// for before the keys alone were (`MulticastDispatcher::asks_keys_beside_tokens`).
     #[cfg(wz_hears_lists)]
     #[test]
     fn a_member_doubted_by_a_loss_is_settled_by_an_answer_with_its_keys() {
@@ -7245,33 +7248,32 @@ mod tests {
             "CONTROL: what it declares is whole"
         );
         assert!(!reads(&d) && d.asks_keyexprs(), "it was asked for no key");
+        assert_eq!(d.asked_keyexprs(), None);
 
         let d = doubted();
         d.note_asked(false);
         d.note_keyexprs_asked(false);
+        assert_eq!(d.asked_keyexprs(), Some(false));
         loses(&d, SRC_A, 3);
-        assert!(!d.note_answered(0, OWN));
+        assert!(!d.note_keys_told(0) && !d.note_answered(0, OWN));
         assert!(!reads(&d), "its answer may have begun with a key");
         d.note_asked(false);
         d.note_keyexprs_asked(false);
-        assert!(d.note_answered(0, OWN));
-        assert!(reads(&d) && !d.asks_keyexprs());
+        assert!(d.note_keys_told(0) && reads(&d) && !d.asks_keyexprs());
+        assert!(d.note_answered(0, OWN), "the ask behind it says the rest");
 
         let d = doubted();
-        assert!(!d.asks_keys_ahead(), "nothing it named is owed");
+        assert!(!d.asks_keys_beside_tokens(), "nothing it named is owed");
         d.note_dropped(0);
         d.note_unread(0);
-        assert!(d.asks_returned() && d.asks_keys_ahead());
+        assert!(d.asks_returned() && d.asks_keys_beside_tokens());
         d.note_asked(false);
-        d.note_keyexprs_asked(false);
+        d.note_keyexprs_asked(true);
+        assert_eq!(d.asked_keyexprs(), Some(true));
         d.note_dropped(0);
         assert!(!d.asks_returned(), "it is asked already");
-        assert!(
-            !d.note_answered(0, OWN),
-            "what it said by number was dropped"
-        );
-        assert!(reads(&d), "and is read from here on");
-        d.note_asked(false);
+        assert!(d.note_keys_told(0) && reads(&d));
+        assert!(!d.note_keys_told(0), "once");
         assert!(d.note_answered(0, OWN));
 
         // One met late that nothing was lost of is asked for its keys alone first.
@@ -7284,30 +7286,20 @@ mod tests {
         assert_eq!(d.ingest_join(ZID_A, SRC_A, late, 0), JoinOutcome::Admitted);
         d.hear_list(SRC_A, None);
         d.note_dropped(0);
-        assert!(d.asks_keyexprs() && !d.asks_keys_ahead());
+        assert!(d.asks_keyexprs() && !d.asks_keys_beside_tokens());
         d.note_asked(false);
         d.note_keyexprs_asked(false);
-        assert!(d.asks_keys_ahead(), "it is yet to answer");
-        assert!(
-            !d.note_answered(0, OWN),
-            "what it said by number was dropped"
-        );
-        assert!(!d.asks_keyexprs() && !d.asks_keys_ahead());
+        assert!(d.asks_keys_beside_tokens(), "it is yet to answer");
+        assert!(d.note_keys_told(0));
+        assert!(!d.asks_keyexprs() && !d.asks_keys_beside_tokens());
 
-        let d = doubted();
-        d.note_dropped(0);
-        d.note_asked(false);
-        d.note_keyexprs_asked(true);
-        assert!(d.asked_keys_ahead() && !reads(&d));
-        assert!(d.note_keys_told(0) && reads(&d), "by the ask ahead");
-        assert!(!d.note_keys_told(0), "once");
-        assert!(d.note_answered(0, OWN), "the ask behind it says the rest");
-
-        let d = doubted();
-        d.note_asked(false);
-        d.note_keyexprs_asked(true);
-        assert!(d.note_answered(0, OWN));
-        assert!(!reads(&d), "the ask behind it names no key");
+        for beside in [false, true] {
+            let d = doubted();
+            d.note_asked(false);
+            d.note_keyexprs_asked(beside);
+            assert!(d.note_answered(0, OWN));
+            assert!(!reads(&d), "the ask behind it names no key");
+        }
 
         let mut d = doubted();
         d.note_asked(false);

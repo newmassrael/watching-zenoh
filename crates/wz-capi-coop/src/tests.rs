@@ -9220,6 +9220,27 @@ mod group_members;
 // A full group's stage, in both forms of the engine's calls.
 #[cfg(feature = "group")]
 mod group_congested;
+
+/// Whether `datagram`, which a session sent its group, begins with a JOIN that left for its own sake or a
+/// value's: one ahead of an ask for what stands is counted as the ask, which takes one along each time
+/// (`GroupTx::behind_a_join`).
+#[cfg(feature = "group")]
+fn is_beacon(datagram: &[u8]) -> bool {
+    use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
+    use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
+
+    let Some((_, len)) = wz_session_core::join_decode::read_join(datagram) else {
+        return false;
+    };
+    let Ok((InboundFrame::Frame { payload, .. }, _)) = parse_inbound_consuming(&datagram[len..])
+    else {
+        return true;
+    };
+    let messages = parse_frame_payload(&payload).expect("a frame the session wrote");
+    let asks = |said: &NetworkMessage| matches!(said, NetworkMessage::Interest(asked) if asked.c());
+    !messages.iter().any(asks)
+}
+
 #[cfg(all(feature = "group", feature = "app-transport"))]
 mod group_stack;
 // What the tests beside it hand a group's member and read it say: those a read task steps, and

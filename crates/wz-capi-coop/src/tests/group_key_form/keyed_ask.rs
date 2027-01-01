@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What a session asks its group for, as a node reads it that hears the datagram of the ask and nothing
+//! before: a node of zenoh-pico that opened its transport anew between two of the session's datagrams. It
+//! takes an ask behind a JOIN that states the number of its frame, knows the key an ask names by a number
+//! only where that was declared ahead of it, and answers with what it holds on that key. The node is
+//! written by hand.
+
+use super::*;
+use std::collections::BTreeMap;
+use wz_codecs::declare::DeclareVariantIn;
+use wz_session_core::frame_encode as frames;
+use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
+use wz_session_core::join_decode::read_join;
+use wz_session_core::keyexpr_match::keyexpr_intersects;
+use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::wireexpr_resolve::id_and_suffix;
+use wz_session_core_test_support as fx;
+
+const NODE: u8 = 9;
+
+/// The lease of the sessions of [`member_config`], within which a member that answers nothing is asked again.
+const LEASE_MS: u64 = 10_000;
+
+/// The key an ask names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Named {
+    /// None: it is for every key.
+    Every,
+    /// By its text.
+    Text(String),
+    /// By a number declared for it ahead of the ask in the same datagram.
+    Number(String),
+    /// By a number the node cannot read.
+    Unread,
+}
+
+/// An ask for what stands, as the node reads it.
+#[derive(Clone, Debug)]
+struct Asked {
+    id: u64,
+    subscribers: bool,
+    queryables: bool,
+    keyexprs: bool,
+    named: Named,
+    /// Whether a node that heard nothing before takes it.
+    alone: bool,
+}
+
+impl Asked {
+    /// Whether the node holds `key` to be asked for.
+    fn is_for(&self, key: &str) -> bool {
+        match &self.named {
+            Named::Every => true,
+            Named::Text(asked) | Named::Number(asked) => keyexpr_intersects(asked, key),
+            Named::Unread => false,
+        }
+    }
+}
+
+/// The asks for what stands that member 1 of `world` made since the last look.
+fn asked(world: &World) -> Vec<Asked> {
+    let mut asks = Vec::new();
+    let mut datagrams = world.network.datagrams.lock().unwrap();
+    for (_, datagram) in datagrams.drain(..).filter(|(by, _)| *by == 1) {
+        let alone = read_join(&datagram).is_some_and(|(join, len)| {
+            let frame = parse_inbound_consuming(&datagram[len..]);
+            matches!(frame, Ok((InboundFrame::Frame { sn, .. }, _)) if sn == join.body.next_sn_reliable)
+        });
+        let mut numbers = BTreeMap::new();
+        walk_datagram(&datagram, |message| match message {
+            Some(NetworkMessage::Declare(declare)) => match &declare.body {
+                DeclareVariantIn::CodecZenohDeclKexpr(key) => {
+                    let (_, text) = id_and_suffix(&key.keyexpr.body);
+                    numbers.insert(key.id, text.unwrap_or_default().to_owned());
+                }
+                DeclareVariantIn::CodecZenohUndeclKexpr(key) => {
+                    numbers.remove(&key.id);
+                }
+                _ => {}
+            },
+            Some(NetworkMessage::Interest(ask)) if ask.c() => {
+                let body = wz_session_core::interest_build::interest_body(&ask.header_c_or_f);
+                let body = body.expect("an ask says what it is for");
+                let named = match body.keyexpr.as_option().map(|key| id_and_suffix(&key.body)) {
+                    None => Named::Every,
+                    Some((0, text)) => Named::Text(text.unwrap_or_default().to_owned()),
+                    Some((number, _)) => (numbers.get(&u64::from(number)).cloned())
+                        .map_or(Named::Unread, Named::Number),
+                };
+                asks.push(Asked {
+                    id: ask.interest_id,
+                    subscribers: body.su(),
+                    queryables: body.qu(),
+                    keyexprs: body.ke(),
+                    named,
+                    alone,
+                });
+            }
+            _ => {}
+        });
+    }
+    asks
+}
+
+/// A subscriber of the node's on `key`.
+fn holds(key: &str) -> wz_session_core::transport_profile::owned::DeclareOwned {
+    fx::declare(fx::decl_subscriber(1, 0, Some(key)))
+}
+
+/// The node, as it speaks.
+struct Node<'w> {
+    world: &'w World,
+    /// The number of its next message.
+    next: u64,
+}
+
+impl Node<'_> {
+    fn joins(&self) {
+        let beacon = beacon_past(NODE, None, [self.next, 0]);
+        hand_in(&self.world.network, 1, NODE, &beacon);
+        self.world.turns.for_ms(20);
+    }
+
+    fn says(&mut self, declare: wz_session_core::transport_profile::owned::DeclareOwned) {
+        let frame = frames::encode_frame_with_declare(self.next, fx::stamped(declare), true);
+        self.next += 1;
+        hand_in(&self.world.network, 1, NODE, &frame);
+        self.world.turns.for_ms(10);
+    }
+}
+
+/// Each time a session asks its group for the subscribers and queryables that stand, for a member that
+/// never answers and for one met anew too, a node that hears that datagram and nothing before it takes the
+/// ask and knows its key, so it answers; and no ask is for them on every key, at which a node that holds a
+/// list of keys declares what it holds to the whole group by numbers a zenoh-pico does not know. Where the session
+/// holds a list and missed what may be a key of the member's, the keys it numbers are asked for ahead of
+/// them in the same datagram. Turned red by an ask for them on no key or by its text (`GroupFace::ask_returned`), by one
+/// whose key was declared in a datagram before (`KeyedAsk::write_wire`), or by one that leaves without the
+/// JOIN ahead of it (`GroupTx::behind_a_join`), the first alone or any after it.
+#[test]
+fn a_node_that_opened_just_now_takes_every_ask_for_what_stands() {
+    each_seed(|seed| {
+        for (names, listed, tokens) in [
+            (GroupKeyForm::Shared, true, true),
+            (GroupKeyForm::Shared, true, false),
+            (GroupKeyForm::Whole, true, true),
+            (GroupKeyForm::Whole, false, false),
+        ] {
+            let case = format!("{names:?}, listed {listed}, tokens {tokens} (seed {seed:#x})");
+            let world = World::new(seed);
+            let ids = listed.then(|| KeyIds::new([(NUMBER, KEY)]).expect("a list"));
+            let told = GroupDeclarations::Entities;
+            let session = (world.try_open(1, names, ids, Vec::new(), told)).expect("it joins");
+            if tokens {
+                let _ = hear_tokens(&session, "lab/**");
+            }
+            let mut node = Node {
+                world: &world,
+                next: 0,
+            };
+            node.joins();
+            // By a number of a list, as a node that holds one names its keys, behind what was lost.
+            node.next += 1;
+            node.says(fx::declare(fx::decl_subscriber(1, NUMBER.into(), None)));
+            let (mut asks, mut wrong, mut numbered) = (0, Vec::new(), 0);
+            for _ in 0..3 * LEASE_MS / 1_000 {
+                node.joins();
+                world.turns.for_ms(1_000);
+                let asked = asked(&world);
+                for (nth, ask) in asked.iter().enumerate() {
+                    if !ask.subscribers && !ask.queryables {
+                        continue;
+                    }
+                    asks += 1;
+                    let ahead = asked[..nth].iter().any(|ask| ask.keyexprs && ask.alone);
+                    numbered += usize::from(ahead);
+                    if !ask.alone || ask.named != Named::Number("**".to_owned()) {
+                        wrong.push(ask.clone());
+                    }
+                }
+            }
+            assert!(asks >= 3, "CONTROL: asked {asks} times, {case}");
+            assert!(
+                wrong.is_empty(),
+                "{} of {asks}, {case}: {wrong:#?}",
+                wrong.len()
+            );
+            assert_eq!(numbered != 0, listed, "{case}");
+            close(&[&session]);
+        }
+    });
+}
+
+/// What a member holds on a key with a chunk no wildcard stands for is told to go only by the member: an
+/// answer to an ask on `**` leaves it out whether it stands or not. Where a write filter of the session
+/// counts it the group is asked for it on the filter's key, so one taken back unheard is told gone, and one
+/// that stands stays. The CONTROL is the same on a key `**` is for. Turned red by a row let go of by an ask
+/// that was not for it (`RemoteDeclPeer::mark_asked`), or by no ask for the filter's key
+/// (`next_verbatim_filter`).
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push"
+))]
+#[test]
+fn a_subscriber_on_a_verbatim_key_stands_until_its_node_says_so() {
+    each_seed(|seed| {
+        for key in ["lab/plain/one", "lab/@own/one"] {
+            let case = format!("{key} (seed {seed:#x})");
+            let world = World::new(seed);
+            let told = GroupDeclarations::Entities;
+            let session =
+                (world.try_open(1, GroupKeyForm::Whole, None, Vec::new(), told)).expect("it joins");
+            let filter = session
+                .declare_write_filter(
+                    wz_capi_port::FilterPlane::Subscribers,
+                    key,
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            let matches: Arc<Mutex<Vec<bool>>> = Arc::default();
+            let into = Arc::clone(&matches);
+            let sink = wz_capi_port::MatchingSink::shared(move |matching: bool| {
+                into.lock().unwrap().push(matching);
+            });
+            (session.declare_filter_matching_listener(filter, sink)).expect("a row is free");
+            world.turns.for_ms(200);
+            let _ = asked(&world);
+
+            let mut node = Node {
+                world: &world,
+                next: 0,
+            };
+            node.joins();
+            node.says(holds(key));
+            for stands in [true, false] {
+                // What it says next goes unheard: the end of its subscriber, where that no longer stands.
+                node.next += 1;
+                let mut answered = 0;
+                for turn in 0..LEASE_MS / 100 {
+                    if turn % 20 == 0 {
+                        node.joins();
+                    }
+                    world.turns.for_ms(100);
+                    for ask in asked(&world) {
+                        if stands && ask.subscribers && ask.is_for(key) {
+                            node.says(fx::answering(holds(key), ask.id));
+                        }
+                        node.says(fx::answering(fx::declare(fx::decl_final()), ask.id));
+                        answered += usize::from(ask.subscribers);
+                    }
+                }
+                assert!(answered != 0, "CONTROL: asked, {case}");
+                let told = core::mem::take(&mut *matches.lock().unwrap());
+                assert_eq!(told, [stands], "stands {stands}, {case}");
+            }
+            close(&[&session]);
+        }
+    });
+}
