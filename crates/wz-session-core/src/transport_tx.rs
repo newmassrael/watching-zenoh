@@ -2968,8 +2968,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// What the place makes of what the link made of it ([`TransportTx::told`]), or none where the link
     /// has no room for an offered one, which the claim holds still; a claim that holds
     /// none commits nothing, and its frame is lost.
+    // Inlined in its one caller, which is out of line.
     #[cfg(wz_ring_place)]
-    #[inline(never)]
+    #[inline(always)]
     fn commit_record(
         &self,
         driver: &R::Driver,

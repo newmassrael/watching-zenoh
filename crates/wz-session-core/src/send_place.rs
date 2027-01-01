@@ -389,6 +389,11 @@ pub trait PlaceWire {
         false
     }
 
+    /// Whether a send of a batch may answer that the link let it go for want of room
+    /// ([`PlaceOffer::NoRoom`]), its message its sender's to offer again. A wire whose every batch its
+    /// link did not take is lost to that link says no, and its place carries no step of it.
+    const LETS_GO: bool = true;
+
     /// Messages answered as sent were lost with a batch let go for want of room
     /// ([`Self::loses_let_go`]) as a push sent it, which is answered for its own message alone: for
     /// the wire to tell whoever opened the window they were sent in. The default tells no one.
@@ -2237,7 +2242,9 @@ impl PlaceState {
             self.frame_sent(io);
             return Batched::Done;
         }
-        let given_up = offered != PlaceOffer::Sent && self.gives_up(io, offered, own);
+        let given_up = (L::OFFERS_FULL || W::LETS_GO)
+            && offered != PlaceOffer::Sent
+            && self.gives_up(io, offered, own);
         self.settle(io, offered, if given_up { 0 } else { own });
         if given_up {
             Batched::GivenUp
@@ -2757,8 +2764,8 @@ impl PlaceState {
         }
         // A message of a window joins the frame its lane holds open with nothing a frame's opening
         // asks: no room of the link and no number.
-        if self.joins(lane, ride.in_window) && self.claim_holds(io) {
-            let at = self.len;
+        let at = self.len;
+        let joined = if self.joins(lane, ride.in_window) && self.claim_holds(io) {
             match self.write_message(io, at, None, body) {
                 Ok(written) => {
                     self.len = at.saturating_add(written);
@@ -2769,14 +2776,47 @@ impl PlaceState {
                     }
                     #[cfg(feature = "link-loss-detail")]
                     self.loss.joined();
-                    return Ok(self.written(io, message, ride.in_window, at, deadline));
+                    true
                 }
                 // The open frame has no room for it: the frame leaves, and the message opens one
                 // of its own.
-                Err(CodecError::BufferOverflow) => {}
+                Err(CodecError::BufferOverflow) => false,
                 Err(error) => return Ok(PushOutcome::Refused(error)),
             }
+        } else {
+            false
+        };
+        // Both ways of a message into the batch end in one call of what follows its writing.
+        if !joined {
+            let answer =
+                self.open_with::<KEEPS, _, _, _, _>(io, lane, message.rides, body, ride, deadline)?;
+            if let Some(answer) = answer {
+                return Ok(answer);
+            }
         }
+        let at = if joined { at } else { 0 };
+        Ok(self.written(io, message, ride.in_window, at, deadline))
+    }
+
+    /// Open a frame of `lane` with `body`, which rides it as `rides` says, what the batch held sent ahead
+    /// of it: `None` once it is written there, and otherwise the push's answer, of a message that went
+    /// another way or that was not written.
+    #[inline(always)]
+    fn open_with<
+        const KEEPS: bool,
+        L: BatchLend<W>,
+        W: PlaceWire + ?Sized,
+        S: Counts + ?Sized,
+        D: SenderDeadline,
+    >(
+        &mut self,
+        io: &mut IoOf<'_, L, W, S>,
+        lane: Lane,
+        rides: Rides,
+        body: WireWriter<'_>,
+        ride: PlaceRide,
+        deadline: &mut D,
+    ) -> Result<Option<PushOutcome>, SendWireError> {
         let reserved = KEEPS && ride.reserved;
         // Nothing is open in front of most messages, so the batch is asked for before the call. A
         // batch the window filled may wait in its link's ring for the batches behind it.
@@ -2802,7 +2842,7 @@ impl PlaceState {
                 if sent == Batched::GivenUp {
                     self.tell_ahead(io);
                 }
-                return Ok(PushOutcome::Congested);
+                return Ok(Some(PushOutcome::Congested));
             }
             // The message goes no further than the batch its link failed, whose loss is its answer:
             // written all the same, it would be answered as failed and reach the peer
@@ -2813,14 +2853,14 @@ impl PlaceState {
                 {
                     self.loss.opened();
                     self.settle_loss(io, lane, PlaceOffer::Failed, {
-                        let own = message.rides.messages();
+                        let own = rides.messages();
                         (own, own, 0)
                     });
                 }
-                return Ok(PushOutcome::Lost);
+                return Ok(Some(PushOutcome::Lost));
             }
             if !self.room(io, deadline) {
-                return Ok(PushOutcome::Congested);
+                return Ok(Some(PushOutcome::Congested));
             }
         }
         // A frame sent whole, outside a window and with no room its sender holds, leaves in this
@@ -2829,8 +2869,8 @@ impl PlaceState {
         let room_asked = if ride.in_window || reserved {
             false
         } else {
-            match self.push_whole(io, lane, message.rides, body, deadline.made()) {
-                core::ops::ControlFlow::Break(answer) => return answer,
+            match self.push_whole(io, lane, rides, body, deadline.made()) {
+                core::ops::ControlFlow::Break(answer) => return answer.map(Some),
                 core::ops::ControlFlow::Continue(room_asked) => room_asked,
             }
         };
@@ -2854,7 +2894,7 @@ impl PlaceState {
             }
         };
         if let Err(answer) = claim_answer(self.claim(io, lane, kind, ask), io) {
-            return answer;
+            return answer.map(Some);
         }
         let head = FrameHead {
             lane,
@@ -2865,10 +2905,10 @@ impl PlaceState {
                 self.len = written;
                 self.holds = Holds::Frame;
                 self.lane = lane;
-                self.opened(message.rides);
+                self.opened(rides);
                 #[cfg(any(not(wz_ring_place), test))]
                 io.lend.began();
-                Ok(self.written(io, message, ride.in_window, 0, deadline))
+                Ok(None)
             }
             // The chain's first fragment is written in the bytes the frame was claimed, where they
             // hold a whole batch, so it asks its link for none of its own. Bytes that end before
@@ -2876,7 +2916,7 @@ impl PlaceState {
             Err(CodecError::BufferOverflow) => {
                 if !self.spans_batch(io) {
                     self.release(io);
-                    return io.lend.fell_short(io.wire);
+                    return io.lend.fell_short(io.wire).map(Some);
                 }
                 let chained = self.chain::<KEEPS, _, _, _>(io, lane, deadline.made(), body);
                 #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
@@ -2891,11 +2931,11 @@ impl PlaceState {
                 if ride.in_window {
                     io.wire.filled(lane.priority);
                 }
-                chained
+                chained.map(Some)
             }
             Err(error) => {
                 self.release(io);
-                Ok(PushOutcome::Refused(error))
+                Ok(Some(PushOutcome::Refused(error)))
             }
         }
     }
