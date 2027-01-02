@@ -16813,14 +16813,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.run_over(Some(run)) {
             return took_nothing(Err(self.reads_nothing())).map(|_| ());
         }
-        self.pump(
+        let read = self.pump(
             own,
             #[cfg(any(feature = "listen", feature = "group"))]
             Some(run),
             NO_STEP_BOUND_US,
             &mut StepRead::of_task(),
-        )
-        .map(|_| ())
+        );
+        // The task keeps the seat past its read, whose stand-up rings for every other.
+        #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+        self.rooms.pass_ended();
+        read.map(|_| ())
     }
 
     /// Whether a pass may gather its wait: not once the session closed. What the program left to the
@@ -18712,12 +18715,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let goes_on = run.is_some_and(|run| !self.run_over(Some(run)));
             #[cfg(not(feature = "threads"))]
             let goes_on = run.is_some();
-            // The read task keeps the seat past its pass.
-            #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
-            self.rooms.pass_ended();
             if looked || !goes_on {
                 break Ok(walk.took);
             }
+            // The read goes on in the seat: what rings for its last pass is its end.
+            #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+            self.rooms.pass_ended();
         };
         let read = self.read_ends(read);
         if tells_what_is_held(self.rooms.waits()) && stands != 0 && read.is_ok() {
@@ -19228,9 +19231,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut kept = self.seat_slot(self.direct.dial());
             self.one_face_turn(own, &mut kept.0, most_us, at)
         };
-        // The read task keeps the seat past its read.
-        #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
-        self.rooms.pass_ended();
         self.read_ends(read)
     }
 
@@ -23798,7 +23798,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// their input and their life, and its clock read after the wait a group's receive may have
     /// made. A step that found nothing left how long nothing is due (`StepRead::left_us`), and no row
     /// is read again for it.
+    // In line at the report of a step, which every step of a program's makes: a second caller reads the
+    // due alone, by a body of its own (`Self::due_ms_now`).
     #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
     pub(crate) fn report_read(&self, read: StepRead) -> (u32, u16) {
         let links = self.due.links.load(Ordering::Acquire);
         // The end of the session takes a look away, so one that stands is of a session that does.
@@ -23849,6 +23852,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (wz_runtime_coop::session_drive::wait_ms(due_us), links)
     }
 
+    /// When the session is next due, in milliseconds from now, as a step's report says it
+    /// (`Self::report_read`): what a wait that steps the session sleeps within between two of its steps.
+    #[cfg(all(wz_windows_wait, feature = "send-wait"))]
+    #[cold]
+    #[inline(never)]
+    fn due_ms_now(&self) -> u32 {
+        self.report_read(StepRead::default()).0
+    }
+
     /// How long until a port's stack is due by a timer of its own, in microseconds, `u64::MAX` for
     /// none: a wait reads it as it is gathered (`Self::seat_wait`), but a step that turned a row or
     /// asked a port is reported by what stands after it. One load where no port was asked since none
@@ -23885,6 +23897,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`StepReport::next_due_ms`] as a read's wait reads it, 0 with input held, else the earliest of
     /// the faces' dues and the session's own; and how many links are up, none once it closed.
     #[cfg(not(any(feature = "listen", feature = "group")))]
+    #[inline(always)]
     pub(crate) fn report_read(&self, _read: StepRead) -> (u32, u16) {
         let due_us = (!self.holds_input()).then(|| self.due_us_unheld());
         let Some(mut held) = self.live() else {
@@ -30513,36 +30526,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if legs.slot().is_some() {
             self.takes.plans_written.fetch_add(1, Ordering::Relaxed);
         }
-        let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
-            let pass = PlanPass { spent, again };
-            match legs {
-                PlanWrite::Plan(slot) => self.write_legs(slot, own, pass, no_room),
-                #[cfg(feature = "queryable")]
-                PlanWrite::Answer { leg, .. } => {
-                    self.write_answer_leg(legs, leg.at, own, pass, no_room)
-                }
-            }
+        let first = PlanPass {
+            spent: false,
+            again: None,
         };
         let mut no_room = DroppedOn::none(0);
-        pass(false, None, &mut no_room);
-        #[cfg(wz_request_planned)]
-        if let Some(own) = own.filter(|_| !no_room.is_empty()) {
-            super::replay::SendTo::on_wait(own, &no_room);
+        self.write_plan_pass(legs, own, first, &mut no_room);
+        // Most writes end with their first pass, and ask for no wait.
+        if !no_room.is_empty() {
+            #[cfg(wz_request_planned)]
+            if let Some(own) = own {
+                super::replay::SendTo::on_wait(own, &no_room);
+            }
+            let wait = SendWait::of(false).says_no_leg();
+            #[cfg(all(wz_behind_waiters, wz_replies_wait))]
+            let wait = {
+                // One made in a callback waits for no room (`Self::waits_for_no_room`).
+                let answer = matches!(legs, PlanWrite::Answer { .. });
+                wait.of_an_answer(answer).of_a_late_answer(answer)
+            };
+            self.until_room(
+                0,
+                &wait,
+                ((), no_room),
+                super::room_wait::EachPass::new(&mut |spent, again, no_room| {
+                    self.write_plan_pass(legs, own, PlanPass { spent, again }, no_room);
+                }),
+                |(), _| (),
+            );
         }
-        let wait = SendWait::of(false).says_no_leg();
-        #[cfg(all(wz_behind_waiters, wz_replies_wait))]
-        let wait = {
-            // One made in a callback waits for no room (`Self::waits_for_no_room`).
-            let answer = matches!(legs, PlanWrite::Answer { .. });
-            wait.of_an_answer(answer).of_a_late_answer(answer)
-        };
-        self.until_room(
-            0,
-            &wait,
-            ((), no_room),
-            super::room_wait::EachPass::new(&mut pass),
-            |(), _| (),
-        );
         #[cfg(test)]
         if let Some(slot) = legs.slot() {
             let left = (self.direct.iter()).any(|face| face.words.legs.leg(slot.at()).is_some());
@@ -30550,6 +30562,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 !left || self.live().is_none(),
                 "a leg left in a slot given back"
             );
+        }
+    }
+
+    /// The pass `pass` of `Self::write_plan` over the legs `legs`, the faces whose links had no room put
+    /// in `no_room`.
+    // In line at the first pass, which every write makes: a closure called there and handed to the
+    // wait besides is a body its address is taken of, whose call each write then pays.
+    #[cfg(wz_plans)]
+    #[inline(always)]
+    fn write_plan_pass(
+        &self,
+        legs: PlanWrite<'_, '_>,
+        own: Option<&OwnMsg<'_, L, C, Abi>>,
+        pass: PlanPass<'_>,
+        no_room: &mut DroppedOn,
+    ) {
+        match legs {
+            PlanWrite::Plan(slot) => self.write_legs(slot, own, pass, no_room),
+            #[cfg(feature = "queryable")]
+            PlanWrite::Answer { leg, .. } => {
+                self.write_answer_leg(legs, leg.at, own, pass, no_room);
+            }
         }
     }
 

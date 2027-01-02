@@ -218,6 +218,25 @@ fn a_wait_beside_a_reader_ends_with_the_pass_that_wrote_what_it_waits_for() {
     });
 }
 
+/// A step of the program's that reads once rings a wait beside it once, as its reader stands up. Turned
+/// red by a pass that rings beside the stand-up (`Session::pump`), which each step then pays, and by a
+/// stand-up that rings none (`seat::Seated`).
+#[cfg(wz_behind_waiters)]
+#[test]
+fn a_step_rings_the_waits_beside_it_once() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim);
+        router.push(KEY, b"read");
+        sim.turns_to_rest();
+        let rings = engine.rings_beside(|| {
+            SessionDrive::step_once(&*engine, 0).expect("nobody else steps it");
+        });
+        assert_eq!(rings, 1, "seed {seed:#x}");
+        SessionDrive::close(&*engine);
+    });
+}
+
 /// A wait sleeps in no step of its own once another thread's pass wrote what it waits for between the
 /// look and the step: the link has room from the first, so none of the world's time passes. The CONTROL is
 /// the put, heard. Turned red by a step that waits by what was read before it sat in the reader's seat.
@@ -506,7 +525,7 @@ mod searches {
     /// A wait beside the session's read task, which keeps the reader's seat from one read to the next where
     /// the session has one reader, ends as the pass that found the link's room again wrote what it waits
     /// for: the wait is given the longest there is, and the task is stopped by what comes after it. Turned
-    /// red by a pass of a task that rings no wait as it ends (`Session::pump`).
+    /// red by a read of a task that rings no wait as it ends (`Session::read_on_task`).
     #[test]
     fn a_wait_ends_with_the_pass_of_a_read_task_that_reads_on() {
         for &leads in LEADS {

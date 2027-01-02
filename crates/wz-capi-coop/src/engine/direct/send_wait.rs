@@ -207,8 +207,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if window && !core::mem::take(&mut wait.room_came) {
             // Nobody else serves what comes due in a session this thread steps.
             let left_us = if alone {
-                let (due_ms, _) = self.report_read(StepRead::default());
-                left_us.min(u64::from(due_ms).saturating_mul(1_000).max(LOOK_US))
+                let due_us = u64::from(self.due_ms_now()).saturating_mul(1_000);
+                left_us.min(due_us.max(LOOK_US))
             } else {
                 left_us
             };
@@ -232,6 +232,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let look_us = LOOK_US.min(left_us);
         super::super::sleep_idle(look_us);
         wait.clock.rested(look_us, false);
+    }
+
+    /// How often `reads` rang a wait for what was sent that stood beside it (`LinkRooms::watch_passes`).
+    #[cfg(all(test, feature = "std", wz_behind_waiters))]
+    pub(crate) fn rings_beside(&self, reads: impl FnOnce()) -> u32 {
+        let watched = self.rooms.watch_passes();
+        let before = watched.rings();
+        reads();
+        watched.rings().wrapping_sub(before)
     }
 
     /// Make the step a wait for what was sent asks for (`Self::send_wait`): a pass in the reader's seat where

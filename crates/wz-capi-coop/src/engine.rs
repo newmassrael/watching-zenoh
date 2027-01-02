@@ -6256,7 +6256,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
     #[inline(always)]
     fn stood_up(&self) {
-        self.rooms.pass_ended();
+        self.rooms.pass_ended_past_a_fence();
     }
 
     // A thread another keeps from running may hold the session, and the one that tells here may be its
@@ -7864,6 +7864,14 @@ impl<W: LinkWaits> LinkRooms<W> {
     #[inline(always)]
     pub(crate) fn pass_ended(&self) {
         crate::atomic::fence(Ordering::SeqCst);
+        self.pass_ended_past_a_fence();
+    }
+
+    /// [`Self::pass_ended`] of a caller that made a fence of the one order (`Ordering::SeqCst`) after
+    /// the last write of the pass, which pairs with the wait's as the one made there does.
+    #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+    #[inline(always)]
+    pub(crate) fn pass_ended_past_a_fence(&self) {
         if self.watched.load(Ordering::Relaxed) != 0 {
             cold_path();
             self.ring();
@@ -27248,6 +27256,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// waits for wakes it. The one end of every kind's call, as zenoh-pico's last drop of a
     /// subscription's record frees it (`vendor/zenoh-pico/src/session/subscription.c` @
     /// `_z_subscription_rc_drop(sub);`).
+    // In line: each call of an entity ends here, and all but the last of a retired row do nothing. The
+    // rest is a body of its own (`Self::let_go_over`), which a call of this one would carry to them.
+    #[inline(always)]
     fn entity_call_ended(&self, end: CallEnd) {
         self.call_ended(end, |tables, at| tables.release_entity_over(at));
     }
