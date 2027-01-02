@@ -1,0 +1,7 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1bw kind_name :: wz-session-core|src/lib.rs|inbound::kind_name_tests::a_kind_s_number_reads_back_as_that_kind_and_no_other_number_does" = ""
+"C1bw wz-analyze :: wz-analyze|src/lib.rs|tests::a_key_let_go_of_is_told_from_one_that_was_never_there" = ""

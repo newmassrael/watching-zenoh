@@ -1,0 +1,7 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1aa locator :: wz-session-core|src/lib.rs|locator::tests::an_address_is_read_as_every_door_reads_it" = ""
+"C1aa locator :: wz-session-core|src/lib.rs|locator::tests::an_endpoint_of_any_shape_refuses_a_retry_value_that_does_not_fit" = ""

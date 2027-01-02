@@ -1,0 +1,6 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1AM adminspace plugins :: wz-admin|src/lib.rs|adminspace::tests::plugins::a_plugins_own_plugins_are_listed_beside_it_and_nowhere_else" = ""
