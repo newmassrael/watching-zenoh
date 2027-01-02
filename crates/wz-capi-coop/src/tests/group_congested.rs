@@ -1168,7 +1168,7 @@ fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() 
 /// for no more waits meanwhile however long it is full, and the frame leaves once, as the room comes.
 /// The CONTROL is the put, held and not sent. Turned red by a held frame whose read looks at the
 /// socket again each millisecond (`StreamFlow::paced_due_us`, `GroupPump::due_us`).
-#[cfg(all(feature = "multicast-send-hold", wz_held_waits))]
+#[cfg(all(feature = "multicast-send-hold", wz_rooms_named))]
 #[test]
 fn a_held_frame_waits_for_the_groups_room_and_not_for_the_clock() {
     /// The waits of the room that came, and one in each bound of a read's wait of the time it is full.
@@ -1209,7 +1209,7 @@ fn a_held_frame_waits_for_the_groups_room_and_not_for_the_clock() {
 /// held frame first and leaves behind it: it asks for no more waits however long the socket is full.
 /// The CONTROLs are the first put, held and not sent, and both on the group after. Turned red by a put
 /// whose wait names no room of a group that holds (`Session::names_group`).
-#[cfg(all(feature = "multicast-send-hold", wz_held_waits))]
+#[cfg(all(feature = "multicast-send-hold", wz_rooms_named))]
 #[test]
 fn a_put_behind_a_held_frame_waits_for_the_groups_room_and_not_for_the_clock() {
     /// A few for the room that came and for the turn of the put.
