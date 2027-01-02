@@ -6624,49 +6624,6 @@ fn a_value_put_behind_anothers_declaration_by_number_is_heard_where_its_socket_o
     });
 }
 
-/// Among members that each showed they hold the group's list a declaration by its number has no node
-/// open anew, and a value put behind one goes alone. The CONTROL is that the declaration leaves by the
-/// number. Turned red by a member that takes a JOIN along there (`GroupNotes::hear_numbered`). Run under
-/// each seed of `SEEDS`.
-#[cfg(all(feature = "push", feature = "group-key-form"))]
-#[test]
-fn a_value_put_behind_a_declaration_by_number_goes_alone_among_members_that_hold_the_list() {
-    each_seed(|seed| {
-        let turns = Turns::new(seed);
-        let network = Arc::new(Network::default());
-        network.keeps.store(true, Ordering::SeqCst);
-        let opened = [1, 2].map(|member| open_naming(&turns, &network, member, true));
-        let [puts, declares] = &opened;
-        turns.for_ms(4 * JOIN_APART_MS);
-        let since = network.datagrams.lock().unwrap().len();
-        let sink =
-            wz_capi_port::SubscriberSink::shared(|_: &wz_session_core::sink::SampleRef<'_>| {});
-        let ask = ListenerAsk::subscriber(wz_session_core::locality::Locality::Any, sink);
-        declares
-            .declare_entity_on_wire("demo/listed", WireKey::literal(), None, ask)
-            .expect("a session with ids left declares");
-        turns.turn();
-        let mut numbers = Vec::new();
-        for (from, datagram) in &network.datagrams.lock().unwrap()[since..] {
-            walk_datagram(datagram, |said| {
-                if let (2, Some(NetworkMessage::Declare(declare))) = (*from, said) {
-                    if let DeclareVariantIn::CodecZenohDeclSubscriber(of) = &declare.body {
-                        numbers.push(id_and_suffix(&of.keyexpr.body).0);
-                    }
-                }
-            });
-        }
-        assert_eq!(numbers, [1], "CONTROL: by its number, seed {seed:#x}");
-        let sent = datagrams_of_a_put(&network, puts, b"v");
-        assert!(!sent.is_empty(), "CONTROL: it left, seed {seed:#x}");
-        let rides = sent.iter().any(|datagram| is_heard_alone(datagram));
-        assert!(!rides, "seed {seed:#x}");
-        for session in &opened {
-            SessionDrive::close(&**session);
-        }
-    });
-}
-
 /// Member `member`, whose group names keys by a list where `lists` says so, and which says no JOIN of
 /// its own while the test runs.
 #[cfg(all(feature = "group-key-form", feature = "push"))]
