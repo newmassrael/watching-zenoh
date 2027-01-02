@@ -585,7 +585,7 @@ fn a_put_routed_as_a_silence_past_the_lease_ends_reaches_the_member() {
     let (mut reads, mut wrong) = (0, Vec::new());
     loop {
         // The members met anew, and nothing under way.
-        bridge.turns.for_ms(5_000);
+        bridge.turns.for_ms(1_700);
         heard.lock().unwrap().clear();
         (bridge.client)
             .publish_on_wire_all(DOWN, &WireKey::literal(), b"1", &remote)

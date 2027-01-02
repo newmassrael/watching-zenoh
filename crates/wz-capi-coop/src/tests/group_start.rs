@@ -4100,7 +4100,7 @@ fn a_reply_leaves_at_whichever_read_of_the_clock_a_silence_past_the_lease_ends()
             sessions.iter().all(|of| of.group_member_zids().len() == 1)
         });
         // Nothing under way, and the get before this one over.
-        turns.for_ms(5_000);
+        turns.for_ms(1_700);
         let sent = network.datagrams.lock().unwrap().len();
         let mut opts = QueryOptions::get();
         opts.allowed_destination = Locality::Remote;
@@ -4111,7 +4111,7 @@ fn a_reply_leaves_at_whichever_read_of_the_clock_a_silence_past_the_lease_ends()
             ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
         );
         assert_eq!(issued, Ok(1), "CONTROL: {reads}");
-        let came = turns.turns_stalled(2, reads, 25_000);
+        let came = turns.turns_stalled(6, reads, 25_000);
         turns.for_ms(200);
         let said = said_since(&network, sent);
         if said.iter().filter(|said| *said == "reply").count() != 1 {
