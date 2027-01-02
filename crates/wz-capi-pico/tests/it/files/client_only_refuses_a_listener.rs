@@ -65,9 +65,9 @@ fn the_peer_mode_is_refused() {
 }
 
 /// The refusal is the role's and not the endpoint's: a client that is asked to dial a locator
-/// nothing listens on reaches the dial and fails there, with the open's own code and not the
-/// config's. The dial is one of the simulated world's streams. Turned red by a client's dial
-/// refused as a listener is, before it is made.
+/// nothing listens on reaches the dial, and its open is not refused: a session its program drives
+/// only begins the dial, and answers `Z_OK` with no link up. The dial is one of the simulated
+/// world's streams. Turned red by a client's dial refused as a listener is, before it is made.
 #[cfg(all(
     feature = "app-transport",
     feature = "time-base",
@@ -83,11 +83,11 @@ fn a_client_dial_is_not_refused_by_the_build() {
     let streams = Streams::new();
     let dialler = streams.next_session();
     // SAFETY: the config is this frame's own, which the open consumes.
-    let refused = unsafe {
+    let opened = unsafe {
         let mut config: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut config), Z_OK);
         let endpoint = [(Z_CONFIG_CONNECT_KEY, Streams::LOCATOR)];
-        streams.open_with(&world, &mut config, &endpoint).err()
+        streams.open_with(&world, &mut config, &endpoint)
     };
     let dials = streams.dials(dialler, Streams::LOCATOR);
     assert!(!dials.is_empty(), "the client dials");
@@ -95,6 +95,9 @@ fn a_client_dial_is_not_refused_by_the_build() {
         dials.iter().all(|dial| !dial.made),
         "CONTROL: nothing listens on the locator: {dials:?}"
     );
-    let refused = refused.expect("a dial nothing takes fails the open");
-    assert_ne!(refused, Z_EINVAL, "the open's own code, not the config's");
+    assert_eq!(
+        opened.as_ref().err(),
+        None,
+        "a client's dial is not refused by the build"
+    );
 }
