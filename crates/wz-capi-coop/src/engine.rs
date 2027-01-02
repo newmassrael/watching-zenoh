@@ -8900,6 +8900,10 @@ struct Fan<'s> {
     /// Where each face this pass finds no room on is put, which the pass's wait is for.
     #[cfg(wz_send_waits)]
     no_room: Option<&'s mut DroppedOn>,
+    /// Where each face whose link refused the put past its wait is put ([`LegFate::Refused`]), for its
+    /// passes to settle once they are over (`Session::lost_on`).
+    #[cfg(all(feature = "push", wz_send_waits, wz_counts_refused))]
+    refused: Option<&'s mut DroppedOn>,
     /// The name each face's send is made under (`Session::chain_sender`), zero for none.
     #[cfg(wz_send_waits)]
     sender: u64,
@@ -8925,6 +8929,8 @@ impl Fan<'_> {
             to: None,
             again: None,
             no_room: None,
+            #[cfg(wz_counts_refused)]
+            refused: None,
             sender: 0,
             wait: None,
         }
@@ -18665,7 +18671,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 .is_some()
     }
 
+    // Out of line: the walk of the faces' tokens would stand under the write of every kind's row.
     #[cfg(feature = "liveliness")]
+    #[inline(never)]
     fn walks_history(&self, handle: LivelinessSubscriberHandle) -> bool {
         #[cfg(feature = "liveliness-to-self")]
         if self.engine.config.liveliness_to_self.is_some() && !tables(&self.app).tokens().is_empty()
@@ -26389,7 +26397,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 Some(LegFate::Took | LegFate::TookNothing) => {}
                 #[cfg(feature = "push")]
-                Some(LegFate::Refused) => {}
+                Some(LegFate::Refused) =>
+                {
+                    #[cfg(all(wz_send_waits, wz_counts_refused))]
+                    if let Some(refused) = fan.refused.as_deref_mut() {
+                        refused.insert(at);
+                    }
+                }
                 None => leg.on_no_link(at),
             }
         }
@@ -26574,6 +26588,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let sender = self.chain_sender();
         let mut held = Some(held);
         let mut outcome = Ok(0);
+        #[cfg(all(feature = "push", wz_send_waits, wz_counts_refused))]
+        let mut refused = DroppedOn::none(to.as_of());
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let _send = match held.take() {
                 Some(send) => send,
@@ -26600,6 +26616,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 droppable: wait.droppable() && again.is_none(),
                 again,
                 no_room: Some(&mut *no_room),
+                #[cfg(all(feature = "push", wz_send_waits, wz_counts_refused))]
+                refused: Some(&mut refused),
                 sender,
                 wait: Some(wait),
             };
@@ -26616,7 +26634,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !no_room.is_empty() {
             leg.on_wait();
         }
-        self.until_room(
+        let sent = self.until_room(
             to.as_of(),
             wait,
             (made, no_room),
@@ -26629,7 +26647,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 Err(why)
             },
-        )
+        );
+        #[cfg(all(feature = "push", wz_send_waits, wz_counts_refused))]
+        self.lost_on(wait, &refused);
+        sent
     }
 
     /// Keep the get whose request `send` is standing, by a leg of the issue's own
@@ -26959,6 +26980,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     to: None,
                     again,
                     no_room: Some(&mut *no_room),
+                    #[cfg(all(feature = "push", wz_send_waits, wz_counts_refused))]
+                    refused: None,
                     sender,
                     wait: Some(wait),
                 };
@@ -31389,7 +31412,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         row: &LivelinessRow<Abi>,
         retired: bool,
-        sample: LivelinessSample<'_>,
+        // Where the walk keeps it: a copy would lie in the frame under every callback.
+        sample: &LivelinessSample<'_>,
         stood: bool,
     ) {
         #[cfg(not(feature = "advanced"))]
@@ -31405,11 +31429,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wz_capi_port::SessionApi::walk_column(
                 self,
                 route,
-                wz_capi_port::column::Entry::Token(&sample, stood),
+                wz_capi_port::column::Entry::Token(sample, stood),
             );
             return;
         }
-        row.sink.hand(sample);
+        row.sink.hand(*sample);
     }
 
     /// Tell the column the liveliness subscriber `row` is a side of, if it is one's, that the
@@ -31420,14 +31444,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         row: &LivelinessRow<Abi>,
         retired: bool,
-        sample: LivelinessSample<'_>,
+        sample: &LivelinessSample<'_>,
     ) {
         use wz_capi_port::PortLiveliness as _;
         if let (false, Some(route)) = (retired, row.sink.column_route()) {
             wz_capi_port::SessionApi::walk_column(
                 self,
                 route,
-                wz_capi_port::column::Entry::TokenMissed(&sample),
+                wz_capi_port::column::Entry::TokenMissed(sample),
             );
         }
     }
@@ -36447,12 +36471,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let count = link_came(core, place);
             let asked =
                 since.is_none_or(|since| count != 0 && !wz_capi_port::came_after(count, since));
-            heard = Some(if asked {
+            heard = heard.max(Some(if asked {
                 tables_mut(&mut core.app).heard_of_face(owner, at, LINK)
             } else {
                 FaceHeard::InPart
-            });
-            if heard != Some(FaceHeard::Whole) {
+            }));
+            if heard == Some(FaceHeard::InPart) {
                 break;
             }
         }
@@ -36462,7 +36486,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             for (row, member) in group.members() {
-                if heard.is_some_and(|heard| heard != FaceHeard::Whole) {
+                if heard == Some(FaceHeard::InPart) {
                     break;
                 }
                 if !names_node(member.zid.as_slice_apart(), node) {
@@ -36473,9 +36497,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     came.is_some_and(|came| !wz_capi_port::came_after(came, since))
                 });
                 let tag = group.node_tag(row).filter(|_| asked);
-                heard = Some(tag.map_or(FaceHeard::InPart, |tag| {
+                heard = heard.max(Some(tag.map_or(FaceHeard::InPart, |tag| {
                     tables_mut(&mut core.app).heard_of_face(owner, group.at(), tag)
-                }));
+                })));
             }
         }
         #[cfg(not(any(
@@ -36781,6 +36805,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the walk of the members reads once.
     #[cfg(all(
         test,
+        feature = "std",
         feature = "group",
         feature = "multicast-beside-unicast",
         any(

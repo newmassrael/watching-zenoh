@@ -825,15 +825,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     #[cfg(feature = "liveliness")]
                     Listener::Tokens(row) => match (open, &*walk) {
-                        (true, &Walk::Token(sample, _, stood)) => {
-                            self.tell_token(row, entity.retired(), sample, stood);
+                        (true, Walk::Token(sample, _, stood)) => {
+                            self.tell_token(row, entity.retired(), sample, *stood);
                         }
                         #[cfg(feature = "advanced")]
-                        (true, &Walk::TokenMissed(sample, _)) => {
+                        (true, Walk::TokenMissed(sample, _)) => {
                             self.tell_missed_token(row, entity.retired(), sample);
                         }
                         (true, Walk::History(history)) => {
-                            self.tell_token(row, entity.retired(), history.sample(), true);
+                            self.tell_token(row, entity.retired(), &history.sample(), true);
                         }
                         _ => {}
                     },

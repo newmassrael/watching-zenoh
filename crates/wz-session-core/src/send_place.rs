@@ -660,6 +660,24 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
         self.offer(wire, len, priority, reliable)
     }
 
+    /// [`Self::offer_kept`] of a batch the place `keeps` where the link has no room for it, and
+    /// [`Self::offer`] of any other.
+    #[cfg(any(feature = "transport-batching", wz_place_keeps))]
+    #[inline(always)]
+    fn offer_as(
+        &mut self,
+        wire: &W,
+        len: usize,
+        (priority, reliable): (Priority, bool),
+        keeps: bool,
+    ) -> PlaceOffer {
+        if keeps {
+            self.offer_kept(wire, len, priority, reliable)
+        } else {
+            self.offer(wire, len, priority, reliable)
+        }
+    }
+
     /// [`Self::offer_kept`] of a batch a window filled, which the link may leave in its ring for the
     /// batches behind it (`BoxedLinkDriver::ring_offer`). The default offers it as any batch.
     #[cfg(any(wz_link_parks, test))]
@@ -2260,13 +2278,14 @@ impl PlaceState {
             return offered;
         }
         #[cfg(any(feature = "transport-batching", wz_place_keeps))]
-        if keeps {
-            return io
-                .lend
-                .offer_kept(io.wire, self.len, lane.priority, lane.reliable);
-        }
-        io.lend
-            .offer(io.wire, self.len, lane.priority, lane.reliable)
+        let offered = io
+            .lend
+            .offer_as(io.wire, self.len, (lane.priority, lane.reliable), keeps);
+        #[cfg(not(any(feature = "transport-batching", wz_place_keeps)))]
+        let offered = io
+            .lend
+            .offer(io.wire, self.len, lane.priority, lane.reliable);
+        offered
     }
 
     /// Send the batch (@ `static z_result_t _z_transport_tx_flush_buffer(`): a socket with no

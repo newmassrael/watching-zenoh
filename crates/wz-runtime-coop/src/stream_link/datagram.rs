@@ -237,13 +237,10 @@ impl DatagramPeer {
         }
     }
 
-    /// The same part, of a link whose peer is a group (`Opening::of_group`).
+    /// State that the link's peer is a group (`Opening::of_group`).
     #[cfg(wz_group_links)]
-    pub(super) fn of_group(self) -> Self {
-        Self {
-            sends: SendsTo::Group,
-            ..self
-        }
+    pub(super) fn sends_to_group(&mut self) {
+        self.sends = SendsTo::Group;
     }
 
     /// Whether a send of the link waits for its socket's room: one of a link that keeps no datagram

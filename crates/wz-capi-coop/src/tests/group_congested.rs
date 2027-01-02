@@ -1164,6 +1164,86 @@ fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() 
     });
 }
 
+/// A frame a full group's link holds is offered again as the socket has room: the session's reads ask
+/// for no more waits meanwhile however long it is full, and the frame leaves once, as the room comes.
+/// The CONTROL is the put, held and not sent. Turned red by a held frame whose read looks at the
+/// socket again each millisecond (`StreamFlow::paced_due_us`, `GroupPump::due_us`).
+#[cfg(all(feature = "multicast-send-hold", wz_held_waits))]
+#[test]
+fn a_held_frame_waits_for_the_groups_room_and_not_for_the_clock() {
+    /// The waits of the room that came, and one in each bound of a read's wait of the time it is full.
+    const MOST_WAITS: usize = 10;
+    each_seed(|seed| {
+        for full_us in [FULL_FOR, 2 * FULL_FOR] {
+            let case = format!("seed {seed:#x}, full for {full_us} us");
+            let (sim, member) = open_holding(seed);
+            sim.spend_idle_waits();
+            let before = sim.sent_to_group(GROUP_AT);
+            let from_us = sim.clock().now_us();
+            sim.fill_group_for(GROUP_AT, full_us);
+            put_with(&sim, &member, CongestionControl::Block);
+            assert_eq!(sim.sent_to_group(GROUP_AT), before, "CONTROL {case}: held");
+            let _ = sim.take_waits();
+            // The time passes in the reads' own waits alone.
+            while sim.sent_to_group(GROUP_AT) == before
+                && sim.clock().now_us() < from_us + 2 * full_us
+            {
+                SessionDrive::read(&*member, false).expect("the session reads");
+            }
+            let asked = sim.take_waits();
+            let took_us = sim.clock().now_us() - from_us;
+            assert!(
+                (full_us..full_us + DROP_WAIT).contains(&took_us),
+                "{case}: sent after {took_us} us"
+            );
+            assert!(
+                asked.len() <= MOST_WAITS,
+                "{case}: waits asked for {asked:?} us"
+            );
+            SessionDrive::close(&*member);
+        }
+    });
+}
+
+/// A put that waits behind the frame a full group's link holds wakes as the socket has room, offers the
+/// held frame first and leaves behind it: it asks for no more waits however long the socket is full.
+/// The CONTROLs are the first put, held and not sent, and both on the group after. Turned red by a put
+/// whose wait names no room of a group that holds (`Session::names_group`).
+#[cfg(all(feature = "multicast-send-hold", wz_held_waits))]
+#[test]
+fn a_put_behind_a_held_frame_waits_for_the_groups_room_and_not_for_the_clock() {
+    /// A few for the room that came and for the turn of the put.
+    const MOST_WAITS: usize = 10;
+    each_seed(|seed| {
+        for full_us in [FULL_FOR, 2 * FULL_FOR] {
+            let case = format!("seed {seed:#x}, full for {full_us} us");
+            let (sim, member) = open_holding(seed);
+            sim.spend_idle_waits();
+            let before = sim.sent_to_group(GROUP_AT);
+            sim.fill_group_for(GROUP_AT, full_us);
+            put_with(&sim, &member, CongestionControl::Block);
+            assert_eq!(sim.sent_to_group(GROUP_AT), before, "CONTROL {case}: held");
+            let _ = sim.take_waits();
+            let took_us = put_with(&sim, &member, CongestionControl::Block);
+            let asked = sim.take_waits();
+            assert!(
+                (full_us..full_us + DROP_WAIT).contains(&took_us),
+                "{case}: taken after {took_us} us"
+            );
+            assert_eq!(
+                sim.sent_to_group(GROUP_AT),
+                before + 2,
+                "CONTROL {case}: both"
+            );
+            assert!(
+                asked.len() <= MOST_WAITS,
+                "{case}: waits asked for {asked:?} us"
+            );
+            SessionDrive::close(&*member);
+        }
+    });
+}
+
 /// Droppable gets that each leave by their own deadline spend one wait for the room of a full group
 /// between them: each waits what the one before it left of it, and once it is over the next get and the
 /// next droppable put are dropped at once. Turned red by a group's wait each get counts from its own
@@ -2249,13 +2329,14 @@ fn a_step_beside_a_holder_of_the_groups_place_reads_no_due_of_the_frame_kept() {
     });
 }
 
-/// Under the policy on, a step of the group's session that offers its held frame to a socket still
+/// Under the policy on, over a stack whose waits name no room of the group's, a step of the group's
+/// session that offers its held frame to a socket still
 /// full leaves the group's row due on the group's tick, armed by the tail of the step's walk, not
 /// at the next beacon a minute away. CONTROL: the socket takes nothing before the read or at it.
 /// Turned red by a walk's tail that arms the row at the session's own due alone
 /// (`GroupPump::due_us` leaving the held frame out), or by one that arms nothing
 /// (`Session::group_step`).
-#[cfg(feature = "multicast-send-hold")]
+#[cfg(all(feature = "multicast-send-hold", not(wz_held_waits)))]
 #[test]
 fn a_step_that_leaves_its_frame_held_keeps_the_groups_row_due_on_its_tick() {
     each_seed(|seed| {
