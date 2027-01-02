@@ -8431,11 +8431,15 @@ impl<
             return;
         }
         let row = self.slot.row();
+        #[cfg(feature = "liveliness")]
         let beside = if last & ASKED_TOKENS != 0 {
             row.tokens_ask(row.tokens_ask(last))
         } else {
             last
         };
+        // A build without tokens asks for none, so no ask for them went ahead.
+        #[cfg(not(feature = "liveliness"))]
+        let beside = last;
         if [row.keys_ask(last), beside].map(u64::from).contains(&id) {
             if let Some(table) = self.member_table() {
                 table.keys_told(sender);

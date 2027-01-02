@@ -7375,6 +7375,16 @@
 "wz-capi-coop:tests::world_group:::526fd415 group-host" = ""
 "wz-capi-coop:tests::world_group:::526fd415 multicast-beside-unicast" = ""
 "wz-capi-coop:tests::world_group:::526fd415 udp-listen" = ""
+"wz-capi-coop:tests::world_group:::caa03af3" = "wz-capi-coop|hook|tests::world_group::|"
+"wz-capi-coop:tests::world_group:::caa03af3 -default" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 app-transport" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 group-key-form" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 push" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 query" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 queryable" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 std" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 threads" = ""
 
 # And of a session that listens on nothing, whose one link stands beside its group: an advanced
 # subscriber knows it by the node it came as, and hears its answer with a member's still out.
