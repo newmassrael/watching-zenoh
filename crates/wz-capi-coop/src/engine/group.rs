@@ -5244,23 +5244,21 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// socket that opened between the two; in one datagram it is heard with it or both are not.
     #[cfg(feature = "group-key-form")]
     fn lays_join(&self, conduit: wz_session_core::transport_tx::Conduit) -> bool {
-        if !self.cells().awaits(JOIN_GOES_ALONG) {
+        let cells = self.cells();
+        // Taken ahead of what set it, and set behind that (`RowCells::note_number_heard`): a number heard
+        // meanwhile is taken here or leaves it set for the next message.
+        if cells.take_awaits(JOIN_GOES_ALONG) == 0 {
             return false;
         }
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
-        let naming = &self.cells().naming;
-        if naming.fetch_and(!NUMBER_HEARD, Ordering::SeqCst) & NUMBER_HEARD != 0 {
+        if cells.naming.fetch_and(!NUMBER_HEARD, Ordering::SeqCst) & NUMBER_HEARD != 0 {
             self.steps.answered.set(true);
             self.steps.answered_ms.set(now_ms as u32);
         }
         if !self.steps.answers_near(now_ms) {
-            self.cells().take_awaits(JOIN_GOES_ALONG);
-            // One heard meanwhile marked it ahead of this, and is taken by the next message.
-            if naming.load(Ordering::SeqCst) & NUMBER_HEARD != 0 {
-                self.cells().await_join(JOIN_GOES_ALONG);
-            }
             return false;
         }
+        cells.await_join(JOIN_GOES_ALONG);
         self.lay_join(conduit, false)
     }
 
