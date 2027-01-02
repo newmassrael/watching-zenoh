@@ -358,10 +358,16 @@ pub(super) struct SendWait {
 
 /// A count a wait keeps of its message's fragments or legs, in half a word: the wait lies in the frame of
 /// every message sent.
-#[cfg(any(wz_send_waits, all(wz_waits_find_lost, not(wz_dial_alone))))]
+#[cfg(all(
+    any(wz_send_waits, all(wz_waits_find_lost, not(wz_dial_alone))),
+    not(wz_one_link)
+))]
 struct Tally(core::cell::Cell<u32>);
 
-#[cfg(any(wz_send_waits, all(wz_waits_find_lost, not(wz_dial_alone))))]
+#[cfg(all(
+    any(wz_send_waits, all(wz_waits_find_lost, not(wz_dial_alone))),
+    not(wz_one_link)
+))]
 impl Tally {
     // A new one each time it is named, which no other wait counts in.
     #[allow(clippy::declare_interior_mutable_const)]
