@@ -4073,7 +4073,7 @@ fn a_reply_that_ends_a_silence_past_the_lease_goes_behind_the_tokens_its_node_ho
 ))]
 #[test]
 fn a_reply_leaves_at_whichever_read_of_the_clock_a_silence_past_the_lease_ends() {
-    use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+    use wz_capi_port::{GetOf, GetOrder, PeerLists, ReplyCallback};
     use wz_session_core::locality::Locality;
     use wz_session_core::query_options::QueryOptions;
     use wz_session_core::query_sink::{AnswerParts, QueryRef, ReplyOut};
