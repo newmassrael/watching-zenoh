@@ -3734,6 +3734,149 @@ fn a_member_that_was_silent_for_its_lease_joins_ahead_of_its_first_value() {
     });
 }
 
+/// What a node says first once its socket takes datagrams again, silent for longer than its lease at the
+/// address it had, so that the others let go of it, is the JOIN they know it anew by, the tokens it holds
+/// and then its first value: one its program puts before the node steps again, one a callback puts in
+/// that step, and one put behind it. The value is sent, heard once and counted lost nowhere. The
+/// CONTROLs are the node let go of, and a node that holds no token, whose value goes right behind the
+/// JOIN. Turned red by a JOIN that ends such a silence and has nothing wait for the tokens
+/// (`GroupTx::join_at_once`), or by a put that sends that JOIN and is dropped behind it
+/// (`GroupTx::settle_join`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+#[test]
+fn a_node_silent_past_its_lease_says_its_tokens_ahead_of_its_first_value() {
+    use wz_capi_port::{FanoutError, PeerLists, SubscriberSink};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::sink::SampleRef;
+
+    const LEASE_MS: u64 = 4_000;
+    const KEYS: [&str; 2] = ["demo/alive/1", "demo/alive/2"];
+    const VALUE: &str = "demo/value";
+    const TELLS: &str = "demo/tells";
+
+    /// Who ends the silence.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Ends {
+        Program,
+        Callback,
+        Step,
+    }
+
+    fn put(session: &WorldMember, key: &str, congestion: CongestionControl) -> Option<FanoutError> {
+        let options = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(congestion);
+        let sent = session.publish_on_wire_all(key, &WireKey::literal(), &[1], &options);
+        sent.err()
+    }
+    each_seed(|seed| {
+        let mut wrong = Vec::new();
+        for (ends, congestion, holds) in [Ends::Program, Ends::Callback, Ends::Step]
+            .into_iter()
+            .flat_map(|ends| {
+                [CongestionControl::Drop, CongestionControl::Block].map(|of| (ends, of))
+            })
+            .flat_map(|(ends, of)| [true, false].map(|holds| (ends, of, holds)))
+        {
+            let case = format!("{ends:?}, {congestion:?}, holds {holds}, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            turns.spend_idle_waits();
+            let network = Arc::new(Network::default());
+            let [stays, node] = [1, 2].map(|member| {
+                let mut config = member_config(member, GROUP);
+                config.groups[0].profile.join_interval_ms = LEASE_MS / 4;
+                config.groups[0].profile.lease_ms = LEASE_MS;
+                (turns.open(&network, member, config)).expect("the member joins")
+            });
+            let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let into = Arc::clone(&heard);
+            let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                into.lock().unwrap().extend_from_slice(sample.payload);
+            });
+            let ask = ListenerAsk::subscriber(Locality::Any, sink);
+            (stays.declare_entity_on_wire(VALUE, WireKey::literal(), None, ask))
+                .expect("a session with ids left declares");
+            let answered: Arc<Mutex<Option<Option<FanoutError>>>> = Arc::default();
+            let (told, session) = (Arc::clone(&answered), EngineHold::downgrade(&node));
+            let sink = SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                let node = session.upgrade().expect("it is open");
+                *told.lock().unwrap() = Some(put(&node, VALUE, congestion));
+            });
+            let ask = ListenerAsk::subscriber(Locality::Any, sink);
+            (node.declare_entity_on_wire(TELLS, WireKey::literal(), None, ask))
+                .expect("a session with ids left declares");
+            for key in KEYS.iter().filter(|_| holds) {
+                says(&node, key);
+            }
+            turns.until("the members to meet", || {
+                stays.group_member_zids().len() == 1 && node.group_member_zids().len() == 1
+            });
+            turns.for_ms(OPENING_MS);
+
+            network.full.lock().unwrap().push(2);
+            turns.for_ms(2 * LEASE_MS);
+            assert!(stays.group_member_zids().is_empty(), "CONTROL: {case}");
+            if ends == Ends::Callback {
+                assert_eq!(
+                    put(&stays, TELLS, CongestionControl::Block),
+                    None,
+                    "CONTROL"
+                );
+            }
+            let sent = network.datagrams.lock().unwrap().len();
+            #[cfg(feature = "link-facts")]
+            let lost = lost_by(&node);
+            network.full.lock().unwrap().clear();
+            network.writable(2);
+            let answer = match ends {
+                Ends::Program => put(&node, VALUE, congestion),
+                Ends::Callback => {
+                    turns.turn();
+                    answered.lock().unwrap().take().expect("CONTROL: it ran")
+                }
+                Ends::Step => {
+                    turns.turn();
+                    put(&node, VALUE, congestion)
+                }
+            };
+            turns.for_ms(LEASE_MS / 2);
+
+            let said = said_since(&network, sent);
+            let value = said.iter().position(|said| said == "value");
+            let ahead = said[..value.unwrap_or(said.len())].iter();
+            let held = KEYS.into_iter().filter(|_| holds);
+            let ordered = said.first().is_some_and(|said| said == "join")
+                && ahead
+                    .map(String::as_str)
+                    .filter(|said| *said != "join")
+                    .eq(held);
+            #[cfg(feature = "link-facts")]
+            let lost = lost_by(&node) - lost;
+            #[cfg(not(feature = "link-facts"))]
+            let lost = 0;
+            let heard = heard.lock().unwrap().clone();
+            if !ordered || answer.is_some() || heard != [1] || lost != 0 {
+                wrong.push(format!(
+                    "{said:?}, answered {answer:?}, heard {heard:?}, lost {lost}: {case}"
+                ));
+            }
+            for session in [stays, node] {
+                SessionDrive::close(&*session);
+            }
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    });
+}
+
 /// A zenoh-pico node that lost what it opened with: its frames name an address no session knows.
 #[cfg(all(feature = "connectivity", feature = "query", feature = "queryable"))]
 struct Unmet {
