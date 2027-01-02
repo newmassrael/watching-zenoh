@@ -189,7 +189,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut wait = LinksWait::begun_at(began_us, within_us);
         // A thread that waits for no room has none come by waiting here.
         #[cfg(wz_windows_wait)]
-        let waits = !self.waits_for_no_room();
+        let waits = !self.waits_for_no_room_rarely();
         #[cfg(not(wz_windows_wait))]
         let waits = true;
         let mut step = Some(BatchStep::Stop);

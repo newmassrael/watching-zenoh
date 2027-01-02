@@ -34315,7 +34315,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Late, as a put its link took in part is there.
         #[cfg(wz_room_asks)]
-        if self.waits_for_no_room() {
+        if self.waits_for_no_room_rarely() {
             return Some(true);
         }
         let Some(until) = until_us.or_else(|| self.written_until_us()) else {
@@ -34562,7 +34562,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             // Late, as a put its link took in part is there.
             #[cfg(wz_room_asks)]
-            if self.waits_for_no_room() {
+            if self.waits_for_no_room_rarely() {
                 return true;
             }
             let left_us = until_us.saturating_sub(now_us);

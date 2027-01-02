@@ -5742,7 +5742,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_write_reports)]
         let left_waiting = |no_room: &DroppedOn, spent: bool| {
             if let Some(report) = legs.report {
-                report.left_waiting(no_room, spent || self.waits_for_no_room());
+                report.left_waiting(no_room, spent || self.waits_for_no_room_rarely());
             }
         };
         #[cfg(wz_write_reports)]
