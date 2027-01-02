@@ -501,6 +501,7 @@ fn a_dial_of_an_expired_certificate_is_refused() {
 /// its dial refuses it, with nothing left there to let go of. The CONTROL is the same material
 /// made by value. Turned red by a value made in place that carries other halves, or an endpoint's
 /// refusal lost on the way there.
+#[cfg(feature = "tls-mbedtls")]
 #[test]
 fn a_channel_made_in_place_is_the_one_made_by_value() {
     use crate::tls::{own_keys, MbedTls};
