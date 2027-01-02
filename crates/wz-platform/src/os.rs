@@ -516,15 +516,13 @@ mod kernel {
         /// The contract names no take with a time: the mutex is tried again after each millisecond
         /// of sleep, in which its holder runs.
         fn try_lock_for(&self, wait_ns: u64) -> bool {
-            let mut left_ms = wait_ns.div_ceil(1_000_000);
-            while !self.try_lock() {
-                if left_ms == 0 {
-                    return false;
+            for _ in 0..wait_ns.div_ceil(1_000_000) {
+                if self.try_lock() {
+                    return true;
                 }
-                left_ms -= 1;
                 sleep_ms(1);
             }
-            true
+            self.try_lock()
         }
 
         #[inline]

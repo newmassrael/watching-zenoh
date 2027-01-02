@@ -276,7 +276,7 @@ extern "C" fn wz_os_sleep_ms(ms: u32) {
 #[cfg(test)]
 mod tests {
     use crate::os::{
-        mutex_in, mutex_place_in, spawn, KernelLock, Mutex, StaticCondvar, StaticMutex,
+        mutex_in, mutex_place_in, sleep_ms, spawn, KernelLock, Mutex, StaticCondvar, StaticMutex,
     };
     use core::mem::MaybeUninit;
     use core::ptr::NonNull;
@@ -284,6 +284,8 @@ mod tests {
 
     static RAISED: StaticMutex<bool> = StaticMutex::new(false);
     static TOLD: StaticCondvar = StaticCondvar::new();
+    static TOOK: StaticMutex<bool> = StaticMutex::new(false);
+    static TAKEN: StaticCondvar = StaticCondvar::new();
 
     /// The kernel arm over the stand-in: a held mutex refuses a try, a wait no one notifies runs
     /// out, and a thread the arm spawns takes the mutex the waiter let go, wakes it and is joined.
@@ -340,6 +342,40 @@ mod tests {
         const _: () = assert!(<KernelLock as RawMutex>::WAITS);
         // SAFETY: made in `place`, dropped once, there.
         unsafe { place.assume_init_drop() };
+    }
+
+    /// The kernel names no take with a time, so the arm tries again between sleeps: a held mutex is
+    /// refused once the time ran out, with or without any, a free one is given for no time, and one let
+    /// go while a take waits is given to it. Turned red by a take that tries once, or by one that does
+    /// not try where it has no time.
+    #[test]
+    fn a_kernel_lock_is_taken_within_a_time_once_it_is_let_go() {
+        static HELD: StaticMutex<bool> = StaticMutex::new(false);
+        let mutex = HELD.get();
+        let guard = mutex.lock();
+        assert!(mutex.try_lock_for(0).is_none(), "held, no time");
+        assert!(mutex.try_lock_for(1_000_000).is_none(), "the time ran out");
+        drop(guard);
+        let free = mutex.try_lock_for(0);
+        assert!(free.is_some(), "free, no time");
+        drop(free);
+        let (thread, _id) = spawn(|| {
+            let mut held = HELD.get().lock();
+            *TOOK.get().lock() = true;
+            TAKEN.get().notify_all();
+            sleep_ms(2);
+            *held = true;
+        })
+        .expect("the stand-in starts a thread");
+        let mut took = TOOK.get().lock();
+        while !*took {
+            took = TAKEN.get().wait(took);
+        }
+        drop(took);
+        let taken = mutex.try_lock_for(u64::MAX);
+        assert_eq!(taken.as_deref(), Some(&true), "behind its holder");
+        drop(taken);
+        thread.join();
     }
 
     /// A kernel mutex made in two steps (`mutex_place_in`) is made before its value is written, and
