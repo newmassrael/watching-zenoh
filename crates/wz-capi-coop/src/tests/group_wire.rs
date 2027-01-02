@@ -62,7 +62,7 @@ pub(super) fn beacon_under(params: &MulticastParams) -> Vec<u8> {
 /// ends it with.
 #[cfg(all(
     feature = "liveliness",
-    any(feature = "threads", feature = "multicast-beside-unicast")
+    any(feature = "multicast-beside-unicast", feature = "threads")
 ))]
 pub(super) fn beacon_at(member: u8, next: u8) -> Vec<u8> {
     let mut join = beacon(member);
