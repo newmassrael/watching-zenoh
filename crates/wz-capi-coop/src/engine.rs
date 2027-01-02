@@ -19455,7 +19455,7 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 #[inline(never)]
 fn say_left_behind(left: wz_session_core::link::NeverLeft, closed: bool) {
     let left = wz_session_core::link::CloseLeft {
-        never_left: left.messages,
+        never_left: left.messages.into(),
         of: "messages",
         bytes: left.bytes,
         session_closed: closed,
@@ -37137,6 +37137,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             unread_key_dropped: engine.unread_key_dropped,
             frames_missed: engine.frames_missed,
             frames_refused: engine.frames_refused,
+            bytes_unacknowledged: engine.transport.links.bytes_unacknowledged(),
             ..wz_capi_port::SessionCounts::NONE_KEPT
         };
         #[cfg(feature = "transport-stats")]

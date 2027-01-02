@@ -850,9 +850,11 @@ impl StreamSocket for WindowsTcpSocket {
 
     // What the stack sent less what of it is on its way, and less the probes of a shut window, which the
     // stack counts sent though the peer takes none. What is held is read off the stack's own count: more
-    // than is left would name a count the peer never comes to.
+    // than is left would name a count the peer never comes to. None of a connection that is gone, as its
+    // end by a reset leaves what was on its way among what the peer's stack took.
     fn peer_counts(&self) -> Option<wz_runtime_coop::session_drive::PeerCounts> {
-        tcp_info(self.socket).map(|info| {
+        let info = tcp_info(self.socket).filter(|info| info.State != ws::TCPSTATE_CLOSED);
+        info.map(|info| {
             let sent = (info.BytesOut as u32).wrapping_sub(info.BytesInFlight);
             let held = self.handed.load(Ordering::Relaxed).wrapping_sub(sent);
             wz_runtime_coop::session_drive::PeerCounts {

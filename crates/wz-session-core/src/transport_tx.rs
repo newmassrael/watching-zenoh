@@ -1420,7 +1420,7 @@ impl<R: SessionRuntime> LinkTx<R> {
             counted
         });
         crate::link::NeverLeft {
-            messages,
+            messages: u32::try_from(messages).unwrap_or(u32::MAX),
             bytes,
             unacknowledged,
         }
