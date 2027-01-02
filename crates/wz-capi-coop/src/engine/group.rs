@@ -5122,7 +5122,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         message: &OutboundMessage<'_>,
         ask: RoomAsk,
     ) -> Result<(RoomAsk, bool), PushOutcome> {
+        let goes = self.join_if_awaited() || self.keeps_a_chain();
         // Neither sent nor counted: a put whose wait is spent is offered once more, and one laid stays so.
+        // Asked behind the JOIN, which may be the one the tokens go behind.
         #[cfg(wz_group_tokens_first)]
         if ask == RoomAsk::Spent
             && message.told == wz_session_core::transport_tx::LossAnswer::ByPolicy
@@ -5130,7 +5132,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         {
             return Err(self.actions.refuse_message(message, RoomAsk::Tries));
         }
-        let goes = self.join_if_awaited() || self.keeps_a_chain();
         let offered = goes.then_some(ask);
         #[cfg(any(wz_told_at_once, wz_one_send_place, wz_send_lock))]
         let offered = offered.or_else(|| {
@@ -6063,7 +6064,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// those behind one that ends a silence by which the members may have let go of this node.
     ///
     /// What is sent behind one the members know this node anew by waits for the tokens the session holds
-    /// ([`Self::tokens_go_first`]).
+    /// ([`Self::tokens_go_first`]), and so behind one that ends such a silence.
     fn join_at_once(&self) -> bool {
         let marks = self.cells().for_room.load(Ordering::Relaxed);
         let ends_former = marks & BEGUN == 0 && !self.facts().new_port;
@@ -6109,8 +6110,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             self.steps.answered_ms.set(now_ms as u32);
         }
         #[cfg(wz_group_tokens_first)]
+        // A message may end the silence, and holds no lock to ask by whether the session has any.
         let tokens_first = self.cells().has_tokens_mark(TOKENS_FIRST)
-            && self.cells().set_tokens_mark(TOKENS_FIRST, false);
+            && self.cells().set_tokens_mark(TOKENS_FIRST, false)
+            || silent;
         if ends_former {
             let _ = self.join_or_owe();
         }
