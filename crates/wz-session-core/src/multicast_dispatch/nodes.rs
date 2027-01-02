@@ -17,9 +17,43 @@ use crate::group_member::{
     GroupMemberWordEndRef, GroupMemberWordTokenRef,
 };
 use crate::member_duty::{Duty, NodeDuties};
+#[cfg(wz_group_counts_loss)]
+use crate::member_life::one_count;
 use crate::member_life::{judge_frame, judge_join, Held, Judged, MemberLife, Numbers, SaidLife};
 use crate::member_node::{MemberNode, NodeEvent, WAIT_MOST_MS};
 use core::cell::Cell;
+
+/// The row whose seat a row's node has, and whether the numbers the row holds are of a life of the node
+/// before the one it was met in since, at another address.
+#[derive(Clone, Copy)]
+pub(super) struct Home(u16);
+
+impl Home {
+    /// Past every row's number ([`short`]). No bit of a build that counts no loss, which asks it of none.
+    const FORMER: u16 = if cfg!(wz_group_counts_loss) {
+        1 << 15
+    } else {
+        0
+    };
+
+    pub(super) fn of(row: usize) -> Self {
+        Self(short(row) & !Self::FORMER)
+    }
+
+    fn row(self) -> usize {
+        usize::from(self.0 & !Self::FORMER)
+    }
+
+    #[cfg(wz_group_counts_loss)]
+    fn is_former(self) -> bool {
+        self.0 & Self::FORMER != 0
+    }
+
+    #[cfg(wz_group_counts_loss)]
+    fn goes_former(&mut self) {
+        self.0 |= Self::FORMER;
+    }
+}
 
 /// Whether a member stands at the address of a row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,18 +69,34 @@ pub(super) enum Ear {
 
 /// The room of a row for one node, which need not be the one whose address the row is.
 pub(super) struct NodeSeat {
-    /// A node has it.
-    taken: bool,
+    /// Whether a node has it ([`Self::TAKEN`]), and what lies in the room of `was` ([`Self::holds`]).
+    marks: Cell<u8>,
+    /// The low bits of how many nodes the session had come to reach as this one came, or began another life,
+    /// last ([`MulticastDispatcher::met_at`]).
+    #[cfg(feature = "sample-link-peer")]
+    met: Cell<u8>,
     /// The row of the address it was met at last. It stands where any of the node's does.
     last: Cell<u16>,
     /// The numbers held at that address before the JOIN that has yet to be gone on from
-    /// ([`Held::was`]). Of no meaning but where they are held ([`Self::was`]).
+    /// ([`Held::was`]). Of no meaning but where they are held ([`Self::was`]), but for the room they
+    /// leave meanwhile ([`InWas::Stranger`]).
     was: Cell<Numbers>,
-    holds_was: Cell<bool>,
     /// What it ended of the asks the group was made last ([`TurnEnds`]).
     ended: TurnEnds,
     standing: Standing,
     node: MemberNode,
+}
+
+/// What lies in the room of a seat for the numbers held before a JOIN ([`NodeSeat::was`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InWas {
+    Nothing,
+    Held,
+    /// Of no node of the table, whoever has the seat: how many numbers came from an address no node is
+    /// known at and were not read, and which address, as the table's links find it. One that gives way to
+    /// the numbers goes to another seat, and is lost where each holds numbers or a note.
+    #[cfg(wz_group_counts_loss)]
+    Stranger,
 }
 
 /// What a node ended of its answers to the asks of a group's last turn. It answers in the order it is asked,
@@ -170,24 +220,90 @@ impl Standing {
 }
 
 impl NodeSeat {
+    /// A node has it.
+    const TAKEN: u8 = 1;
+    /// [`InWas::Held`].
+    const HELD: u8 = 1 << 1;
+    /// [`InWas::Stranger`].
+    #[cfg(wz_group_counts_loss)]
+    const STRANGER: u8 = 1 << 2;
+    /// The marks that say what lies in the room of `was`.
+    #[cfg(wz_group_counts_loss)]
+    const IN_WAS: u8 = Self::HELD | Self::STRANGER;
+    #[cfg(not(wz_group_counts_loss))]
+    const IN_WAS: u8 = Self::HELD;
+
     pub(super) fn free() -> Self {
         Self {
-            taken: false,
+            marks: Cell::new(0),
+            #[cfg(feature = "sample-link-peer")]
+            met: Cell::new(0),
             last: Cell::new(0),
             was: Cell::new(Numbers {
                 heard: 0,
                 stated: 0,
             }),
-            holds_was: Cell::new(false),
             ended: TurnEnds::none(),
             standing: Standing::none(),
             node: MemberNode::new(),
         }
     }
 
+    fn has(&self, mark: u8) -> bool {
+        self.marks.get() & mark != 0
+    }
+
+    fn set(&self, mark: u8, so: bool) {
+        let others = self.marks.get() & !mark;
+        self.marks.set(if so { others | mark } else { others });
+    }
+
+    fn taken(&self) -> bool {
+        self.has(Self::TAKEN)
+    }
+
+    /// What lies in the room of `was`.
+    fn holds(&self) -> InWas {
+        #[cfg(wz_group_counts_loss)]
+        if self.has(Self::STRANGER) {
+            return InWas::Stranger;
+        }
+        if self.has(Self::HELD) {
+            InWas::Held
+        } else {
+            InWas::Nothing
+        }
+    }
+
+    fn lays(&self, held: InWas) {
+        let mark = match held {
+            InWas::Nothing => 0,
+            InWas::Held => Self::HELD,
+            #[cfg(wz_group_counts_loss)]
+            InWas::Stranger => Self::STRANGER,
+        };
+        self.marks.set(self.marks.get() & !Self::IN_WAS | mark);
+    }
+
     /// The numbers held before a JOIN that has yet to be gone on from, `None` where there is no such JOIN.
     fn was(&self) -> Option<Numbers> {
-        self.holds_was.get().then(|| self.was.get())
+        (self.holds() == InWas::Held).then(|| self.was.get())
+    }
+
+    /// The address noted here, and how many numbers came from it ([`InWas::Stranger`]).
+    #[cfg(wz_group_counts_loss)]
+    fn stranger(&self) -> Option<(u32, u32)> {
+        let Numbers { heard, stated } = self.was.get();
+        (self.holds() == InWas::Stranger).then(|| (stated, sn::to_wire(heard) as u32))
+    }
+
+    #[cfg(wz_group_counts_loss)]
+    fn notes(&self, (at, numbers): (u32, u32)) {
+        self.lays(InWas::Stranger);
+        self.was.set(Numbers {
+            heard: sn::from_wire(numbers.into()),
+            stated: at,
+        });
     }
 
     /// The lines of the node held in doubt end at `ends_ms`, where a lease of its is known.
@@ -197,10 +313,16 @@ impl NodeSeat {
         }
     }
 
+    /// Hold `was`, in the place of a stranger's note (`MulticastDispatcher::holds_was`).
     fn hold_was(&self, was: Option<Numbers>) {
-        self.holds_was.set(was.is_some());
-        if let Some(was) = was {
-            self.was.set(was);
+        match was {
+            Some(was) => {
+                self.lays(InWas::Held);
+                self.was.set(was);
+            }
+            #[cfg(wz_group_counts_loss)]
+            None if self.holds() == InWas::Stranger => {}
+            None => self.lays(InWas::Nothing),
         }
     }
 }
@@ -269,6 +391,20 @@ fn is_here(sender: u64) -> bool {
     sender & crate::wire_id::MET_ELSEWHERE_SINCE == 0
 }
 
+/// How many nodes a session had come to reach as one of them came, by `low`, the low bits of that count, and
+/// `nodes`, those it came to by now: never zero. One that came before the last 256 is taken for one that came
+/// later than it did, and none for one that came before: what is asked of a node once each time it came is
+/// asked of that one once more at most for each 256 that come, and is never left unasked.
+pub const fn count_it_came_by(low: u8, nodes: u32) -> u32 {
+    let since = (nodes as u8).wrapping_sub(low);
+    let count = nodes.wrapping_sub(since as u32);
+    if count == 0 {
+        1
+    } else {
+        count
+    }
+}
+
 /// A row's number in the 16 bits a row names another by.
 fn short(row: usize) -> u16 {
     u16::try_from(row).unwrap_or(u16::MAX)
@@ -296,7 +432,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     fn seat(&self, home: usize) -> Option<&NodeSeat> {
         (self.peers.get(home))
             .map(|row| &row.seat)
-            .filter(|seat| seat.taken)
+            .filter(|seat| seat.taken())
     }
 
     /// The seat of the node whose address row `row` is.
@@ -307,14 +443,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// Which seat that is.
     pub(super) fn home_at(&self, row: usize) -> Option<usize> {
         let slot = self.peers.get(row).filter(|slot| slot.src.is_some())?;
-        Some(usize::from(slot.home))
+        Some(slot.home.row())
     }
 
     /// The seat of the node `zid`; `None` of one no row knows of.
     fn home_of(&self, zid: &SessionZid) -> Option<usize> {
         let mut rows = self.peers.iter();
         let its = |slot: &&PeerSlot<W>| slot.src.is_some() && slot.rx.zid() == Some(zid);
-        rows.find(its).map(|slot| usize::from(slot.home))
+        rows.find(its).map(|slot| slot.home.row())
     }
 
     /// The rows of the addresses of the node of seat `home`, whether it stands at them or did.
@@ -330,7 +466,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// The first of those rows from row `from` on. Out of line, as each walk of them is its caller's.
     #[inline(never)]
     fn next_of(&self, home: usize, from: usize) -> Option<usize> {
-        let its = |slot: &PeerSlot<W>| slot.src.is_some() && usize::from(slot.home) == home;
+        let its = |slot: &PeerSlot<W>| slot.src.is_some() && slot.home.row() == home;
         let mut rows = from..self.peers.len();
         rows.find(|row| self.peers.get(*row).is_some_and(its))
     }
@@ -370,6 +506,33 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn row_tagged(&self, sender: u64) -> Option<usize> {
         let seat = self.seat(self.home_tagged(sender)?)?;
         Some(usize::from(seat.last.get()))
+    }
+
+    /// The node of the tag `sender` came, or began another life, as the last of the `nodes` the session came
+    /// to reach ([`Self::met_at`]).
+    pub fn meets(&self, sender: u64, nodes: u32) {
+        #[cfg(feature = "sample-link-peer")]
+        if let Some(seat) = self.home_tagged(sender).and_then(|home| self.seat(home)) {
+            seat.met.set(nodes as u8);
+        }
+        #[cfg(not(feature = "sample-link-peer"))]
+        let _ = (sender, nodes);
+    }
+
+    /// How many nodes the session had come to reach as the node of the tag `sender` came last, of the
+    /// `nodes` it came to by now ([`count_it_came_by`]). Noted where a sample says who sent it alone
+    /// (`sample-link-peer`).
+    pub fn met_at(&self, sender: u64, nodes: u32) -> Option<u32> {
+        #[cfg(feature = "sample-link-peer")]
+        {
+            let seat = self.seat(self.home_tagged(sender)?)?;
+            Some(count_it_came_by(seat.met.get(), nodes))
+        }
+        #[cfg(not(feature = "sample-link-peer"))]
+        {
+            let _ = (sender, nodes);
+            None
+        }
     }
 
     /// When a datagram of the node of the tag `sender` came last, at whichever address: the time of the
@@ -416,7 +579,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         };
         // By the node: the address one left stands for its lease.
         let node_heard = |slot: &PeerSlot<W>| {
-            let mut rows = self.rows_of(usize::from(slot.home));
+            let mut rows = self.rows_of(slot.home.row());
             rows.any(|(_, slot)| heard(slot))
         };
         let silent = |slot: &PeerSlot<W>| slot.stands() && !node_heard(slot);
@@ -546,14 +709,20 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// A free seat for a node about to be met in row `own`: that row's, or the first of no node. There is
     /// one: each node has one row's, and no address of one lies in `own`.
     fn seats(&mut self, own: usize) -> usize {
-        let free = |row: &usize| self.peers.get(*row).is_some_and(|slot| !slot.seat.taken);
+        let free = |row: &usize| self.peers.get(*row).is_some_and(|slot| !slot.seat.taken());
         let mut rows = core::iter::once(own).chain(0..self.peers.len());
         let home = rows.find(free).unwrap_or(own);
         if let Some(slot) = self.peers.get_mut(home) {
             let lent = slot.seat.standing.is_lent();
+            #[cfg(wz_group_counts_loss)]
+            let noted = slot.seat.stranger();
             slot.seat = NodeSeat::free();
             slot.seat.standing.lends(lent);
-            slot.seat.taken = true;
+            #[cfg(wz_group_counts_loss)]
+            if let Some(noted) = noted {
+                slot.seat.notes(noted);
+            }
+            slot.seat.set(NodeSeat::TAKEN, true);
             slot.seat.last.set(short(own));
         }
         home
@@ -620,8 +789,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 self.empties(row);
             }
         }
-        if let Some(slot) = self.peers.get_mut(home) {
-            slot.seat.taken = false;
+        if let Some(slot) = self.peers.get(home) {
+            slot.seat.set(NodeSeat::TAKEN, false);
         }
     }
 
@@ -643,8 +812,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         for row in 0..self.peers.len() {
             self.empties(row);
             if let Some(slot) = self.peers.get_mut(row) {
-                slot.seat.taken = false;
+                slot.seat.set(NodeSeat::TAKEN, false);
                 slot.seat.standing = Standing::none();
+                #[cfg(wz_group_counts_loss)]
+                slot.seat.lays(InWas::Nothing);
             }
         }
         self.by_src.cleared();
@@ -701,7 +872,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let keeps = |at: usize, slot: &PeerSlot<W>| {
             if slot.src.is_none() {
                 0
-            } else if home == Some(usize::from(slot.home)) || !self.is_met_last(at) {
+            } else if home == Some(slot.home.row()) || !self.is_met_last(at) {
                 1
             } else if !slot.rx.is_kept(now_ms) {
                 2
@@ -766,6 +937,150 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         goes_on(life) || (life != MemberLife::Before && goes_on(was))
     }
 
+    /// Whether the JOIN `heard`, which states `sent` next, goes on in the life its node was met in by the
+    /// numbers held at the address of row `row`: that of the JOIN where the node is known `here`, else the
+    /// one it was met at last, which is what a new address of a node says its life by.
+    #[cfg(wz_group_counts_loss)]
+    pub(super) fn is_of_life(
+        &self,
+        (row, here): (usize, bool),
+        heard: &HeardJoin,
+        sent: sn::Sn,
+        ring: sn::Sn,
+    ) -> bool {
+        // One further on than a life is known to go passed over what lies between, or is of another.
+        let ahead = self
+            .standing_at(row)
+            .filter(|_| here)
+            .is_some_and(|slot| !slot.rx.gates().numbers_anew(sent) && heard.life.is_none());
+        ahead || self.goes_on(row, heard, sent, ring)
+    }
+
+    /// The row of the address the node `zid` was met at last; `None` of one no row knows of.
+    #[cfg(wz_group_counts_loss)]
+    pub(super) fn met_last_at(&self, zid: &SessionZid) -> Option<usize> {
+        let seat = self.seat(self.home_of(zid)?)?;
+        Some(usize::from(seat.last.get()))
+    }
+
+    /// How many numbers a JOIN that states these next ones passes over that no address of the node of row
+    /// `known` heard, of those that count by one run of numbers in the life it is in: that of the JOIN,
+    /// `here`, among them whatever it holds.
+    #[cfg(wz_group_counts_loss)]
+    pub(super) fn missed_by_all(
+        &self,
+        known: usize,
+        here: Option<usize>,
+        (baseline, qos_next_sns): (
+            &JoinBaseline,
+            Option<&[sn::MulticastRxPair; crate::qos::Priority::NUM]>,
+        ),
+    ) -> u32 {
+        let Some(home) = self.home_at(known) else {
+            return 0;
+        };
+        let sent = next_reliable(baseline, qos_next_sns);
+        let ring = sn::mask_from_res(baseline.sn_res);
+        let counts = |slot: &PeerSlot<W>| {
+            let heard = slot.rx.gates().last_reliable();
+            !slot.home.is_former() && heard.is_some_and(|heard| one_count(ring, sent, heard))
+        };
+        let gates = || {
+            (self.rows_of(home))
+                .filter(|(at, slot)| here == Some(*at) || counts(slot))
+                .map(|(_, slot)| slot.rx.gates())
+        };
+        let stated = sn::MulticastRxPair {
+            reliable: sn::from_wire(baseline.next_sn_reliable),
+            best_effort: sn::from_wire(baseline.next_sn_best_effort),
+        };
+        sn::RxConduitWords::passed_over(gates, ring, stated, qos_next_sns)
+    }
+
+    /// Whether the member of row `row` was heard at another address to say some of the numbers a JOIN that
+    /// states these next ones passes over there: no frame behind it tells those from the lost.
+    #[cfg(wz_group_counts_loss)]
+    pub(super) fn heard_beside(
+        &self,
+        row: usize,
+        states: (
+            &JoinBaseline,
+            Option<&[sn::MulticastRxPair; crate::qos::Priority::NUM]>,
+        ),
+    ) -> bool {
+        let (baseline, qos_next_sns) = states;
+        let Some(slot) = self.peers.get(row) else {
+            return false;
+        };
+        let stated = sn::MulticastRxPair {
+            reliable: sn::from_wire(baseline.next_sn_reliable),
+            best_effort: sn::from_wire(baseline.next_sn_best_effort),
+        };
+        let ring = sn::mask_from_res(baseline.sn_res);
+        let own = || core::iter::once(slot.rx.gates());
+        sn::RxConduitWords::passed_over(own, ring, stated, qos_next_sns)
+            > self.missed_by_all(row, Some(row), states)
+    }
+
+    /// Note that `numbers` came from `at`, what the table's links make of an address no node is known at,
+    /// and were not read: beside those noted from there before, else where a seat holds neither numbers
+    /// nor a note, else in the place of another note.
+    #[cfg(wz_group_counts_loss)]
+    pub(super) fn notes_stranger(&self, at: u32, numbers: u32) {
+        let seats = || self.peers.iter().map(|slot| &slot.seat);
+        let held = self.stranger_numbers(at);
+        let found = seats()
+            .find(|seat| seat.stranger().is_some_and(|(of, _)| of == at))
+            .or_else(|| seats().find(|seat| !seat.taken() && seat.holds() == InWas::Held))
+            .or_else(|| seats().find(|seat| seat.holds() == InWas::Nothing))
+            .or_else(|| seats().find(|seat| seat.holds() == InWas::Stranger));
+        if let Some(seat) = found {
+            seat.notes((at, held.saturating_add(numbers)));
+        }
+    }
+
+    /// How many numbers are noted from `at` ([`Self::notes_stranger`]).
+    #[cfg(wz_group_counts_loss)]
+    pub(super) fn stranger_numbers(&self, at: u32) -> u32 {
+        let mut notes = self.peers.iter().filter_map(|slot| slot.seat.stranger());
+        notes.find(|(of, _)| *of == at).map_or(0, |(_, held)| held)
+    }
+
+    /// The node of seat `home` began another life with the JOIN row `row` was met by: what its other rows
+    /// hold is of one before, until a JOIN is heard there too.
+    #[cfg(wz_group_counts_loss)]
+    #[cold]
+    fn goes_former(&mut self, home: usize, row: usize) {
+        for at in 0..self.peers.len() {
+            if at != row && self.home_at(at) == Some(home) {
+                if let Some(slot) = self.peers.get_mut(at) {
+                    slot.home.goes_former();
+                }
+            }
+        }
+    }
+
+    /// A node is known at `at` from here on.
+    #[cfg(wz_group_counts_loss)]
+    fn forgets_stranger(&self, at: u32) {
+        for slot in self.peers.iter() {
+            if slot.seat.stranger().is_some_and(|(of, _)| of == at) {
+                slot.seat.lays(InWas::Nothing);
+            }
+        }
+    }
+
+    /// `seat` holds the numbers `was`; a note of a stranger it held goes to another.
+    fn holds_was(&self, seat: &NodeSeat, was: Option<Numbers>) {
+        #[cfg(wz_group_counts_loss)]
+        let noted = seat.stranger().filter(|_| was.is_some());
+        seat.hold_was(was);
+        #[cfg(wz_group_counts_loss)]
+        if let Some((at, numbers)) = noted {
+            self.notes_stranger(at, numbers);
+        }
+    }
+
     /// Do at row `row` what `duties` have the numbers held of its node do, `before` being those held there
     /// as the word that has it so came, `last` whether the node was met there last, and `ends_ms` when a
     /// lease of the life before is over. Whether the numbers held are of another life than its next.
@@ -787,14 +1102,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             match duty {
                 Duty::DoubtLife => {
                     anew = true;
-                    seat.hold_was(before);
+                    self.holds_was(seat, before);
                     seat.leases_former(ends_ms);
                 }
                 Duty::LeaseLines => seat.leases_former(ends_ms),
                 Duty::DoubtLifeAgain => {
                     anew = true;
                     if !last {
-                        seat.hold_was(before);
+                        self.holds_was(seat, before);
                     }
                 }
                 Duty::EndLife => {
@@ -866,6 +1181,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             return met;
         }
+        #[cfg(wz_group_counts_loss)]
+        let (lives_on, beside) = (
+            (here.or_else(|| self.met_last_at(&zid)))
+                .is_none_or(|row| self.is_of_life((row, here.is_some()), join, sent, ring)),
+            found.is_some_and(|row| self.heard_beside(row, (&baseline, qos_next_sns.as_ref()))),
+        );
+        #[cfg(not(wz_group_counts_loss))]
+        let beside = false;
         let was_last = here.is_some_and(|row| self.is_met_last(row));
         let before = here
             .and_then(|row| self.peers.get(row))
@@ -921,7 +1244,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         };
         let home = known.unwrap_or_else(|| self.seats(row));
         if let Some(slot) = self.peers.get_mut(row) {
-            slot.home = short(home);
+            slot.home = Home::of(home);
             if met.outcome == JoinOutcome::Admitted {
                 slot.src = Some(src);
                 slot.ear = Ear::Stands;
@@ -931,7 +1254,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
         }
         if met.outcome == JoinOutcome::Admitted {
+            #[cfg(wz_group_counts_loss)]
+            self.forgets_stranger(source_hash(src));
             self.counts_in(home);
+        }
+        #[cfg(wz_group_counts_loss)]
+        if !lives_on {
+            self.goes_former(home, row);
         }
         if let Some(slot) = self.peers.get_mut(row) {
             slot.rx
@@ -974,7 +1303,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             (false, true) => sn::JoinBegins::Perhaps,
             (false, false) => sn::JoinBegins::No,
         };
-        let stands_on = found.is_some() && ZENOH_JOIN_RULE_BUILT && join.judges_rejoin;
+        // One heard further on at another address seeds them all the same: the next frame here would show
+        // what was heard there for lost.
+        let stands_on = found.is_some() && ZENOH_JOIN_RULE_BUILT && join.judges_rejoin && !beside;
         if let Some(slot) = self.peers.get_mut(row) {
             if doubted || !stands_on {
                 slot.reseed(ring, &baseline, qos_next_sns, begins);
@@ -1231,7 +1562,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         slot.ear = Ear::Stands;
         let facts = slot.as_member();
         let lease_ms = slot.rx.lease_ms().unwrap_or_default();
-        let home = usize::from(slot.home);
+        let home = slot.home.row();
         self.counts_in(home);
         #[cfg(feature = "group-key-form")]
         self.naming.moved();
@@ -1702,7 +2033,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             RowRead {
                 src: slot.src,
                 zid: slot.rx.zid().copied(),
-                home: slot.home,
+                home: short(slot.home.row()),
                 stands: slot.stands(),
                 last: self.is_met_last(row),
                 here: node.is_some_and(MemberNode::here),
@@ -3053,6 +3384,30 @@ mod tests {
             let asked = (taken, back, Some(true));
             assert_eq!(meets(9, 3), asked, "past {others}");
         }
+    }
+
+    /// How many nodes the session had come to reach as a node came is read back whole where fewer came since
+    /// than the seat's bits count, and else as a later count than it was, never as an earlier. Turned red by
+    /// a count that is read as held, without the bits past it.
+    #[cfg(feature = "sample-link-peer")]
+    #[test]
+    fn a_node_is_never_taken_for_one_that_came_before_it_did() {
+        let d = stands::<2>();
+        let tag = d.sender_at(0);
+        for met in [1, 255, 256, 70_000, u32::MAX] {
+            d.meets(tag, met);
+            for since in [0, 1, 255] {
+                let now = u32::wrapping_add(met, since);
+                let read = d.met_at(tag, now);
+                assert_eq!(read, Some(met.max(1)), "{met} and {since} since");
+            }
+            let now = met.wrapping_add(1_000);
+            let read = d.met_at(tag, now).expect("a node that stands");
+            let since = now.wrapping_sub(read);
+            assert!(since < 256, "{met}: {since} since, and 1000 came");
+        }
+        assert_eq!(d.met_at(tag + 1, 9), None, "a seat no node has");
+        assert_eq!(d.met_at(0, 9), None, "a link's peer");
     }
 
     /// A frame of a member let go of for terms the node does not share is read from nobody, where one of

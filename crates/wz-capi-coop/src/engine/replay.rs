@@ -4354,7 +4354,7 @@ pub(super) struct ToldAgain {
     /// The session's asks beside its declarations.
     pub(super) asks: bool,
     /// The kinds of declaration told, the bits of `InterestKinds`.
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
     pub(super) kinds: u8,
     /// The most told in one call.
     #[cfg(feature = "interest-answer")]
@@ -4365,9 +4365,9 @@ pub(super) struct ToldAgain {
 impl ToldAgain {
     /// The passes over the tables told of.
     fn read(self) -> ToldPasses {
-        #[cfg(feature = "interest-answer")]
+        #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
         let tells = |kind: InterestKinds| self.kinds & kind.bits() != 0;
-        #[cfg(not(feature = "interest-answer"))]
+        #[cfg(not(any(feature = "interest-answer", feature = "liveliness")))]
         let tells = |_: InterestKinds| true;
         ToldPasses::NONE
             .with(DeclaredTable::Keyexprs, tells(InterestKinds::KEYEXPRS))

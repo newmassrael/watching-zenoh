@@ -6967,6 +6967,50 @@ fn a_face_is_heard_apart_from_every_other() {
     assert_eq!(tables.heard_of_face(column, HEARD, LINK), FaceHeard::Whole);
 }
 
+/// A query that ended and whose end is not told yet is short of the faces that owed it alone: one that
+/// answered is told apart from one that did not, whether the query was answered or ran out of its time.
+/// Nothing a face answered is whole until that end is told. Turned red by an untold end read as an
+/// answer of every face still to come, or as one of none (`SessionTables::heard_of_face`).
+#[cfg(feature = "reply-loss-marks")]
+#[test]
+fn a_query_that_ended_untold_is_short_of_who_owed_it_alone() {
+    use crate::get_legs::LegOwes;
+    const HEARD: usize = 3;
+    const OWES: usize = 5;
+    const LINK: u64 = 0;
+    let mut tables = keys_open(latched_tables());
+    let place = 7u32;
+    let column = GetsOwner::of_column(&place, 100);
+    let ask = |tables: &mut LatchedTables, faces: &[usize]| {
+        let get = tables
+            .reserve_get(&PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                deadline: u64::MAX,
+            })
+            .unwrap()
+            .fill(latched(1), false, Some(column), &[], GetArrival::default())
+            .0
+            .handle;
+        for &at in faces {
+            assert!(tables.owe_leg(get, at, LegOwes::Final));
+        }
+        get
+    };
+    let over = ask(&mut tables, &[HEARD]);
+    assert_eq!(tables.heard_of_face(column, HEARD, LINK), FaceHeard::InPart);
+    assert_eq!(tables.answer_leg(over, HEARD), Some(LegEnded::Over));
+    assert_eq!(tables.heard_of_face(column, HEARD, LINK), FaceHeard::Untold);
+    let timed_out = ask(&mut tables, &[HEARD, OWES]);
+    assert_eq!(tables.answer_leg(timed_out, HEARD), Some(LegEnded::Owed));
+    for ends in [false, true] {
+        assert_eq!(ends, ends && tables.time_out_get(timed_out));
+        let heard = [HEARD, OWES].map(|at| tables.heard_of_face(column, at, LINK));
+        assert_eq!(heard, [FaceHeard::Untold, FaceHeard::InPart], "{ends}");
+    }
+}
+
 /// Nothing a face answered is whole to a column whose query lacks a part of an answer, a face not asked
 /// or a reply lost, though a link lost before cut the query first. The CONTROL is the lost link alone.
 /// Turned red by the first cut read as the only one (`GetRow::cut`).

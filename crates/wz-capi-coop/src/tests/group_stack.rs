@@ -624,11 +624,13 @@ impl Turns {
         any(
             feature = "group-host",
             all(
-                feature = "interest-answer",
-                feature = "link-facts",
                 feature = "query",
                 feature = "queryable",
-                wz_owes_answers
+                wz_owes_answers,
+                any(
+                    wz_group_tokens_first,
+                    all(feature = "interest-answer", feature = "link-facts")
+                )
             )
         )
     ))]
@@ -884,6 +886,11 @@ impl Turns {
             feature = "multicast-send-hold",
             feature = "push",
             any(feature = "listen", feature = "threads")
+        ),
+        all(
+            feature = "multicast-beside-unicast",
+            feature = "push",
+            wz_group_tokens_first
         )
     ))]
     pub(super) fn now_us(&self) -> u64 {

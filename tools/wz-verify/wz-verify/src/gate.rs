@@ -214,6 +214,24 @@ pub trait Gate: Sync {
         None
     }
 
+    /// What the gate finds in `tree` that the one tree `parent` did not have, by the rule that
+    /// compares two trees: for a gate whose verdict is such a comparison, which one tree alone
+    /// cannot give and [`Gate::change`] cannot subtract. The commit hook asks it (`change.rs`) of
+    /// each parent in turn and refuses what is found against every one of them, so a merge is not
+    /// charged with what a side brought. `merge` says the change has more than one parent.
+    /// `parts` keeps what the gate read of each file. None when no moved path is its subject, and
+    /// for a gate that compares no trees.
+    fn change_from(
+        &self,
+        _tree: &Corpus,
+        _parent: &Corpus,
+        _moved: &Moved,
+        _merge: bool,
+        _parts: &Parts<'_>,
+    ) -> Option<Result<Vec<Found>, String>> {
+        None
+    }
+
     /// The verdict of a gate whose [`Gate::change`] is a screen, which may find what the rule
     /// does not: asked only where the screen finds something no parent has, and its answer stands
     /// in place of the screen's. None for a gate whose screen is its verdict.

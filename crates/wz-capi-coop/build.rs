@@ -245,6 +245,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_send_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_close_waits_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_close_bounds_sends)");
+    println!("cargo:rustc-check-cfg=cfg(wz_closes_by_turns)");
     println!("cargo:rustc-check-cfg=cfg(wz_close_hands_on)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
@@ -337,6 +338,24 @@ fn main() {
     // (`wz-session-core`'s `sample-link-peer`).
     if set("CARGO_FEATURE_LINK_PEER") || set("CARGO_FEATURE_ADVANCED") {
         println!("cargo:rustc-cfg=wz_samples_say_peer");
+    }
+    println!("cargo:rustc-check-cfg=cfg(wz_members_told)");
+    // An advanced subscriber asks a member of a group for what it keeps, once each time it came: the
+    // group's table notes when that was, and a sample says which member sent it.
+    if set("CARGO_FEATURE_GROUP") && set("CARGO_FEATURE_ADVANCED") && set("CARGO_FEATURE_QUERY") {
+        println!("cargo:rustc-cfg=wz_members_told");
+    }
+    println!("cargo:rustc-check-cfg=cfg(wz_link_beside)");
+    // The one link of a session that listens on nothing, beside groups whose members come and go: which
+    // of the nodes that came it was is noted (`GetRoom::link_came`), as each link's of a listener is with
+    // its facts.
+    if set("CARGO_FEATURE_GROUP")
+        && set("CARGO_FEATURE_MULTICAST_BESIDE_UNICAST")
+        && set("CARGO_FEATURE_ADVANCED")
+        && set("CARGO_FEATURE_QUERY")
+        && !set("CARGO_FEATURE_LISTEN")
+    {
+        println!("cargo:rustc-cfg=wz_link_beside");
     }
     println!("cargo:rustc-check-cfg=cfg(wz_looks_again)");
     println!("cargo:rustc-check-cfg=cfg(wz_put_narrows)");
@@ -529,6 +548,12 @@ fn main() {
     let face_joins = set("CARGO_FEATURE_TRANSPORT_MULTILINK") && set("CARGO_FEATURE_LISTEN");
     if face_joins {
         println!("cargo:rustc-cfg=wz_face_joins");
+    }
+    // The session's close drains its links by turns, waiting between them with nothing held, and in
+    // one time with all else it waits for (`Session::drain_links`): where it has several, and where
+    // another thread may need the session meanwhile. One thread's one link is ended in one call.
+    if threads || takes_faces {
+        println!("cargo:rustc-cfg=wz_closes_by_turns");
     }
     let one_lock = threads && !face_locks;
     if one_lock {
@@ -1435,6 +1460,12 @@ fn main() {
     let tokens_first = set("CARGO_FEATURE_LIVELINESS") && send_waits && !one_link && !told_at_once;
     if tokens_first {
         println!("cargo:rustc-cfg=wz_tokens_first");
+    }
+    // So do a group's sends behind each JOIN its members know this node anew by
+    // (`GroupTx::say_tokens_first`), where that JOIN leaves under the row's own place.
+    println!("cargo:rustc-check-cfg=cfg(wz_group_tokens_first)");
+    if tokens_first && face_places && set("CARGO_FEATURE_GROUP") {
+        println!("cargo:rustc-cfg=wz_group_tokens_first");
     }
     if state_turns || (set("CARGO_FEATURE_GOSSIP") && !told_at_once) {
         println!("cargo:rustc-cfg=wz_state_turns");

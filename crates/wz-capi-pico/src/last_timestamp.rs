@@ -513,14 +513,18 @@ mod tests {
 
     /// A let go of the history clock waits for no thread that stops with the clock's place in its
     /// hands: the clock is dropped once, as the times do. Turned red by a let go that waits for as
-    /// long as the place is held, which ends neither thread.
-    #[cfg(all(feature = "advanced", not(feature = "single-thread")))]
+    /// long as the place is held, which ends neither thread: the model checker tells it as a deadlock.
+    #[cfg(all(
+        feature = "advanced",
+        feature = "model",
+        not(feature = "single-thread")
+    ))]
     #[test]
     fn a_let_go_of_the_history_clock_waits_for_no_holder_of_its_place() {
         use super::HistoryReadFn;
         use core::ffi::c_void;
         use core::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::mpsc::channel;
+        use wz_host_sync::{model, Parker};
         use wz_node_time::node_clock::NodeHlc;
         use wz_node_time::program_closure::{Closure, Locked};
 
@@ -531,29 +535,29 @@ mod tests {
             // SAFETY: the count below, live past every drop.
             unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
         }
-        let drops = AtomicUsize::new(0);
-        let time = SessionTime::new();
-        let context = core::ptr::from_ref(&drops).cast_mut().cast();
-        // SAFETY: called and dropped while the count stands.
-        let clock = unsafe { Closure::new(read as HistoryReadFn, Some(dropped), context) };
-        time.set_history_clock(Some(clock), NodeHlc::disabled().view());
-        let (holds, held) = channel();
-        let (closes, closed) = channel();
-        std::thread::scope(|threads| {
-            let time = &time;
-            threads.spawn(move || {
-                time.with(|_| {
-                    holds.send(()).expect("the closing thread waits");
-                    closed.recv().expect("the closing thread says so");
+        model::check(|| {
+            let drops = AtomicUsize::new(0);
+            let time = SessionTime::new();
+            let context = core::ptr::from_ref(&drops).cast_mut().cast();
+            // SAFETY: called and dropped while the count stands.
+            let clock = unsafe { Closure::new(read as HistoryReadFn, Some(dropped), context) };
+            time.set_history_clock(Some(clock), NodeHlc::disabled().view());
+            let (held, closed) = (Parker::new(), Parker::new());
+            model::scope(|threads| {
+                threads.spawn(|| {
+                    time.with(|_| {
+                        held.unpark();
+                        closed.park();
+                    });
                 });
+                held.park();
+                time.let_go_of_history_clock();
+                closed.unpark();
             });
-            held.recv().expect("the holder has the place");
-            time.let_go_of_history_clock();
-            closes.send(()).expect("the holder stands");
+            assert_eq!(drops.load(Ordering::SeqCst), 0, "its place was held");
+            drop(time);
+            assert_eq!(drops.load(Ordering::SeqCst), 1, "gone with the times");
         });
-        assert_eq!(drops.load(Ordering::SeqCst), 0, "its place was held");
-        drop(time);
-        assert_eq!(drops.load(Ordering::SeqCst), 1, "gone with the times");
     }
 
     /// Threads that read the same instant at once are each given a time of their own, and each

@@ -133,7 +133,7 @@ fn a_read_with_none_waiting_for_the_seat_claims_every_face_owed() {
 mod searches {
     use super::super::sim::{every_schedule, WorldOnThread};
     use super::*;
-    use wz_capi_port::SessionDrive;
+    use wz_capi_port::{SessionDrive, StepRefused};
     use wz_host_sync::model::scope;
     use wz_host_sync::Parker;
 
@@ -248,6 +248,89 @@ mod searches {
             kept.load(Ordering::SeqCst) > 0,
             "CONTROL: an order in which one read took both faces"
         );
+    }
+
+    /// How long a step of a program's may take beside another thread's read.
+    const GIVEN_MS: u32 = WAIT_MS;
+
+    /// Run `step` beside another thread's read, which sits in the seat of `listener` from before the step
+    /// until `stands_up` returns on that read's thread.
+    fn beside_a_read_in_the_seat(
+        listener: &IpEngine,
+        stands_up: impl FnOnce() + Send,
+        step: impl FnOnce(),
+    ) {
+        let sat = Parker::new();
+        scope(|threads| {
+            threads.spawn(|| {
+                listener.sit_as_reader(|| {
+                    sat.unpark();
+                    stands_up();
+                });
+            });
+            sat.park();
+            step();
+        });
+    }
+
+    /// A step that finds another thread's read in the seat reads nothing once the time it was given is
+    /// over, however long that read stays: here it stands up only once the step returned. Turned red, as
+    /// a deadlock, by a wait for the seat that counts no time (`Session::wait_to_sit`).
+    #[test]
+    fn a_step_beside_a_long_read_returns_within_what_it_was_given() {
+        every_schedule(|sim| {
+            let (listener, _clients) = listener_of_two(sim, || {});
+            let returned = Parker::new();
+            beside_a_read_in_the_seat(
+                &listener,
+                || returned.park(),
+                || {
+                    assert_eq!(
+                        SessionDrive::step_once(&*listener, GIVEN_MS),
+                        Err(StepRefused::ReadUnderWay)
+                    );
+                    returned.unpark();
+                },
+            );
+            SessionDrive::close(&*listener);
+        });
+    }
+
+    /// A step that waited for the seat reads for what is left of its time, by the session's clock: its
+    /// one wait on the links is asked for that. Turned red by a pass
+    /// that waits on the links for the whole of it again (`Session::lead_read`).
+    #[test]
+    fn a_step_that_waited_for_the_seat_reads_for_what_is_left() {
+        /// What the read in the seat takes of the step's time. The search's clock moves only once every
+        /// other thread sleeps, so the step waits for the seat by the time the session's moves.
+        const SEATED_MS: u64 = 6;
+        every_schedule(|sim| {
+            let (listener, _clients) = listener_of_two(sim, || {});
+            sim.turns_to_rest();
+            sim.take_asked_waits();
+            let clock = sim.clock();
+            beside_a_read_in_the_seat(
+                &listener,
+                || {
+                    wz_host_sync::sleep_ms(SEATED_MS);
+                    clock.advance_ms(SEATED_MS);
+                },
+                || {
+                    SessionDrive::step_once(&*listener, GIVEN_MS).expect("the seat came free");
+                },
+            );
+            let asked: Vec<u64> = sim
+                .take_asked_waits()
+                .into_iter()
+                .map(|wait| wait.bound_us)
+                .collect();
+            assert_eq!(
+                asked,
+                [u64::from(GIVEN_MS) * 1_000 - SEATED_MS * 1_000],
+                "the step's one wait on its links"
+            );
+            SessionDrive::close(&*listener);
+        });
     }
 
     /// A put that comes on one link while the callback of another runs is heard beside that

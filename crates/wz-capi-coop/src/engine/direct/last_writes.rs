@@ -66,7 +66,7 @@ pub(in crate::engine) struct LinksWait {
     /// The links and groups with no room yet for what a batch window left on them
     /// ([`Session::end_batching`]).
     #[cfg(wz_windows_wait)]
-    windows: DroppedOn,
+    windows: room_wait::Unsettled,
     /// The link that owes its stack some of it still.
     #[cfg(all(wz_window_waits, any(wz_face_places, wz_send_lock)))]
     window_debt: Option<usize>,
@@ -107,7 +107,7 @@ impl LinksWait {
             room_came: true,
             room_told: false,
             #[cfg(wz_windows_wait)]
-            windows: DroppedOn::none(0),
+            windows: room_wait::Unsettled::none(0),
             #[cfg(all(wz_window_waits, any(wz_face_places, wz_send_lock)))]
             window_debt: None,
         }
@@ -213,7 +213,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             #[cfg(wz_windows_wait)]
             {
-                wait.windows = steps.found.get();
+                wait.windows = room_wait::Unsettled::found(steps.found.get());
                 step = steps.keeps().then_some(BatchStep::Flush);
             }
             #[cfg(not(wz_windows_wait))]
@@ -490,6 +490,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Offer each link and group the batches its send place holds, and each link's stack the rest of
     /// what it was handed.
     fn offer_rows(&self, by: &mut HoldersWait) {
+        // Where each write ends in its call no link is left owing one.
+        #[cfg(not(any(feature = "app-transport", wz_runtime_link_owes)))]
+        let _ = by;
         #[cfg(feature = "app-transport")]
         if self.program_drives() {
             for face in self.direct.slots().flatten() {
@@ -520,6 +523,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         most_us: u64,
         by: &mut HoldersWait,
     ) {
+        #[cfg(wz_window_waits)]
         use wz_runtime_coop::session_drive::LinkWait;
         #[cfg(not(wz_behind_waiters))]
         use wz_runtime_coop::session_drive::LinkWaits;
@@ -569,16 +573,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !(group.waits_for_room() || wait.ends_window_at(at)) {
                     continue;
                 }
-                let on = self.rooms.room_of(at);
-                let on = on.filter(|&on| self.rooms.parks_for_room(on));
-                #[cfg(wz_waits_beside)]
-                let on = on.filter(|_| held.hold(at));
-                match on {
-                    Some(on) => named &= rooms.push(LinkWait::room(on)).is_ok(),
-                    None => {
-                        named = false;
-                        asks = true;
-                    }
+                if !self.names_room_of(
+                    at,
+                    &mut rooms,
+                    #[cfg(wz_waits_beside)]
+                    &mut held,
+                ) {
+                    named = false;
+                    asks = true;
                 }
             }
         }
@@ -605,6 +607,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait.room_came |= asks;
         }
         wait.rested(us, came);
+    }
+
+    /// Name in `rooms`, what one rest names, the room the face or the group at place `at` waits for, what
+    /// it belongs to held by `held`: whether the rest lasts until it comes. Asked with the session held.
+    #[cfg(any(
+        feature = "group",
+        all(feature = "send-wait", wz_windows_wait, wz_window_waits)
+    ))]
+    pub(in crate::engine) fn names_room_of<const N: usize>(
+        &self,
+        at: usize,
+        rooms: &mut crate::engine::WaitsOf<N>,
+        #[cfg(wz_waits_beside)] held: &mut crate::engine::HeldLinks<'_, Self>,
+    ) -> bool {
+        use wz_runtime_coop::session_drive::LinkWait;
+        let on = self.rooms.room_of(at);
+        let on = on.filter(|&on| self.rooms.parks_for_room(on));
+        #[cfg(wz_waits_beside)]
+        let on = on.filter(|_| held.hold(at));
+        on.is_some_and(|on| rooms.push(LinkWait::room(on)).is_ok())
     }
 
     /// As above, in a build whose links and groups name no room: a look.
@@ -945,7 +967,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ends(&of);
             self.answers_owed.pop_refused(mark);
         }
-        let owed_end = || self.plane.with_holds(|holds| holds.row_final_at(at));
+        let owed_end = || self.plane.row_final(at, None);
         while let Some(row) = closes.then(owed_end).flatten() {
             // The replies their maker was refused, which it makes no more.
             if row.unsaid != 0 {

@@ -24,7 +24,7 @@ use wz_session_core::json5::Json5Value;
 use wz_session_core::policy::Original;
 
 use crate::abi::{z_loaned_session_t, z_moved_config_t, z_moved_session_t, z_owned_session_t};
-use crate::config::ConfigState;
+use crate::config::ConfigDocument;
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_ENULL, Z_OK};
@@ -194,7 +194,7 @@ const LISTEN_KEY: &str = "listen/endpoints";
 ///
 /// Upstream's own `parse_args.h` spells a mode and an endpoint either bare or as a one-element
 /// list, and zenoh-c dials the whole `connect/endpoints` list.
-fn stated_strings<'a>(cfg: &'a ConfigState, key: &str) -> Vec<&'a str> {
+fn stated_strings<'a>(cfg: &'a ConfigDocument, key: &str) -> Vec<&'a str> {
     match cfg.value(key) {
         Some(Json5Value::String(text)) => vec![text.as_str()],
         Some(Json5Value::Array(items)) => items
@@ -219,7 +219,7 @@ fn stated_strings<'a>(cfg: &'a ConfigState, key: &str) -> Vec<&'a str> {
 /// readings one.
 ///
 /// `Err` when the heap has no room for the copy.
-fn stating_mode(cfg: &ConfigState, mode: &str) -> Result<ConfigState, CapacityFull<()>> {
+fn stating_mode(cfg: &ConfigDocument, mode: &str) -> Result<ConfigDocument, CapacityFull<()>> {
     let mut copy = cfg.try_deep_copy()?;
     if copy.value(MODE_KEY).is_none() {
         let mode = heap_text_copy(mode).ok_or(CapacityFull(()))?;
@@ -231,7 +231,7 @@ fn stating_mode(cfg: &ConfigState, mode: &str) -> Result<ConfigState, CapacityFu
 /// The endpoints the flat config store states for this open: `connect/endpoints` is the whole
 /// list (R2948: each endpoint is dialled on its own schedule) and `listen/endpoints` is what the
 /// store holds, empty when it holds none (the plan then asks the document).
-fn stated_endpoints(cfg: &ConfigState) -> StatedEndpoints {
+fn stated_endpoints(cfg: &ConfigDocument) -> StatedEndpoints {
     let all = |key| {
         stated_strings(cfg, key)
             .into_iter()
@@ -328,7 +328,7 @@ const fn library_carries(engine: EngineCarries) -> EngineCarries {
 /// mode-dependent upstream ([`stating_mode`]). It goes through wz's one reader
 /// of a stock config, in the plan, read for what this library carries over its engine
 /// ([`library_carries`]).
-pub(crate) fn plan_of(cfg: &ConfigState) -> Result<OpenPlan, OpenRefusal> {
+pub(crate) fn plan_of(cfg: &ConfigDocument) -> Result<OpenPlan, OpenRefusal> {
     type E = engine::Build;
     let role = dial_role::<E>(stated_strings(cfg, MODE_KEY).first().copied());
     let stated = stated_endpoints(cfg);
@@ -363,11 +363,11 @@ pub(crate) fn plan_of(cfg: &ConfigState) -> Result<OpenPlan, OpenRefusal> {
 pub(crate) unsafe fn take_config(
     this_: *mut z_owned_session_t,
     config: *mut z_moved_config_t,
-) -> Result<Box<ConfigState>, ZResult> {
+) -> Result<Box<ConfigDocument>, ZResult> {
     let named = !config.is_null();
-    // SAFETY: the caller's contract; a live handle is a leaked `Box<ConfigState>`.
+    // SAFETY: the caller's contract; a live handle is a leaked `Box<ConfigDocument>`.
     let taken =
-        unsafe { crate::abi::retire(config, |v| Box::from_raw(v.handle as *mut ConfigState)) };
+        unsafe { crate::abi::retire(config, |v| Box::from_raw(v.handle as *mut ConfigDocument)) };
     if this_.is_null() {
         return Err(Z_ENULL);
     }
@@ -723,8 +723,8 @@ pub unsafe extern "C" fn z_session_is_closed(session: *const z_loaned_session_t)
 mod stated_key_tests {
     use super::*;
 
-    fn stating(key: &str, value: Json5Value) -> ConfigState {
-        let mut cfg = ConfigState::default();
+    fn stating(key: &str, value: Json5Value) -> ConfigDocument {
+        let mut cfg = ConfigDocument::default();
         cfg.insert_value(key, value);
         cfg
     }
@@ -750,7 +750,7 @@ mod stated_key_tests {
             "a list's strings in written order, its other elements none"
         );
         assert!(stated_strings(&stating(MODE_KEY, Json5Value::Bool(true)), MODE_KEY).is_empty());
-        assert!(stated_strings(&ConfigState::default(), LISTEN_KEY).is_empty());
+        assert!(stated_strings(&ConfigDocument::default(), LISTEN_KEY).is_empty());
         assert!(
             stated_strings(&stating(MODE_KEY, text("peer")), LISTEN_KEY).is_empty(),
             "another key's value is not this one's"
@@ -766,7 +766,7 @@ mod stated_key_tests {
                 .value(MODE_KEY),
             Some(&text("peer"))
         );
-        let none = ConfigState::default();
+        let none = ConfigDocument::default();
         assert_eq!(
             stating_mode(&none, "client")
                 .expect("room for the copy")

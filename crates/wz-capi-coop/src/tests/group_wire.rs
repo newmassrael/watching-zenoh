@@ -60,12 +60,9 @@ pub(super) fn beacon_under(params: &MulticastParams) -> Vec<u8> {
 /// The beacon of `member`, whose JOIN says that the next number of either of its channels is
 /// `next`: its last two bytes, or the two ahead of the patch level a build that reassembles
 /// ends it with.
-#[cfg(any(
-    all(feature = "liveliness", feature = "multicast-beside-unicast"),
-    all(
-        feature = "threads",
-        any(feature = "liveliness", all(feature = "query", feature = "queryable"))
-    )
+#[cfg(all(
+    feature = "liveliness",
+    any(feature = "multicast-beside-unicast", feature = "threads")
 ))]
 pub(super) fn beacon_at(member: u8, next: u8) -> Vec<u8> {
     let mut join = beacon(member);
@@ -204,11 +201,7 @@ impl Ask {
 /// Whether `sent`, what one member sent from some instant on, says the token on `key` of itself behind a
 /// JOIN: all a member that let it go then is told of it, where it asks for nothing and reads no node's life
 /// in its JOIN, as zenoh, zenoh-pico and a wz node of release 0.2.0 do neither.
-#[cfg(all(
-    feature = "interest-answer",
-    feature = "liveliness",
-    feature = "multicast-beside-unicast"
-))]
+#[cfg(all(feature = "liveliness", feature = "multicast-beside-unicast"))]
 pub(super) fn says_behind_a_join<'a>(sent: impl IntoIterator<Item = &'a [u8]>, key: &str) -> bool {
     use wz_codecs::declare::DeclareVariantIn;
     use wz_session_core::wireexpr_resolve::id_and_suffix;

@@ -31,9 +31,19 @@ pub(super) struct Way {
 }
 
 impl Way {
-    /// That of `record`, `None` for a Push of no number.
+    /// That of `record`, `None` for a Push of no number. A session that keeps none has nothing to judge
+    /// one by, so no chain is walked for it there.
     #[inline(always)]
-    pub(super) fn of(record: &InPlaceRecord<'_, '_>) -> Option<Self> {
+    pub(super) fn of<L, C, Abi>(
+        state: &EngineState<L, C, Abi>,
+        record: &InPlaceRecord<'_, '_>,
+    ) -> Option<Self>
+    where
+        L: CoopLinks + 'static,
+        C: ClockSource + Clone + 'static,
+        Abi: EngineCallbacks,
+    {
+        state.engine.two_ways.as_ref()?;
         Some(Self {
             number: record.way_number()?,
             sender: record.sender(),
@@ -161,6 +171,13 @@ where
         let ways = ways.expect("a session that keeps numbers");
         *ways = wz_session_core::way_number::WayNumbers::of(ways.places(), number)
             .expect("a block for them");
+    }
+
+    /// Of how many Pushes the session read the number since its open.
+    pub(crate) fn numbers_read(&self) -> usize {
+        self.takes
+            .numbers_read
+            .load(core::sync::atomic::Ordering::Relaxed)
     }
 
     /// How many places the session keeps numbers for: `None` for one that keeps none.

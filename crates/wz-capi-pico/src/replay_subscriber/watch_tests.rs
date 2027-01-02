@@ -756,6 +756,40 @@ fn asking_the_publishers_that_stand_takes_no_memory() {
     world.end(nodes);
 }
 
+/// A subscriber that is made has asked the publisher that stands, whichever allocation of its making is
+/// refused; any other is answered the code of a full heap. The CONTROL is the making no refusal reaches.
+/// Turned red by a query refused its memory that the making answers `Z_OK` over: the publisher is never
+/// asked for what it kept, and nothing says so.
+#[test]
+fn a_subscriber_made_has_asked_the_publisher_that_stands_whatever_memory_is_refused() {
+    let world = World::new();
+    let node = world.listening();
+    let mut publisher = Publisher::dial_keeping(&world);
+    let (mut given, mut reached) = (0, true);
+    while reached {
+        let before = publisher.asked();
+        let mut asked = 0;
+        let code;
+        (code, reached) = with_options(&world, |options| {
+            make(&node, options, given, || {
+                world.turns_to_rest();
+                asked = publisher.asked() - before;
+            })
+        });
+        publisher.finish(&world);
+        if code == Z_OK {
+            assert_eq!(asked, 1, "made with allocation {given} refused: {reached}");
+        } else {
+            assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY, "allocation {given}");
+            assert!(reached, "CONTROL: nothing was refused");
+        }
+        given += 1;
+    }
+    assert!(given > 1, "CONTROL: its making takes memory");
+    publisher.leave(&world);
+    world.end([node, publisher.node]);
+}
+
 /// Get on `node` what never comes back, each query lost on its way, until the session holds as many gets
 /// as it admits, the next refused as one there is no memory for: the token that ends them all. The next
 /// batch of the world is lost too, the refused get having sent none.

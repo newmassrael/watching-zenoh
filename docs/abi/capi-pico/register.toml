@@ -4977,6 +4977,54 @@ link, waits for none of it.
 A change of meaning, approved by the owner's delegate, 2027-01-01: a history is asked for to be heard ahead of what is live, whichever of the two words of its publisher comes first; decided under the owner's standing instruction of 2026-12-31.
 '''
 
+[[revision]]
+revision = 187
+major = 2
+records = ["asks-of-a-group-by-each-session", "first-sample-past-zero-asks", "open-named", "stamped-value-ahead-of-its-token", "token-end-on-link-loss"]
+summary = '''
+Where several members of a multicast group have the same to ask at one time, each session asks for itself: the
+end of an answer to another session's ask ends nothing of what this one waits for. Before, a session that heard
+another's ask took it as its own and did not ask again, and could end what it waited for by the answer to an ask
+made before its own loss. `#bind=` of a group's endpoint is read by a build with multicast-locator-keys, and a
+build without it that passes over `#ttl=`, `#bind=` or `#dscp=` of a group's endpoint names it in the log as
+z_open opens, and what reads it; the answer of z_open is as before.
+A change of meaning, approved by the owner's delegate, 2027-01-01: decided under the owner's standing instruction of 2026-12-31: what a node may have said unheard is known by the end of an answer to an ask made after it alone, and an endpoint's key a program states is not passed over unsaid.
+
+An advanced subscriber with recovery asks once for what is before the first live sample of a late publisher, where that
+one's cache had nothing as it was asked and the sample's number is not zero, and holds the sample until the answer is
+in: about one round trip, or query_timeout_ms where the cache says nothing, which counts one. Before, the sample was
+delivered at once and the ones lost before it were neither delivered nor counted. A query for what is before the first
+sample of a sequenced source asks for nothing older than the history's max_age_ms, where there is one; before, it named
+no age, as zenoh's and zenoh-pico's do, and brought what the history had left out as too old.
+A change of meaning, approved by the owner's delegate, 2027-01-02: a loss before a publisher's first sample heard was neither mended nor told, and an age a program asks a history for holds for what is asked of that history later too; decided under the owner's standing instruction that the release has no known defect.
+
+`zext_open_named` and `zext_open_from_named` open a session with only the behaviours the program
+names, each answered by a function of its own (`zext_behaviour_*`), and the set of them is closed.
+A behaviour asked for by what the open would run refuses the open with `ZEXT_ERR_BEHAVIOUR_UNNAMED`,
+`zext_open_refused_t` saying which and what asked; one asked for by a call on the session refuses
+that call with the same code. `zext_interface_admits_histories` and
+`zext_interface_admits_transfers` and `zext_interface_admits_bindings` answer it to the doors built
+apart, and are exported by every build with those doors, `Z_OK` without the open. `z_open`, `zext_open` and
+`zext_open_from` are as they were.
+
+An advanced subscriber that detects late publishers asks a node whose samples are ordered by time for its history once
+of each link that node comes over, and of a member of a group once each time it comes or begins anew, had it a token
+before or not, and holds what it sends ahead of its token until that history is in. Before, it did so only of a node
+none of whose samples had been heard: one that was heard before it had a publisher, or that came back over a new link or
+to its group, had its first sample delivered at once, and every older one of its cache was late behind it: dropped, and
+counted.
+A change of meaning, approved by the owner's delegate, 2027-01-02: a history is asked for to be heard ahead of what is live, and when a node was heard first says nothing of what it may still tell over a new link; decided under the owner's standing instruction of 2026-12-31 that no known defect stays.
+
+A session that loses its own link to a multicast group tells its liveliness subscribers that a node of the
+group went as that node's lease is over, and of none that is heard again by then, once the session has
+joined the group again. Release 0.2.0 told every token of the group's nodes gone as the link ended, and
+each alive again as its node was heard, though no node had gone. The policy `token-end-on-link-loss` says
+which: `at-lease-end`, the default, or `at-once`, what 0.2.0 did and zenoh-pico does. That the link ended
+is told as it ends under both, by the transport and link events of each node that stood there. A unicast
+link's tokens go as it ends, as before.
+A change of meaning, approved by the owner, 2026-12-31: the end of a session's own link says nothing of the nodes it heard there, so a subscriber was told that nodes went that had not: the owner approved this structure on 2026-12-31.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -6760,3 +6808,8 @@ retired = 186
 id = 203
 name = "send-wait"
 since = 184
+
+[[capability]]
+id = 204
+name = "open-named"
+since = 187

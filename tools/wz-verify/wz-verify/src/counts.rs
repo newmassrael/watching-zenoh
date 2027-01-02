@@ -104,7 +104,7 @@ impl Kept {
 /// Where a gate that reads the whole tree keeps what each file gave it, so a landing reads the
 /// files it moved and no other. The files are dealt by their paths into [`Parts::SETS`] sets, one record
 /// each: the store keeps fewer records than a tree has files.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Parts<'k> {
     kept: Option<(&'k OfFiles, &'static str)>,
 }

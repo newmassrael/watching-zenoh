@@ -34,7 +34,7 @@ public keys, file paths and the keys of captured traffic, and none a session hol
 | Place | Held as | Ends |
 | --- | --- | --- |
 | `wz-capi-pico` config values (`ConfigEntries`) | the config's own buffer | wiped on replace and drop; a copy moves live values only |
-| `wz-capi-c` config leaves and `zext` members (`ConfigState`) | `Json5Value` | wiped on replace, removal and drop |
+| `wz-capi-c` config leaves and `zext` members (`ConfigDocument`) | `Json5Value` | wiped on replace, removal and drop |
 | the document a config is read by, and a config's file | `SecretText`, `WipedDocument` | once read |
 | endpoint texts of a plan and of a zenoh host's links | `SecretEndpoints` | with the plan or the session |
 | a locator's inline PEM (`PemSource`) | text | on drop |

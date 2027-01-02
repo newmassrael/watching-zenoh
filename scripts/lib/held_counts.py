@@ -329,9 +329,15 @@ def compare(root: Path, base: str, head: str,
 
 
 def every_count(base: str, head: str) -> tuple[dict[str, Held], dict[str, Held]]:
+    import git_tree
+
+    # The binary reads trees: its own git reads no object directory a caller names, so a commit made only
+    # to be read (commit_gates.py) is not there for it, and its tree is.
+    trees = [git_tree.GitTree(ROOT, commit).tree for commit in (base, head)]
+
     def of_the_gates() -> tuple[dict[str, Held], dict[str, Held]]:
         began = time.monotonic()
-        found = rust_counts(base, head)
+        found = rust_counts(*trees)
         print(f"held-counts: the gates of tools/wz-verify, both trees counted by their binary: {time.monotonic() - began:.1f} s")
         return found
 

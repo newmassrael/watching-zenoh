@@ -7,9 +7,12 @@
 //! session's, whose thread writes what is waited for. The tests run in the simulated world
 //! (`tests::sim`) under each seed of its list, so what a wait took is read off the world's clock.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
+#[cfg(wz_behind_waiters)]
+use wz_capi_port::StepRefused;
 use wz_capi_port::{ListenerAsk, SessionDrive, SubscriberSink, WireKey};
+use wz_host_sync::Mutex;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
@@ -28,6 +31,9 @@ const GIVEN_MS: u32 = 500;
 const GIVEN_US: u64 = GIVEN_MS as u64 * 1_000;
 /// How long after a wait begins the peer reads again.
 const READS_AGAIN_US: u64 = 20_000;
+/// The most waits a wait asks for while nothing comes of what it waits for: a few for the room that came,
+/// and one in each bound of a read's wait of the time given.
+const MOST_WAITS: usize = 10;
 /// Whether a link keeps what its stream did not take of a put, which is then waited for. Where none
 /// does, a put is written whole in its own call.
 const KEEPS_REST: bool = cfg!(wz_runtime_link_owes);
@@ -35,24 +41,48 @@ const KEEPS_REST: bool = cfg!(wz_runtime_link_owes);
 /// A session of the world that dialled the stand-in over TCP, at rest after its open, and the
 /// stand-in. A lane of its links holds one batch, so each put is written behind the one before.
 fn opened(sim: &Sim) -> (StandIn, EngineHold<IpEngine>) {
-    opened_as(sim, WhatAmI::Peer)
+    opened_as(sim, WhatAmI::Peer, false)
 }
 
-/// [`opened`], the session a `whatami`.
-fn opened_as(sim: &Sim, whatami: WhatAmI) -> (StandIn, EngineHold<IpEngine>) {
+/// Whether the reads of a scene's session lead and follow each other, each way a build has: what a step
+/// writes is written in the reader's seat where they do not, and after the step stood up where they do.
+const LEADS: &[bool] = if cfg!(wz_leaders) {
+    &[false, true]
+} else {
+    &[false]
+};
+
+/// [`opened`], the session a `whatami` whose reads lead and follow each other where `leads`.
+fn opened_as(sim: &Sim, whatami: WhatAmI, leads: bool) -> (StandIn, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-    let engine = sim.open_ip(
-        sim.config()
-            .with(|config| CoopConfig {
-                whatami,
-                tx_queue: TxQueueConf {
-                    sizes: [1; wz_session_core::qos::Priority::NUM],
-                    ..config.tx_queue
-                },
-                ..config
+    let config = sim
+        .config()
+        .with(|config| CoopConfig {
+            whatami,
+            tx_queue: TxQueueConf {
+                sizes: [1; wz_session_core::qos::Priority::NUM],
+                ..config.tx_queue
+            },
+            ..config
+        })
+        .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+    #[cfg(wz_leaders)]
+    let engine = {
+        use wz_session_core::policy::ConcurrentReads;
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_concurrent_reads(match leads {
+                true => ConcurrentReads::On,
+                false => ConcurrentReads::Off,
             })
-            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
-    );
+            .expect("a build carrying concurrent-reads admits each way");
+        sim.open_ip_under(config, policy)
+    };
+    #[cfg(not(wz_leaders))]
+    let engine = {
+        let _ = leads;
+        sim.open_ip(config)
+    };
     sim.rest(&engine);
     // A wait that finds nothing passes the time it was made for, as a host's does.
     sim.spend_idle_waits();
@@ -71,9 +101,7 @@ fn put(engine: &IpEngine) {
 
 /// The wait of `engine`, stepped by it as a program steps its session.
 fn waited(engine: &IpEngine, given_ms: u32) -> Option<usize> {
-    engine.send_wait(given_ms, &|| {
-        let _ = SessionDrive::step_once(engine, 0);
-    })
+    engine.send_wait(given_ms, &|step| engine.step_to_send(step))
 }
 
 /// The puts of [`KEY`] the stand-in read.
@@ -136,6 +164,136 @@ fn a_wait_ends_as_the_link_took_what_it_was_handed() {
         assert_eq!(heard(&router), 1, "seed {seed:#x}");
         SessionDrive::close(&*engine);
     });
+}
+
+/// A wait for a link whose stream has no room sleeps until something comes, and asks the session's links
+/// and the world no more often for a peer that reads again after twice as long. The CONTROL is the put,
+/// heard. Turned red by a wait that looks at the link again each millisecond.
+#[test]
+fn a_wait_makes_no_look_between_its_beginning_and_the_room() {
+    if !KEEPS_REST {
+        return;
+    }
+    each_seed(|seed| {
+        for reads_again_us in [READS_AGAIN_US, 2 * READS_AGAIN_US] {
+            let case = format!("seed {seed:#x}, read again after {reads_again_us} us");
+            let sim = Sim::new(seed);
+            let (router, engine) = opened(&sim);
+            sim.withhold_room(STAND_IN_AT);
+            put(&engine);
+            sim.room_again_at(STAND_IN_AT, sim.clock().now_us() + reads_again_us);
+            let _ = sim.take_waits();
+            assert_eq!(waited(&engine, GIVEN_MS), Some(0), "{case}");
+            let asked = sim.take_waits();
+            assert!(
+                asked.len() <= MOST_WAITS,
+                "{case}: waits asked for {asked:?} us"
+            );
+            sim.turns_to_rest();
+            assert_eq!(heard(&router), 1, "CONTROL {case}");
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// A wait beside another thread that reads the session ends as that thread's pass wrote what it waits for,
+/// and no later than one that steps the session itself: nothing else tells it. The CONTROL is the put,
+/// heard. Turned red by a reader's pass that rings no wait as it ends (`LinkRooms::pass_ended`).
+#[cfg(wz_behind_waiters)]
+#[test]
+fn a_wait_beside_a_reader_ends_with_the_pass_that_wrote_what_it_waits_for() {
+    each_seed(|seed| {
+        let itself = took_us(seed, |engine| waited(engine, GIVEN_MS));
+        let beside = took_us(seed, |engine| {
+            engine.send_wait(GIVEN_MS, &|_| {
+                // The pass the other thread makes while this one sleeps.
+                engine.read_as_its_own(GIVEN_MS)?;
+                Err(StepRefused::ReadTaskRuns)
+            })
+        });
+        assert!(
+            beside <= itself,
+            "seed {seed:#x}: {beside} past {itself} us"
+        );
+    });
+}
+
+/// A wait sleeps in no step of its own once another thread's pass wrote what it waits for between the
+/// look and the step: the link has room from the first, so none of the world's time passes. The CONTROL is
+/// the put, heard. Turned red by a step that waits by what was read before it sat in the reader's seat.
+#[test]
+fn a_wait_sleeps_in_no_step_once_another_pass_wrote_what_it_waits_for() {
+    if !KEEPS_REST {
+        return;
+    }
+    each_seed(|seed| {
+        for &leads in LEADS {
+            let case = format!("seed {seed:#x}, leading reads {leads}");
+            let sim = Sim::new(seed);
+            let (router, engine) = opened_as(&sim, WhatAmI::Peer, leads);
+            sim.withhold_room(STAND_IN_AT);
+            put(&engine);
+            sim.give_room(STAND_IN_AT);
+            let began_us = sim.clock().now_us();
+            let waited = engine.send_wait(GIVEN_MS, &|step| {
+                SessionDrive::step_once(&*engine, 0).expect("the pass of another thread");
+                // With something left to turn in the world, a wait of it ends at once whatever it is for.
+                sim.turns_to_rest();
+                engine.step_to_send(step)
+            });
+            assert_eq!(waited, Some(0), "{case}");
+            let took_us = sim.clock().now_us() - began_us;
+            sim.turns_to_rest();
+            assert_eq!(heard(&router), 1, "CONTROL {case}");
+            assert_eq!(took_us, 0, "{case}: asleep with nothing left to write");
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// A wait whose steps a read task refused steps the session itself once the task's run is over, with no
+/// pass to tell it. The CONTROL is the put, heard. Turned red by a run that ends and rings no wait
+/// (`Session::run_ended`).
+#[cfg(wz_behind_waiters)]
+#[test]
+fn a_wait_steps_the_session_as_the_run_of_its_read_task_ends() {
+    each_seed(|seed| {
+        let itself = took_us(seed, |engine| waited(engine, GIVEN_MS));
+        let beside = took_us(seed, |engine| {
+            engine.arm_program_reader().expect("no task runs");
+            engine.send_wait(GIVEN_MS, &|step| {
+                let stepped = engine.step_to_send(step);
+                if stepped == Err(StepRefused::ReadTaskRuns) {
+                    engine.cancel_program_reader().expect("it was armed");
+                }
+                stepped
+            })
+        });
+        assert!(
+            beside <= itself,
+            "seed {seed:#x}: {beside} past {itself} us"
+        );
+    });
+}
+
+/// How long `waits` took, of the world's clock, to find a put written whose peer reads again after
+/// [`READS_AGAIN_US`]: nothing in a build whose links keep none of it.
+#[cfg(wz_behind_waiters)]
+fn took_us(seed: u64, waits: impl Fn(&IpEngine) -> Option<usize>) -> u64 {
+    let sim = Sim::new(seed);
+    let (router, engine) = opened(&sim);
+    if KEEPS_REST {
+        sim.withhold_room(STAND_IN_AT);
+    }
+    put(&engine);
+    let began_us = sim.clock().now_us();
+    sim.room_again_at(STAND_IN_AT, began_us + READS_AGAIN_US);
+    assert_eq!(waits(&engine), Some(0), "seed {seed:#x}");
+    let took_us = sim.clock().now_us() - began_us;
+    sim.turns_to_rest();
+    assert_eq!(heard(&router), 1, "CONTROL seed {seed:#x}");
+    SessionDrive::close(&*engine);
+    took_us
 }
 
 /// A wait for a link whose stream never has room ends at the time it was given and says one link
@@ -230,7 +388,7 @@ fn a_wait_inside_a_callback_looks_once() {
                         let engine = session.upgrade().expect("the session calling back");
                         let from_us = clock.now_us();
                         let left = waited(&engine, GIVEN_MS);
-                        at.lock().unwrap().push((left, clock.now_us() - from_us));
+                        at.lock().push((left, clock.now_us() - from_us));
                     }),
                 ),
             )
@@ -242,7 +400,7 @@ fn a_wait_inside_a_callback_looks_once() {
         sim.turn();
         SessionDrive::step_once(&*engine, 0).expect("the session is stepped");
         assert_eq!(
-            *found.lock().unwrap(),
+            *found.lock(),
             [(Some(1), 0)],
             "seed {seed:#x}: one look, which waited for nothing"
         );
@@ -264,7 +422,7 @@ fn a_window_a_callback_hands_a_full_stream_is_late_and_not_lost() {
         each_seed(|seed| {
             let case = format!("{step:?}, seed {seed:#x}");
             let sim = Sim::new(seed);
-            let (router, engine) = opened_as(&sim, WhatAmI::Client);
+            let (router, engine) = opened_as(&sim, WhatAmI::Client, false);
             let found = Arc::new(Mutex::new(Vec::new()));
             let (session, clock, at) = (
                 EngineHold::downgrade(&engine),
@@ -282,7 +440,7 @@ fn a_window_a_callback_hands_a_full_stream_is_late_and_not_lost() {
                             let engine = session.upgrade().expect("the session calling back");
                             let from_us = clock.now_us();
                             let written = engine.batch_step(step).written;
-                            at.lock().unwrap().push((written, clock.now_us() - from_us));
+                            at.lock().push((written, clock.now_us() - from_us));
                         }),
                     ),
                 )
@@ -294,7 +452,7 @@ fn a_window_a_callback_hands_a_full_stream_is_late_and_not_lost() {
             router.push("demo/call", b"call");
             sim.turn();
             SessionDrive::step_once(&*engine, 0).expect("the session is stepped");
-            assert_eq!(*found.lock().unwrap(), [(true, 0)], "{case}");
+            assert_eq!(*found.lock(), [(true, 0)], "{case}");
             assert_eq!(heard(&router), 0, "CONTROL: {case}");
             sim.give_room(STAND_IN_AT);
             sim.rest(&engine);
@@ -328,4 +486,171 @@ fn a_wait_writes_the_open_batch_and_leaves_it_open() {
         assert_eq!(heard(&router), 2, "seed {seed:#x}");
         SessionDrive::close(&*engine);
     });
+}
+
+/// The waits beside a read task of the program's that another thread stops.
+#[cfg(all(
+    wz_behind_waiters,
+    wz_runtime_link_owes,
+    feature = "lease-beside-read",
+    feature = "model"
+))]
+mod searches {
+    use super::*;
+    use crate::tests::sim::every_schedule;
+    use wz_host_sync::model::{now_ns, scope};
+
+    /// Past every wait of the scene but the one told of nothing.
+    const MINUTE_NS: u64 = 60_000_000_000;
+
+    /// A wait beside the session's read task, which keeps the reader's seat from one read to the next where
+    /// the session has one reader, ends as the pass that found the link's room again wrote what it waits
+    /// for: the wait is given the longest there is, and the task is stopped by what comes after it. Turned
+    /// red by a pass of a task that rings no wait as it ends (`Session::pump`).
+    #[test]
+    fn a_wait_ends_with_the_pass_of_a_read_task_that_reads_on() {
+        for &leads in LEADS {
+            every_schedule(move |sim| {
+                let (_router, engine) = opened_as(sim, WhatAmI::Peer, leads);
+                sim.withhold_room(STAND_IN_AT);
+                put(&engine);
+                sim.waits_sleep();
+                engine.arm_program_reader().expect("no task runs");
+                sim.room_again_at(STAND_IN_AT, sim.clock().now_us() + READS_AGAIN_US);
+                let began = now_ns();
+                scope(|threads| {
+                    threads.spawn(|| {
+                        assert_eq!(waited(&engine, u32::MAX), Some(0));
+                        SessionDrive::stop_read_task(&*engine).expect("no callback calls it");
+                    });
+                    engine.run_program_reader().expect("the task was armed");
+                });
+                assert!(now_ns() - began < MINUTE_NS, "asleep past the task's write");
+                SessionDrive::close(&*engine);
+            });
+        }
+    }
+
+    /// A wait whose step another thread's step refused steps the session itself once that one is over,
+    /// wherever the two meet. Turned red by a reader that stands up and rings no wait
+    /// (`seat::Seated`).
+    #[test]
+    fn a_wait_steps_the_session_as_another_threads_step_ends() {
+        every_schedule(|sim| {
+            let (_router, engine) = opened(sim);
+            sim.withhold_room(STAND_IN_AT);
+            put(&engine);
+            sim.waits_sleep();
+            let began = now_ns();
+            scope(|threads| {
+                threads.spawn(|| {
+                    // A step that waits sleeps on no thread but the world's, so this one does not.
+                    let waited = engine.send_wait(u32::MAX, &|_| {
+                        SessionDrive::step_once(&*engine, 0)?;
+                        // The wait ends with the session.
+                        SessionDrive::close(&*engine);
+                        Ok(())
+                    });
+                    assert_eq!(waited, Some(0));
+                });
+                let _ = SessionDrive::step_once(&*engine, 5);
+            });
+            assert!(now_ns() - began < MINUTE_NS, "asleep past the other step");
+        });
+    }
+
+    /// A wait ends as a step that wrote what it waits for gives its face back, though another reader sits in
+    /// the reader's seat by then and stays there: the seat is let go of once the wait is over. The step is
+    /// held inside a callback of its own until the wait looked, so nothing was written by then; the link's
+    /// room comes after, and a put of the callback's writes what was held ahead of itself. Turned red by a face given back to a reader in the seat with no wait rung
+    /// (`Session::lead_read`).
+    #[cfg(wz_leaders)]
+    #[test]
+    fn a_wait_ends_as_a_step_gives_its_face_back_to_one_in_the_seat() {
+        use wz_host_sync::Parker;
+        every_schedule(|sim| {
+            let (router, engine) = opened_as(sim, WhatAmI::Peer, true);
+            let (in_call, let_on) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+            let (entered, goes_on) = (Arc::clone(&in_call), Arc::clone(&let_on));
+            let session = EngineHold::downgrade(&engine);
+            engine
+                .declare_entity_on_wire(
+                    "demo/call",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            entered.unpark();
+                            goes_on.park();
+                            put(&session.upgrade().expect("the session calling back"));
+                        }),
+                    ),
+                )
+                .expect("an open session declares a subscriber");
+            sim.rest(&engine);
+            sim.withhold_room(STAND_IN_AT);
+            put(&engine);
+            router.push("demo/call", b"call");
+            sim.turn();
+            let (looks, looked, over) = (Parker::new(), Parker::new(), Parker::new());
+            scope(|threads| {
+                threads.spawn(|| {
+                    SessionDrive::step_once(&*engine, 0).expect("nobody else steps it");
+                });
+                threads.spawn(|| {
+                    looks.park();
+                    let waited = engine.send_wait(u32::MAX, &|_| {
+                        looked.unpark();
+                        Err(StepRefused::ReadUnderWay)
+                    });
+                    assert_eq!(waited, Some(0), "asleep past the step's write");
+                    over.unpark();
+                });
+                in_call.park();
+                engine.sit_as_reader(|| {
+                    looks.unpark();
+                    looked.park();
+                    sim.give_room(STAND_IN_AT);
+                    let_on.unpark();
+                    over.park();
+                });
+            });
+            SessionDrive::close(&*engine);
+        });
+    }
+
+    /// A wait whose steps the session's read task refuses steps the session itself once another thread
+    /// stopped the task, wherever the stop found the task: the wait is given the longest there is, and
+    /// sleeps none of it. Turned red by a stop that ends the run of a task between two reads and rings
+    /// no wait (`Session::stop_told`).
+    #[test]
+    fn a_wait_steps_the_session_as_another_thread_stops_its_read_task() {
+        every_schedule(|sim| {
+            let (_router, engine) = opened(sim);
+            sim.withhold_room(STAND_IN_AT);
+            put(&engine);
+            sim.waits_sleep();
+            engine.arm_program_reader().expect("no task runs");
+            let began = now_ns();
+            scope(|threads| {
+                threads.spawn(|| {
+                    let waited = engine.send_wait(u32::MAX, &|_| {
+                        if SessionDrive::read_task_is_running(&*engine) {
+                            return Err(StepRefused::ReadTaskRuns);
+                        }
+                        // The wait ends with the session.
+                        SessionDrive::close(&*engine);
+                        Ok(())
+                    });
+                    assert_eq!(waited, Some(0));
+                });
+                threads.spawn(|| {
+                    let _ = SessionDrive::stop_read_task(&*engine);
+                });
+                let _ = engine.run_program_reader();
+            });
+            assert!(now_ns() - began < MINUTE_NS, "asleep past the task's stop");
+        });
+    }
 }

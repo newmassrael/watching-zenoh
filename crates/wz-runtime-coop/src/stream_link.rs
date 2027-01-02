@@ -2398,7 +2398,7 @@ fn tell_close_left(unwritten: Unwritten, unacknowledged: Unacknowledged, lives: 
 /// Whether the build ends links side by side, by turns that may leave one's close owing to whoever
 /// closes it next (`crate::faces::FacePlaces::closes_side_by_side`). A build without closes each
 /// link whole, in one call.
-const DRAINS_BESIDE: bool = cfg!(any(test, feature = "listen", feature = "group"));
+const DRAINS_BESIDE: bool = cfg!(any(test, wz_closes_by_turns));
 
 /// The most reads of what its peer still sends one turn of a link's close makes
 /// (`StreamFlow::read_peer`): 4 KiB of the scratch's reads.
@@ -3179,10 +3179,6 @@ pub(crate) struct Opening<P: PlacedSockets, C: CellFlag> {
     /// [`Self::of_group`]).
     #[cfg(feature = "multicast-send-hold")]
     holds: bool,
-    /// Whether that frame is offered again once the socket has room, which the read of the link
-    /// waits for ([`Self::holding`]), and not at a tick.
-    #[cfg(feature = "app-link")]
-    by_room: bool,
     /// Whether the link sends to a group and reads nothing ([`Self::of_group`]).
     #[cfg(feature = "group")]
     reads_nothing: bool,
@@ -3212,8 +3208,6 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
             flow: OpeningFlow::Stream(carried::<P::Streams, _>(())),
             #[cfg(feature = "multicast-send-hold")]
             holds: false,
-            #[cfg(feature = "app-link")]
-            by_room: false,
             #[cfg(feature = "group")]
             reads_nothing: false,
         })
@@ -3254,8 +3248,6 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
             flow: OpeningFlow::Datagram(carried::<P::Datagrams, _>(peer)),
             #[cfg(feature = "multicast-send-hold")]
             holds: false,
-            #[cfg(feature = "app-link")]
-            by_room: false,
             #[cfg(feature = "group")]
             reads_nothing: false,
         })
@@ -3284,7 +3276,6 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
     pub(crate) fn holding(self) -> Self {
         Self {
             holds: true,
-            by_room: true,
             ..self
         }
     }
@@ -4234,8 +4225,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             flow,
             #[cfg(feature = "multicast-send-hold")]
             holds,
-            #[cfg(feature = "app-link")]
-            by_room,
             #[cfg(feature = "group")]
             reads_nothing,
         } = over;
@@ -4243,16 +4232,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             OpeningFlow::Stream(_) => at.write(FlowKind::stream(StreamFraming::LengthPrefix)),
             OpeningFlow::Datagram(peer) => {
                 let peer = DatagramPeer::new(*P::Datagrams::held(peer));
-                #[cfg(feature = "multicast-send-hold")]
-                peer.paced.hold_refused(holds);
-                #[cfg(feature = "app-link")]
-                peer.paced.offer_by_room(by_room);
-                #[cfg(feature = "group")]
-                let peer = match reads_nothing {
-                    true => peer.of_group(),
-                    false => peer,
-                };
-                at.write(FlowKind::datagram(peer))
+                let kind = at.write(FlowKind::datagram(peer));
+                // Stated where it lies, so the frame of an open holds it once.
+                #[cfg(any(feature = "multicast-send-hold", feature = "group"))]
+                if let FlowKind::Datagram(held) = &mut *kind {
+                    let peer = P::Datagrams::held_mut(held);
+                    #[cfg(feature = "multicast-send-hold")]
+                    peer.paced.hold_refused(holds);
+                    #[cfg(feature = "group")]
+                    if reads_nothing {
+                        peer.sends_to_group();
+                    }
+                }
+                kind
             }
         });
         #[cfg(feature = "group")]
@@ -6890,7 +6882,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // `CLOSE_READS_PER_TURN` times, so a peer that sends without pause still leaves the close its
     // clock.
     // Out of line where a reader's turns read a peer out beside the link's drop: one body for both.
-    #[cfg_attr(any(feature = "listen", feature = "group"), inline(never))]
+    #[cfg_attr(wz_closes_by_turns, inline(never))]
     fn read_peer(&self, mut right: ReadRight<'_>) -> PeerRead {
         let mut scratch = [0u8; CLOSE_SCRATCH_BYTES];
         let mut read = PeerRead::Quiet;

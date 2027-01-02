@@ -2509,7 +2509,18 @@ fn closes_of(network: &Network, member: u8) -> usize {
 /// of its own owes a send.
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 fn quiet_member(network: &Arc<Network>) -> EngineHold<Engine> {
-    let mut config = member_config(1, GROUP);
+    quiet_member_under(network, member_config(1, GROUP))
+}
+
+/// [`quiet_member`] of `config`.
+#[cfg(any(
+    all(feature = "threads", feature = "std", not(wz_one_lock)),
+    all(feature = "multicast-send-hold", feature = "tx-fragment-credit")
+))]
+fn quiet_member_under(
+    network: &Arc<Network>,
+    mut config: crate::tests::Stated,
+) -> EngineHold<Engine> {
     config.groups[0].profile.lease_ms = 180_000;
     config.groups[0].profile.join_interval_ms = 60_000;
     let member = open_member(network, 1, config).expect("the member joins");
@@ -2805,14 +2816,10 @@ fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
 #[test]
 fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_place() {
     let network = Arc::new(Network::default());
-    // No beacon falls due while the test runs: the step that finds the link lost waits for
-    // nothing before it reads.
-    let mut config = member_config(1, GROUP);
-    config.groups[0].profile.lease_ms = 180_000;
-    config.groups[0].profile.join_interval_ms = 60_000;
-    let member = open_member(&network, 1, config).expect("the member joins");
+    // No JOIN falls due while the test runs: the step that finds the link lost waits for the
+    // place at its look alone, where a step that owes the group a send waits for it ahead of that.
+    let member = quiet_member(&network);
     SessionDrive::start_read_task(&*member).expect("the read task starts");
-    until("the beacon of the open", || network.beacons_of(1) == 1);
     member
         .holding_the_group_place(|| {
             let looks = member.takes.group_looks.load(Ordering::Relaxed);
@@ -6518,6 +6525,164 @@ mod alive {
             for member in [&first, &second, &third] {
                 SessionDrive::close(&**member);
             }
+        });
+    }
+
+    /// A member whose values are ordered by the time it stamped was heard before it had any publisher, left,
+    /// and came back with one whose token the group lost: its first value waits for what that one keeps, and
+    /// is handed after it. That is asked for by the value, and once more by the token the group is asked for,
+    /// as by each of a late member; what comes after asks nothing. The CONTROL is a
+    /// member that stood meanwhile, which another that comes has asked nothing of. So it is where the group
+    /// never heard it leave. Turned red by a member's sample that says nothing of who sent it and of when
+    /// that one came, and the second case by a life that begins anew and is no coming
+    /// (`GroupNotes::node_anew`).
+    #[cfg(all(feature = "advanced", feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_late_members_first_stamped_value_waits_for_what_it_keeps() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use wz_ext_pubsub::advanced_contract::AdvancedContract;
+        use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
+        use wz_ext_pubsub::advanced_subscriber::{
+            AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig,
+        };
+        use wz_session_core::locality::Locality;
+        use wz_session_core::publish_options::PublishOptions;
+        use wz_session_core::query_sink::{AnswerParts, ReplyMeta};
+        use wz_session_core::reliability::Reliability;
+        use wz_session_core::sample::TimestampHint;
+        let stamp = |id: u8, v: u8| {
+            TimestampHint::new(u64::from(v) << 32, &[id; 4]).expect("a stamp a zid names")
+        };
+        let publish_as = |class: Reliability, member: &WorldMember, id: u8, v: u8| {
+            let options = PublishOptions::put()
+                .with_reliability(class)
+                .with_locality(Locality::Remote)
+                .with_timestamp(stamp(id, v));
+            member
+                .publish_on_wire_all("demo/data", &WireKey::literal(), &[v], &options)
+                .expect("a put the group carries");
+        };
+        let publish =
+            |member: &WorldMember, id: u8, v: u8| publish_as(Reliability::Reliable, member, id, v);
+        let scene = |seed: u64, its_end_heard: bool| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let joins = |id| {
+                turns
+                    .open(&network, id, member_config(id, GROUP))
+                    .expect("the member joins")
+            };
+            let keeps = |member: &crate::EngineHold<WorldMember>, id: u8, v: u8| {
+                let mut node = String::new();
+                AdvancedContract::default().write_zid(&[id; 4], &mut node);
+                let key = publisher_adv_ke("demo/data", &node, "uhlc", None);
+                let asked = Arc::new(AtomicUsize::new(0));
+                let count = asked.clone();
+                let answers = crate::tests::answering(member, move |_query, out| {
+                    count.fetch_add(1, SeqCst);
+                    out.send(AnswerParts::keyed_meta(
+                        "demo/data",
+                        &[v],
+                        ReplyMeta::new().with_timestamp(Some(&stamp(id, v))),
+                    ))
+                    .expect("a reply the query accepts");
+                });
+                let of =
+                    wz_capi_port::ListenerAsk::queryable(Locality::Remote, false, false, answers);
+                member
+                    .declare_entity_on_wire(&key, WireKey::literal(), None, of)
+                    .expect("the engine has queryables in this build");
+                member
+                    .declare_entity_on_wire(
+                        &key,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::token(()),
+                    )
+                    .expect("the engine has liveliness");
+                asked
+            };
+            let (first, second) = (joins(1), joins(2));
+            members_know_each_other(&turns, &first, &second);
+            let stood = keeps(&first, 1, 10);
+            turns.for_ms(200);
+            let heard: Arc<wz_host_sync::Mutex<Vec<u8>>> = Arc::default();
+            let into = heard.clone();
+            let options = AdvancedSubscriberOptions::default()
+                .with_history(HistoryConfig::new().detect_late_publishers());
+            let _subscriber =
+                EngineSubscriber::declare(&second, "demo/data", options, move |sample| {
+                    sample.with_view(|view| into.lock().extend_from_slice(view.payload));
+                })
+                .expect("the subscriber declares on the cooperative engine");
+            turns.until("the history of the one that stands", || {
+                *heard.lock() == [10]
+            });
+            turns.for_ms(200);
+            let before = stood.load(SeqCst);
+            let third = joins(3);
+            let knows = |members: usize| second.group_member_zids().len() == members;
+            turns.until("the third member to be met", || knows(2));
+            publish(&third, 3, 1);
+            turns.until("its value", || *heard.lock() == [10, 1]);
+            turns.for_ms(200);
+            if its_end_heard {
+                SessionDrive::close(&*third);
+                turns.until("the third member to be gone", || knows(1));
+            } else {
+                network.unheard.lock().unwrap().push((3, 2));
+                SessionDrive::close(&*third);
+                turns.for_ms(50);
+                network.unheard.lock().unwrap().clear();
+                assert!(knows(2), "CONTROL: nobody told of its end");
+            }
+
+            publish(&first, 1, 11);
+            turns.until("the value of the one that stood", || {
+                *heard.lock() == [10, 1, 11]
+            });
+            turns.for_ms(200);
+            let back = turns
+                .open_again(&network, 3, member_config(3, GROUP))
+                .expect("the member joins again");
+            turns.until("the third member to be back", || {
+                knows(2) && back.group_member_zids().len() == 2
+            });
+            publish(&first, 1, 12);
+            turns.for_ms(200);
+            assert_eq!(*heard.lock(), [10, 1, 11, 12], "CONTROL: {its_end_heard}");
+            assert_eq!(stood.load(SeqCst), before, "CONTROL: it is asked nothing");
+
+            network.unheard.lock().unwrap().push((3, 2));
+            let asked = keeps(&back, 3, 2);
+            turns.for_ms(200);
+            network.unheard.lock().unwrap().clear();
+            // Behind a hole in a life that took the place of another nothing reliable is read before the next
+            // JOIN, which asks for the token (`group_member.scxml`, `adrift`).
+            let class = if its_end_heard {
+                Reliability::Reliable
+            } else {
+                Reliability::BestEffort
+            };
+            publish_as(class, &back, 3, 3);
+            turns.until("the value of the one that came back", || {
+                heard.lock().contains(&3)
+            });
+            turns.for_ms(200);
+            publish(&back, 3, 4);
+            turns.for_ms(200);
+            assert_eq!(
+                (asked.load(SeqCst), heard.lock().as_slice()),
+                (2, [10, 1, 11, 12, 2, 3, 4].as_slice()),
+                "its end heard {its_end_heard}: by the value and the token, the older value first"
+            );
+            for member in [&first, &second, &back] {
+                SessionDrive::close(&**member);
+            }
+        };
+        each_seed(|seed| {
+            scene(seed, true);
+            scene(seed, false);
         });
     }
 
@@ -11116,7 +11281,7 @@ mod cut {
 
     /// A JOIN asked from a thread that is not the reader, while the read task holds the reader's
     /// seat, leaves at once: the call sends it through the group's row's send place, and not at
-    /// the next beacon a minute away. CONTROL: the open's JOIN alone has left once the reader
+    /// the next beacon a minute away. CONTROL: the opening's JOINs alone have left once the reader
     /// waits. Turned red by a call that leaves the JOIN to a step of the group's session
     /// (`Session::send_join_on_groups` asking the session's cells, or `GroupTx::join_or_owe` with
     /// no `join_at_once`), the reader then asleep until the beacon.
@@ -11124,20 +11289,19 @@ mod cut {
     fn a_join_asked_while_the_read_task_waits_leaves_at_once() {
         let network = Arc::new(Network::default());
         let mut config = member_config(1, GROUP);
-        config.groups[0].profile.lease_ms = 180_000;
-        config.groups[0].profile.join_interval_ms = 60_000;
         // The reader's wait is bounded by what is due alone.
         config.idle_wait_ms = u32::MAX;
-        let member = open_member(&network, 1, config).expect("the member joins");
+        let member = quiet_member_under(&network, config);
+        let polls = member.takes.polls.load(Ordering::SeqCst);
         SessionDrive::start_read_task(&*member).expect("the member's read task starts");
         // Nothing is due before the beacon a minute away.
         until("the reader to wait on its inputs", || {
-            member.takes.polls.load(Ordering::SeqCst) > 0
+            member.takes.polls.load(Ordering::SeqCst) > polls
         });
         assert_eq!(
             network.beacons_of(1),
-            1,
-            "CONTROL: the open's JOIN alone has left"
+            OPENING_JOINS,
+            "CONTROL: the opening's JOINs alone have left"
         );
         assert_eq!(
             member.send_join_on_groups(),
@@ -11146,7 +11310,7 @@ mod cut {
         );
         assert_eq!(
             network.beacons_of(1),
-            2,
+            OPENING_JOINS + 1,
             "the JOIN left inside the call, not at the next beacon"
         );
         SessionDrive::close(&*member);

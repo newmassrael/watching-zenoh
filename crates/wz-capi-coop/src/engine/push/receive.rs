@@ -141,7 +141,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face,
             sample,
             &came,
-            #[cfg(wz_two_ways)]
+            #[cfg(any(wz_two_ways, wz_members_told))]
             record,
         );
         #[cfg(test)]
@@ -272,7 +272,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face,
             &mut sample,
             &came,
-            #[cfg(wz_two_ways)]
+            #[cfg(any(wz_two_ways, wz_members_told))]
             record,
         );
         PushHanded::DONE
@@ -344,11 +344,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(wz_samples_say_peer, feature = "link-dispatch", wz_two_ways))] face: HeldFace,
         sample: &mut SampleRef<'_>,
         came: &PushCame,
-        #[cfg(wz_two_ways)] record: &InPlaceRecord<'_, '_>,
+        #[cfg(any(wz_two_ways, wz_members_told))] record: &InPlaceRecord<'_, '_>,
     ) -> usize {
         #[cfg(wz_samples_say_peer)]
         {
             sample.link_peer = link_told_of(&held.0, face);
+            // A group's read: no one node is at the end of its face.
+            #[cfg(wz_members_told)]
+            if sample.link_peer.is_none() && record.sender() != 0 {
+                let nodes = held.0.engine.get_room.nodes_came();
+                sample.link_peer = group_at(&held.0.faces, face.at())
+                    .and_then(|group| group.teller(record.sender(), nodes));
+            }
+        }
+        #[cfg(wz_two_ways)]
+        let way = super::two_ways::Way::of(&held.0, record).map(|way| (face.at(), way));
+        #[cfg(all(test, wz_two_ways))]
+        if way.is_some() {
+            self.takes.numbers_read.fetch_add(1, Ordering::Relaxed);
         }
         // A Push of a path whose dispatch task runs goes into the path's lane, its callbacks run
         // there. None is known by its bytes past the lane (`DirectSink::reads_repeats`): every Push of
@@ -360,7 +373,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 sample,
                 came,
                 #[cfg(wz_two_ways)]
-                (face.at(), record),
+                way,
             );
             if left {
                 return 0;
@@ -373,8 +386,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_two_ways)]
         let _runs;
         #[cfg(wz_two_ways)]
-        if let Some(way) = super::two_ways::Way::of(record) {
-            _runs = self.handed_once(&mut held, &mut fan, (face.at(), way));
+        if let Some(way) = way {
+            _runs = self.handed_once(&mut held, &mut fan, way);
         }
         let reached = self.pin_and_call(held, Walk::Sample(sample, &mut fan), false);
         #[cfg(test)]

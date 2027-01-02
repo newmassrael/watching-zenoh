@@ -885,20 +885,24 @@ impl<W: WordCell> RxSnWords<W> {
         }
     }
 
-    /// How many numbers of the two channels a member's JOIN that states these next ones passes over
-    /// ([`Self::seed_pair`], of a member that did not begin anew): those past the last one admitted
-    /// and before the next one. None of a channel that admitted nothing, whose start is not known.
+    /// How many numbers of each of the two channels a member's JOIN that states these next ones passes
+    /// over ([`Self::seed_pair`], of a member that did not begin anew): those past the last one admitted
+    /// and before the next one. `u32::MAX` of a channel that admitted nothing, whose start is not known.
     #[cfg(wz_group_counts_loss)]
-    fn passed_over(&self, mask: Sn, next_reliable: Sn, next_best_effort: Sn) -> u32 {
-        let of = |channel: &W, next: Sn| {
+    fn passed_over(&self, mask: Sn, next: MulticastRxPair) -> [u32; 2] {
+        let pairs = [
+            (&self.reliable, next.reliable),
+            (&self.best_effort, next.best_effort),
+        ];
+        pairs.map(|(channel, next)| {
             let held = word_rx(channel.load(Ordering::Acquire));
             match (held, judge_rx(mask, held, decrement(mask, next)).0) {
-                (None, _) | (_, RxAdmit::Stale) => 0,
+                (None, _) => u32::MAX,
+                (_, RxAdmit::Stale) => 0,
                 (_, RxAdmit::Accept) => 1,
                 (_, RxAdmit::Gap { missing }) => missing.saturating_add(1),
             }
-        };
-        of(&self.reliable, next_reliable).saturating_add(of(&self.best_effort, next_best_effort))
+        })
     }
 
     fn row(&self) -> RxSn {
@@ -1076,29 +1080,39 @@ impl<W: WordCell> RxConduitWords<W> {
     }
 
     /// How many numbers a JOIN that states these next ones passes over, of a member that did not begin
-    /// anew: `by_priority` where it states a pair for each priority
+    /// anew and was heard at the gates of `rows`, which count by one run of numbers: of each channel those
+    /// past what any of them admitted. `by_priority` where it states a pair for each priority
     /// ([`Self::seed_join_per_priority`]), else `stated` for the DEFAULT conduit alone
     /// ([`Self::seed_join`]). Asked before the JOIN seeds them.
     #[cfg(wz_group_counts_loss)]
-    pub(crate) fn passed_over(
-        &self,
+    pub(crate) fn passed_over<'a, I: Iterator<Item = &'a Self>>(
+        rows: impl Fn() -> I,
         mask: Sn,
         stated: MulticastRxPair,
         by_priority: Option<&[MulticastRxPair; crate::qos::Priority::NUM]>,
-    ) -> u32 {
+    ) -> u32
+    where
+        W: 'a,
+    {
+        let least =
+            |passed: [u32; 2], more: [u32; 2]| [passed[0].min(more[0]), passed[1].min(more[1])];
+        let sum = |over: u32, passed: [u32; 2]| {
+            let known = passed.into_iter().filter(|passed| *passed != u32::MAX);
+            known.fold(over, u32::saturating_add)
+        };
         #[cfg(feature = "transport-qos")]
         if let Some(pairs) = by_priority {
-            return (self.conduits.iter().zip(pairs)).fold(0, |over: u32, (conduit, pair)| {
-                over.saturating_add(conduit.passed_over(mask, pair.reliable, pair.best_effort))
+            return pairs.iter().enumerate().fold(0, |over, (at, pair)| {
+                let conduits = rows().filter_map(|row| row.conduits.get(at));
+                let passed = conduits.map(|conduit| conduit.passed_over(mask, *pair));
+                sum(over, passed.fold([u32::MAX; 2], least))
             });
         }
         #[cfg(not(feature = "transport-qos"))]
         let _ = by_priority;
-        self.select(crate::qos::Priority::DEFAULT).passed_over(
-            mask,
-            stated.reliable,
-            stated.best_effort,
-        )
+        let conduits = rows().map(|row| row.select(crate::qos::Priority::DEFAULT));
+        let passed = conduits.map(|conduit| conduit.passed_over(mask, stated));
+        sum(0, passed.fold([u32::MAX; 2], least))
     }
 
     /// Whether a number of the DEFAULT conduit's reliable channel before `next`, the one a member's
@@ -2587,12 +2601,13 @@ mod tests {
     /// it states, of each conduit where it states each priority's: none where it states a number
     /// heard, or the one after the last, and none of a channel nothing was heard on. The seed leaves
     /// none of them to the frame behind it. Turned red by a count of one channel alone, by the number
-    /// it states counted with those before it, or by a JOIN that came late read as one ahead by
-    /// nearly the whole ring.
+    /// it states counted with those before it, by a JOIN that came late read as one ahead by nearly the
+    /// whole ring, or by the gates of one address whose channels were heard further on at another.
     #[cfg(wz_group_counts_loss)]
     #[test]
     fn a_join_passes_over_the_numbers_it_says_and_none_it_heard() {
         use crate::qos::Priority;
+        type Gates = RxConduitWords<core::cell::Cell<u64>>;
         let mask = mask_from_res(0x00);
         let pair = |reliable, best_effort| MulticastRxPair {
             reliable,
@@ -2606,7 +2621,8 @@ mod tests {
             (pair(2, 0), 0),
         ] {
             let rx = RxConduitWords::<core::cell::Cell<u64>>::new(0);
-            assert_eq!(rx.passed_over(mask, next, None), 0, "nothing heard");
+            let passed = |rx: &Gates| Gates::passed_over(|| [rx].into_iter(), mask, next, None);
+            assert_eq!(passed(&rx), 0, "nothing heard");
             rx.seed_join(mask, 0, 0, JoinBegins::Anew);
             for (reliable, last) in [(true, 4), (false, 2)] {
                 for sn in 0..=last {
@@ -2614,9 +2630,14 @@ mod tests {
                     assert_eq!(heard, RxAdmit::Accept, "CONTROL");
                 }
             }
-            assert_eq!(rx.passed_over(mask, next, None), over, "{next:?}");
+            assert_eq!(passed(&rx), over, "{next:?}");
+            // One heard elsewhere too, its reliable channel one further on and the other one less.
+            let other = Gates::new(0);
+            other.seed_join(mask, 6, 2, JoinBegins::Anew);
+            let least = Gates::passed_over(|| [&rx, &other].into_iter(), mask, next, None);
+            assert_eq!(least, over.saturating_sub(1), "{next:?}, heard at two");
             rx.seed_join(mask, next.reliable, next.best_effort, JoinBegins::No);
-            assert_eq!(rx.passed_over(mask, next, None), 0, "{next:?}, seeded");
+            assert_eq!(passed(&rx), 0, "{next:?}, seeded");
         }
         #[cfg(feature = "transport-qos")]
         {
@@ -2624,7 +2645,8 @@ mod tests {
             rx.seed_join_per_priority(mask, &[pair(1, 1); Priority::NUM], JoinBegins::Anew);
             let next = [pair(2, 1); Priority::NUM];
             let each = u32::try_from(Priority::NUM).expect("a few priorities");
-            assert_eq!(rx.passed_over(mask, next[0], Some(&next)), each);
+            let passed = Gates::passed_over(|| [&rx].into_iter(), mask, next[0], Some(&next));
+            assert_eq!(passed, each);
         }
     }
 

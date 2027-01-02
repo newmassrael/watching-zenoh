@@ -41,6 +41,7 @@ on until its session is closed.
   `z_result_t _z_liveliness_subscription_undeclare_all(_z_session_t *zn) {`
 - cells: `z_liveliness_declare_subscriber [13] [bt]*`, `z_liveliness_declare_subscriber 2 *`,
   `z_liveliness_declare_subscriber 4 live`, `z_liveliness_declare_subscriber 0 scene-own-token`,
+  `z_liveliness_declare_subscriber 0 scene-own-link-to-a-group-lost`,
   `z_liveliness_declare_background_subscriber [12] [bt]*`,
   `z_liveliness_declare_background_subscriber 3 live`
 

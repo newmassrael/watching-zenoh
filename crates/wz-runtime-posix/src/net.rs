@@ -361,9 +361,18 @@ impl LinkWaits for PosixWaits {
     }
 }
 
+/// How many bytes one read of a wake takes: the count an eventfd is read as, and of a pipe as many of
+/// its writes as come together.
+const WAKE_READ: usize = if cfg!(any(target_os = "linux", target_os = "android")) {
+    core::mem::size_of::<u64>()
+} else {
+    64
+};
+
 /// Read what `fd`, a wake's read end, holds until it holds nothing: the wake is quiet again.
 fn drain(fd: c_int) {
-    let mut buf = [0u8; 64];
+    // No more than a read takes: it stands in the frame of every wait.
+    let mut buf = [0u8; WAKE_READ];
     loop {
         // SAFETY: a live buffer of its length, on the caller's non-blocking descriptor.
         let read = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };

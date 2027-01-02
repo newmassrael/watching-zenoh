@@ -351,7 +351,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ),
         places: Option<&registry::LinkLegs>,
         #[cfg_attr(
-            not(any(all(wz_leaves_answers, wz_own_snapshot), test)),
+            not(any(all(wz_leaves_answers, wz_own_snapshot), all(test, feature = "std"))),
             allow(unused_variables)
         )]
         issue: bool,

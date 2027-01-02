@@ -132,7 +132,13 @@ fn cli(args: Vec<String>) -> u8 {
         Err(message) => return usage_error("wz-verify", &message),
     };
     if command == "change" {
-        return emit(change::command(&root, gates::ALL, &rest));
+        let kept = code().and_then(counts::OfFiles::of_this_machine);
+        let readings = readings();
+        let report = change::command(&root, gates::ALL, &rest, kept.as_ref(), readings.as_ref());
+        if let Some(readings) = readings {
+            readings.keep();
+        }
+        return emit(report);
     }
     if command == "counts" {
         return emit(counts::command(

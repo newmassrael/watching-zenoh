@@ -365,12 +365,13 @@ link-expiry = ["session-unicast", "secure-stream"]
 # The fragments of a datagram link paced as the `datagram-fragment-pacing` policy says
 # (`DATAGRAM_FRAGMENT_BURST`, `DATAGRAM_FRAGMENT_GAP_US`): the link keeps a fragment that is
 # not due yet in its ring, behind which every later frame waits, and writes it once its session
-# tells it a time at or past its due (`wz-session-core`'s `fragment-pacing`), again at each tick
-# while its socket has no room for it; a sender waits
+# tells it a time at or past its due (`wz-session-core`'s `fragment-pacing`). One its socket has no
+# room for then is a write the link owes its stack, which its reader waits for the room of
+# (`keeps-rest`); a sender waits
 # only while that ring is full, in place by the socket's own measured hold
 # (`udp_link::DatagramSocket::hold_for`). Off by default: a build without it paces nothing and
 # its links carry none of it.
-fragment-pacing = ["session-unicast", "wz-session-core/fragment-pacing"]
+fragment-pacing = ["keeps-rest", "session-unicast", "wz-session-core/fragment-pacing"]
 
 # A datagram link keeps a datagram its socket had no room for as it was handed in its ring, behind which every
 # later frame waits, and offers it again once its session tells it a time (`stream_link::paced`):
@@ -566,6 +567,11 @@ hears-parts = ["session-unicast", "wz-session-core/reply-loss-marks"]
 # (`stream_link::rest`), which the session bounds where `LINK_TX_NO_PROGRESS_MS` is stated. Named by
 # the pico ABI's capability of the same name.
 reader-never-waits = ["keeps-rest", "session-unicast", "wz-session-core/reader-never-waits"]
+# `closes-by-turns`: the close of a session's one link is drained by turns its session's close waits
+# between with nothing held (`faces::FacePlaces::closes_side_by_side`), as those of several links are
+# wherever a session takes faces (`listen`, `group`). Named by the engine whose session is closed
+# beside other threads. Off, a session of one link ends it whole in one call.
+closes-by-turns = ["session-unicast"]
 # No `session-close-ingress` here: the lifecycle verbs compile only beside a
 # secure channel (decision D2 of docs/session-lifecycle-intent.md), and this
 # runtime cannot promise one, so a feature naming the verbs here would name a
@@ -895,6 +901,7 @@ workspace = true
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
 hears-parts = "use: A get whose long answer arrives over a slow link counts its time from each part of it read, so an answer that is on its way is not given up as late."
+closes-by-turns = "use: A program closes its session of one link while another of its threads is stopped inside a call, and the close ends in its time with what the link had room for sent."
 app-link-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
 link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
 listen-set = "use: An address whose handshakes are as many as it admits takes no further link while the other addresses of the node go on taking theirs."

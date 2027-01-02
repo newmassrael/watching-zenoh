@@ -4554,6 +4554,8 @@ layer_c0_test_discipline() {
     _runci_leg lock_offline_grade.selftest -- bash scripts/lib/lock-offline-grade.sh --selftest
     # What the commit hook asks of the commit being made, by four of the gates below, each refusing once.
     _runci_leg change_gates.selftest -- bash scripts/lib/change-gates.sh --selftest
+    # The delta gates of a landing asked of each commit, on a fixture repository.
+    _runci_leg commit_gates.selftest -- python3 scripts/lib/commit_gates.py --selftest
     _runci_leg changed_crate_packages.selftest -- python3 scripts/lib/changed_crate_packages.py --selftest
     _runci_leg merge_tests.selftest -- python3 scripts/lib/merge_tests.py --selftest
     # The landing flow's phases and the hooks' sections, read from the queue's log and from bash's
@@ -23096,11 +23098,12 @@ PY
     # the test makes in a network of its own. With `connectivity`, whose links say which address
     # each member is known by, and `config-policy` and `listen-in-background`, by which a session
     # opens before its group has a device, and `group-interface-auto`, by which one is left to the
-    # host, and `log-sink`, by which a host that gives no notices is seen to be said so once.
+    # host, and `log-sink`, by which a host that gives no notices is seen to be said so once, and
+    # `session-counts`, by which each value put meanwhile is accounted for.
     # Serial, for the devices' names.
     wz_test_args wz-capi-pico group_device_returns
     _runci_leg a-pico-c-abi-session-follows-its-group-s-device -- _runci_guarded_test "M a pico C ABI session follows its group's device" \
-        cargo test -p wz-capi-pico --features connectivity,config-policy,group-interface-auto,link-settings,listen-in-background,log-sink "${WZ_TEST_ARGS[@]}" \
+        cargo test -p wz-capi-pico --features connectivity,config-policy,group-interface-auto,link-settings,listen-in-background,log-sink,session-counts "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
     # A scout by a device the host has not, has down, or gives no descriptor to ask by: a link that
     # did not open, its cause in the thread's record (`call-cause`), and not a wrong locator; and one

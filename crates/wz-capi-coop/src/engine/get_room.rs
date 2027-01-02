@@ -31,6 +31,9 @@ pub(super) struct GetRoom {
     nodes: u32,
     /// Whether a column waits for a node to ask.
     awaits_node: bool,
+    /// The low bits of that count as the session's one link came up last ([`Self::link_came`]).
+    #[cfg(wz_link_beside)]
+    link: u8,
     /// Whether a column waits for the end of a call of its gets ([`Self::awaits_call`]).
     #[cfg(wz_leaves_answers)]
     awaits_call: bool,
@@ -54,6 +57,8 @@ impl GetRoom {
             tells_by_us: Self::NONE,
             nodes: 0,
             awaits_node: false,
+            #[cfg(wz_link_beside)]
+            link: 0,
             #[cfg(wz_leaves_answers)]
             awaits_call: false,
             #[cfg(feature = "listen")]
@@ -90,6 +95,18 @@ impl GetRoom {
     /// How many nodes the session came to reach, a word that wraps: only its moving is read.
     pub(super) fn nodes_came(&self) -> u32 {
         self.nodes
+    }
+
+    /// The node that came last is the one at the end of the session's one link.
+    #[cfg(wz_link_beside)]
+    pub(super) fn link_comes(&mut self) {
+        self.link = self.nodes as u8;
+    }
+
+    /// How many nodes the session had come to reach as its one link came up last.
+    #[cfg(wz_link_beside)]
+    pub(super) fn link_came(&self) -> u32 {
+        wz_session_core::multicast_dispatch::count_it_came_by(self.link, self.nodes)
     }
 
     /// A column asks whether a node came since [`Self::nodes_came`] answered `since`: whether it

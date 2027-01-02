@@ -113,9 +113,9 @@ const PARTS: u64 = 8;
 /// How many parts after the first ask of a beat each of its asks goes, as the node's document says.
 const ASKS_AT: [u64; 4] = [0, 1, 3, 9];
 
-/// How many parts behind the last ask of a beat that had no answer the next goes, and each one behind the
-/// one before it, as the document says: the last of these from there on.
-const PAST_BEAT: [u64; 4] = [8, 16, 32, 64];
+/// How often the wait for the next ask doubles past the last one of a beat that had no answer, from a whole
+/// lease behind it, as the document says: the longest from there on.
+const PAST_DOUBLED: u32 = 3;
 
 /// The longest wait, half of how far from the present an [`Instant`] is read: a node may state any lease.
 pub(crate) const WAIT_MOST_MS: u64 = 1 << 30;
@@ -167,8 +167,8 @@ impl Hours {
             Due::Ask => match ASKS_AT.get(made) {
                 Some(next) => next.saturating_sub(*last),
                 None => {
-                    let past = usize::from(asks).saturating_sub(made);
-                    *PAST_BEAT.get(past).or(PAST_BEAT.last())?
+                    let past = u32::from(asks).saturating_sub(ASKS_AT.len() as u32);
+                    PARTS.wrapping_shl(past.min(PAST_DOUBLED))
                 }
             },
             Due::Window => 1,

@@ -50,7 +50,7 @@ use wz_corpus::{Corpus, ObjectId};
 use super::deterministic_test_layer_gate as layer;
 use crate::base_tree;
 use crate::counts::Parts;
-use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+use crate::gate::{prog, Context, Found, Gate, Moved, Origin, Reads, Report};
 use crate::test_code::harness_of;
 use crate::unmodeled_locks;
 
@@ -1824,6 +1824,20 @@ fn by_crate<'s>(
 
 /// Each crate and rule with more sites here than in the base, naming the modules that grew.
 fn grown(here: (&Census, &[String]), base: (&Census, &[String])) -> Vec<String> {
+    grown_rows(here, base)
+        .into_iter()
+        .map(|g| g.said.text)
+        .collect()
+}
+
+/// A crate that has more sites of a rule than the tree before, and the modules that grew.
+struct Grown {
+    said: Found,
+    modules: Vec<String>,
+}
+
+/// [`grown`], each keyed by its crate and rule, with the modules that grew.
+fn grown_rows(here: (&Census, &[String]), base: (&Census, &[String])) -> Vec<Grown> {
     let had = by_crate(base.0, base.1);
     let none = BTreeMap::new();
     let mut out = Vec::new();
@@ -1835,25 +1849,79 @@ fn grown(here: (&Census, &[String]), base: (&Census, &[String])) -> Vec<String> 
             continue;
         }
         let what = rule_of(rule).map_or("", |(_, what)| what);
-        let places: Vec<String> = modules
+        let (grew, places): (Vec<String>, Vec<String>) = modules
             .iter()
             .filter_map(|(module, lines)| {
                 let had = before.get(module).map_or(0, |lines| lines.len());
                 (lines.len() > had).then(|| {
-                    format!(
+                    let place = format!(
                         "`{module}` {} from {had}: line {}",
                         lines.len(),
                         listed(lines)
-                    )
+                    );
+                    (module.to_string(), place)
                 })
             })
-            .collect();
-        out.push(format!(
-            "{krate} has {now} site(s) of {rule}, {then} before: {what} ({})",
-            places.join("; ")
-        ));
+            .unzip();
+        out.push(Grown {
+            said: Found {
+                key: format!("{krate}:{rule}"),
+                text: format!(
+                    "{krate} has {now} site(s) of {rule}, {then} before: {what} ({})",
+                    places.join("; ")
+                ),
+            },
+            modules: grew,
+        });
     }
     out
+}
+
+/// What `tree` has of the rule that `parent` did not: the growth of a crate's sites of a rule,
+/// and a site of the system layer's place. A merge is charged only with the growth of a module it
+/// combined: where both sides added sites, each of them is a growth over one parent that the other
+/// has already.
+fn between(
+    tree: &Corpus,
+    parent: &Corpus,
+    moved: &Moved,
+    merge: bool,
+    parts: &Parts<'_>,
+) -> Result<Vec<Found>, String> {
+    let mut known = Known {
+        layer: layer::Held::keeping(*parts),
+        ..Known::default()
+    };
+    // The parent first: what it holds of a file is what most of this tree holds too.
+    let (had, had_crates) =
+        census_of(parts, parent, &mut known).map_err(|e| format!("a parent: {e}"))?;
+    if !had.unread.is_empty() {
+        return Err(format!(
+            "a parent is not read whole: {}",
+            had.unread.join("; ")
+        ));
+    }
+    let (found, crates) = census_of(parts, tree, &mut known)?;
+    if !found.unread.is_empty() {
+        return Err(format!("not read whole: {}", found.unread.join("; ")));
+    }
+    let combined = |module: &String| moved.paths.contains(file_of(module));
+    let mut out: Vec<Found> = grown_rows((&found, &crates), (&had, &had_crates))
+        .into_iter()
+        .filter(|g| !merge || g.modules.iter().any(combined))
+        .map(|g| g.said)
+        .collect();
+    let stood: BTreeSet<String> = placed(&had, &had_crates).into_iter().collect();
+    out.extend(
+        placed(&found, &crates)
+            .into_iter()
+            .filter(|said| !stood.contains(said))
+            .map(|text| Found {
+                key: text.clone(),
+                text,
+            }),
+    );
+    Ok(out)
 }
 
 /// Each site of a module in a crate's place of the system layer (`layer::in_place`): there is none,
@@ -2100,6 +2168,20 @@ impl Gate for HostTestRule {
 
     fn check(&self, cx: &Context) -> Report {
         check(cx, None)
+    }
+
+    fn change_from(
+        &self,
+        tree: &Corpus,
+        parent: &Corpus,
+        moved: &Moved,
+        merge: bool,
+        parts: &Parts<'_>,
+    ) -> Option<Result<Vec<Found>, String>> {
+        if !moved.paths.iter().any(|path| path.starts_with("crates/")) {
+            return None;
+        }
+        Some(between(tree, parent, moved, merge, parts))
     }
 
     fn selftest(&self, _cx: &Context) -> Report {

@@ -1885,6 +1885,7 @@
 "wz-capi-coop:searches:::ef0eca03 query" = ""
 "wz-capi-coop:searches:::ef0eca03 queryable" = ""
 "wz-capi-coop:searches:::ef0eca03 replay-cache" = ""
+"wz-capi-coop:searches:::ef0eca03 send-wait" = ""
 "wz-capi-coop:searches:::ef0eca03 ticker" = ""
 
 # A listener whose links are the program's and tell what they hold, with no QUIC: the one form in
@@ -2703,6 +2704,11 @@
 "wz-capi-coop:tests::close_drain:::d6b26028 queryable" = ""
 "wz-capi-coop:tests::close_drain:::d6b26028 std" = ""
 
+# What a close counts of the puts its links owed (`session-counts`), refused puts left out.
+"wz-capi-coop:tests::close_drain:::f6c5c1ac" = "wz-capi-coop|hook|tests::close_drain::|"
+"wz-capi-coop:tests::close_drain:::f6c5c1ac push" = ""
+"wz-capi-coop:tests::close_drain:::f6c5c1ac session-counts" = ""
+
 # How long a close listens to a peer, in a build whose close may ask that peer what it read
 # (`close-confirm`).
 "wz-capi-coop:tests::close_quiet:::61df3548" = "wz-capi-coop|hook|tests::close_quiet::|"
@@ -3046,6 +3052,27 @@
 "wz-capi-coop:tests::congestion::the_sessions_message_reading_counts_what_its_link_received:6ad5a2e4 group" = ""
 "wz-capi-coop:tests::congestion::the_sessions_message_reading_counts_what_its_link_received:6ad5a2e4 resource-snapshot" = ""
 "wz-capi-coop:tests::congestion::the_sessions_message_reading_counts_what_its_link_received:6ad5a2e4 transport-stats" = ""
+"wz-capi-coop:tests::datagram_congested:::a1cb64a9" = "wz-capi-coop|hook|tests::datagram_congested::|"
+"wz-capi-coop:tests::datagram_congested:::a1cb64a9 -default" = ""
+"wz-capi-coop:tests::datagram_congested:::a1cb64a9 app-transport" = ""
+"wz-capi-coop:tests::datagram_congested:::a1cb64a9 link-facts" = ""
+"wz-capi-coop:tests::datagram_congested:::a1cb64a9 listen" = ""
+"wz-capi-coop:tests::datagram_congested:::a1cb64a9 liveliness" = ""
+"wz-capi-coop:tests::datagram_congested:::a1cb64a9 liveliness-get" = ""
+"wz-capi-coop:tests::datagram_congested:::a1cb64a9 push" = ""
+"wz-capi-coop:tests::datagram_congested:::a1cb64a9 query" = ""
+"wz-capi-coop:tests::datagram_congested:::a1cb64a9 queryable" = ""
+"wz-capi-coop:tests::datagram_congested:::a1cb64a9 routing-namespace" = ""
+"wz-capi-coop:tests::datagram_congested:::a1cb64a9 session-counts" = ""
+"wz-capi-coop:tests::datagram_congested:::a1cb64a9 std" = ""
+"wz-capi-coop:tests::datagram_congested:::a1cb64a9 threads" = ""
+"wz-capi-coop:tests::datagram_congested:::a1cb64a9 transport-stats" = ""
+
+# A put its caller was refused for room is no loss of its link's (`session-counts`): the dial role's
+# face the only one, and the faces under the session's send lock.
+"wz-capi-coop:tests::datagram_congested:::f6c5c1ac" = "wz-capi-coop|hook|tests::datagram_congested::|"
+"wz-capi-coop:tests::datagram_congested:::f6c5c1ac push" = ""
+"wz-capi-coop:tests::datagram_congested:::f6c5c1ac session-counts" = ""
 "wz-capi-coop:tests::datagram_congested::a_declaration_its_host_refuses_beside_a_read_is_never_heard:6ddc4c8c" = "wz-capi-coop|hook|tests::datagram_congested::a_declaration_its_host_refuses_beside_a_read_is_never_heard|"
 "wz-capi-coop:tests::datagram_congested::a_declaration_its_host_refuses_beside_a_read_is_never_heard:6ddc4c8c declare" = ""
 "wz-capi-coop:tests::datagram_congested::a_declaration_its_host_refuses_beside_a_read_is_never_heard:6ddc4c8c interest-answer" = ""
@@ -3659,6 +3686,16 @@
 "wz-capi-coop:tests::group::alive::a_key_a_member_and_a_link_say:c707084a liveliness" = ""
 "wz-capi-coop:tests::group::alive::a_key_a_member_and_a_link_say:c707084a multicast-beside-unicast" = ""
 
+# What a member that comes late, or comes back, keeps (`tests::group::alive::`) is heard before the
+# value it sends ahead of its token, to an advanced subscriber.
+"wz-capi-coop:tests::group::alive::a_late_members_first:e4423cf1" = "wz-capi-coop|hook|tests::group::alive::a_late_members_first|"
+"wz-capi-coop:tests::group::alive::a_late_members_first:e4423cf1 advanced" = ""
+"wz-capi-coop:tests::group::alive::a_late_members_first:e4423cf1 app-transport" = ""
+"wz-capi-coop:tests::group::alive::a_late_members_first:e4423cf1 group" = ""
+"wz-capi-coop:tests::group::alive::a_late_members_first:e4423cf1 liveliness" = ""
+"wz-capi-coop:tests::group::alive::a_late_members_first:e4423cf1 query" = ""
+"wz-capi-coop:tests::group::alive::a_late_members_first:e4423cf1 queryable" = ""
+
 # A member lost and heard again while a link's peer says its key (`tests::group::alive::`), told by
 # the links each subscriber hears (`link-sets`).
 "wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46" = "wz-capi-coop|hook|tests::group::alive::a_member_heard_again_beside_a_link|"
@@ -3929,43 +3966,43 @@
 "wz-capi-coop:tests::group_congested:::cdabcb8c multicast-send-hold" = ""
 "wz-capi-coop:tests::group_congested:::cdabcb8c std" = ""
 "wz-capi-coop:tests::group_congested:::cdabcb8c threads" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:be7f5c67" = "wz-capi-coop|hook|tests::group_congested::a_droppable_put_has_one_wait|"
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:be7f5c67 -default" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:be7f5c67 app-transport" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:be7f5c67 connectivity" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:be7f5c67 group" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:be7f5c67 listen" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:be7f5c67 liveliness" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:be7f5c67 local-subscriber" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:be7f5c67 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:be7f5c67 multicast-send-hold" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:be7f5c67 push" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:be7f5c67 query" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:be7f5c67 query-replies-with-final" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:be7f5c67 queryable" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:be7f5c67 std" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:be7f5c67 threads" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:be7f5c67 tx-held-wait" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:be7f5c67 udp-listen" = ""
 
 # A droppable put to a full group and a full link beside it, where every send holds one lock of the
 # session through its wait for room: here the session's one lock, of a target with no lock for the
 # faces (the environment builds every crate over the port again, so its scope is `lane`), and in the
 # leg with no environment the send lock of a library of `threads` with no `face-send-places`.
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9" = "wz-capi-coop|lane|tests::group_congested::a_droppable_put_has_one_wait|"
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 @env:WZ_COOP_VALUE_LOCKS=off" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 app-transport" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 group" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 listen" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 liveliness" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 local-queryable" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 local-subscriber" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 multicast-beside-unicast" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 multicast-send-hold" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 query" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 queryable" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 tx-held-wait" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 udp-listen" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a" = "wz-capi-coop|hook|tests::group_congested::a_droppable_put_has_one_wait|"
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a -default" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a app-transport" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a connectivity" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a group" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a listen" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a liveliness" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a local-subscriber" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a multicast-beside-unicast" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a multicast-send-hold" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a push" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a query" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a query-replies-with-final" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a queryable" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a std" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a threads" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a tx-held-wait" = ""
-"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a udp-listen" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:eef6d6c3" = "wz-capi-coop|lane|tests::group_congested::a_droppable_put_has_one_wait|"
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:eef6d6c3 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:eef6d6c3 app-transport" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:eef6d6c3 group" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:eef6d6c3 listen" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:eef6d6c3 liveliness" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:eef6d6c3 local-queryable" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:eef6d6c3 local-subscriber" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:eef6d6c3 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:eef6d6c3 multicast-send-hold" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:eef6d6c3 query" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:eef6d6c3 queryable" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:eef6d6c3 tx-held-wait" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:eef6d6c3 udp-listen" = ""
 
 # A long get on a full group in a session that carries no queryable, so nothing of it owes an answer,
 # each face's send place its own: what the get leaves on the group's link is its own to give up.
@@ -4346,6 +4383,15 @@
 "wz-capi-coop:tests::group_pace:::65bc6508" = "wz-capi-coop|hook|tests::group_pace::|"
 "wz-capi-coop:tests::group_pace:::65bc6508 app-transport" = ""
 "wz-capi-coop:tests::group_pace:::65bc6508 group" = ""
+"wz-capi-coop:tests::group_restarted::life::apart::a_key_apart_the_rules_refuse_is_waited_for_by_none:81b1823e" = "wz-capi-coop|hook|tests::group_restarted::life::apart::a_key_apart_the_rules_refuse_is_waited_for_by_none|"
+"wz-capi-coop:tests::group_restarted::life::apart::a_key_apart_the_rules_refuse_is_waited_for_by_none:81b1823e access-acl-multicast" = ""
+"wz-capi-coop:tests::group_restarted::life::apart::a_key_apart_the_rules_refuse_is_waited_for_by_none:81b1823e app-transport" = ""
+"wz-capi-coop:tests::group_restarted::life::apart::a_key_apart_the_rules_refuse_is_waited_for_by_none:81b1823e group" = ""
+"wz-capi-coop:tests::group_restarted::life::apart::a_key_apart_the_rules_refuse_is_waited_for_by_none:81b1823e liveliness" = ""
+"wz-capi-coop:tests::group_restarted::life::apart::a_key_apart_the_rules_refuse_is_waited_for_by_none:81b1823e multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_restarted::life::apart::a_key_apart_the_rules_refuse_is_waited_for_by_none:81b1823e query" = ""
+"wz-capi-coop:tests::group_restarted::life::apart::a_key_apart_the_rules_refuse_is_waited_for_by_none:81b1823e queryable" = ""
+"wz-capi-coop:tests::group_restarted::life::apart::a_key_apart_the_rules_refuse_is_waited_for_by_none:81b1823e std" = ""
 
 # A group beside a traffic policy in a build that cannot govern it: the policy leaves it alone
 # and the open says so.
@@ -5375,6 +5421,11 @@
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 queryable" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 std" = ""
 
+# A put whose link goes in its wait where the dial role's face is the only one (`session-counts`).
+"wz-capi-coop:tests::lost_in_a_wait:::f6c5c1ac" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
+"wz-capi-coop:tests::lost_in_a_wait:::f6c5c1ac push" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::f6c5c1ac session-counts" = ""
+
 # What a get's report says of the one link of a session that takes no other (no `listen`), whose
 # request waits by a plan's write: the legs above that report hold `listen`. NOT YET MEASURED.
 "wz-capi-coop:tests::lost_in_a_wait::a_waiting_gets_report:434cc4d3" = "wz-capi-coop|hook|tests::lost_in_a_wait::a_waiting_gets_report|"
@@ -5819,17 +5870,30 @@
 # A droppable put behind a send that waits for room with the lock its turn is on held: the session's
 # one lock (by its environment, as above), and the send lock of a library of `threads` with no
 # `face-send-places`. Scope `lane`: each searches the orders of its threads by the model checker.
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e" = "wz-capi-coop|lane|tests::place_turn::searches::a_droppable_put|"
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e @env:WZ_COOP_VALUE_LOCKS=off" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e admission-retry" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e atomic-tx" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e listen" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e local-queryable" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e model" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e publish-targets" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e push" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e query" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e queryable" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:1139856d" = "wz-capi-coop|lane|tests::place_turn::searches::a_droppable_put|"
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:1139856d @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:1139856d admission-retry" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:1139856d atomic-tx" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:1139856d listen" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:1139856d local-queryable" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:1139856d model" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:1139856d publish-targets" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:1139856d push" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:1139856d query" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:1139856d queryable" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:2c568d7c" = "wz-capi-coop|lane|tests::place_turn::searches::a_droppable_put|"
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:2c568d7c -default" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:2c568d7c connectivity" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:2c568d7c listen" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:2c568d7c local-queryable" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:2c568d7c model" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:2c568d7c push" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:2c568d7c query" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:2c568d7c query-replies-with-final" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:2c568d7c queryable" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:2c568d7c std" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:2c568d7c threads" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:2c568d7c tx-held-wait" = ""
 
 # A droppable put answered in its wait wherever the session is kept from it.
 "wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68" = "wz-capi-coop|hook|tests::place_turn::searches::a_droppable_put|"
@@ -5843,19 +5907,6 @@
 "wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68 send-wait" = ""
 "wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68 std" = ""
 "wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68 threads" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414" = "wz-capi-coop|lane|tests::place_turn::searches::a_droppable_put|"
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 -default" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 connectivity" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 listen" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 local-queryable" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 model" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 push" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 query" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 query-replies-with-final" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 queryable" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 std" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 threads" = ""
-"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 tx-held-wait" = ""
 
 # Puts at rest and in a batch window over links that lend their one ring record (`PUSHES_AT_REST`):
 # `tx-lend-only` where each face has its own send place, as the C library builds it, its puts
@@ -6052,21 +6103,6 @@
 "wz-capi-coop:tests::put_targets:::4276d381 query" = ""
 "wz-capi-coop:tests::put_targets:::4276d381 queryable" = ""
 
-# The same module where a place of the faces has a ring of laid puts (`host-pages`): a retried put's
-# later offer finds its place by a path of that form.
-"wz-capi-coop:tests::put_targets:::4c35a016" = "wz-capi-coop|hook|tests::put_targets::|"
-"wz-capi-coop:tests::put_targets:::4c35a016 admission-retry" = ""
-"wz-capi-coop:tests::put_targets:::4c35a016 face-send-places" = ""
-"wz-capi-coop:tests::put_targets:::4c35a016 host-pages" = ""
-"wz-capi-coop:tests::put_targets:::4c35a016 link-report" = ""
-"wz-capi-coop:tests::put_targets:::4c35a016 listen" = ""
-"wz-capi-coop:tests::put_targets:::4c35a016 local-subscriber" = ""
-"wz-capi-coop:tests::put_targets:::4c35a016 publish-reached-targets" = ""
-"wz-capi-coop:tests::put_targets:::4c35a016 publish-target" = ""
-"wz-capi-coop:tests::put_targets:::4c35a016 query" = ""
-"wz-capi-coop:tests::put_targets:::4c35a016 queryable" = ""
-"wz-capi-coop:tests::put_targets:::4c35a016 transport-stats" = ""
-
 # Puts to sets and to lists of nodes with their sends reported and retried where each face has a send
 # place of its own (`face-send-places`), whose retry passes the faces apart. `transport-stats` counts
 # the puts that find no room.
@@ -6081,6 +6117,21 @@
 "wz-capi-coop:tests::put_targets:::5295080a query" = ""
 "wz-capi-coop:tests::put_targets:::5295080a queryable" = ""
 "wz-capi-coop:tests::put_targets:::5295080a transport-stats" = ""
+
+# The same module where a place of the faces has a ring of laid puts (`host-pages`): a retried put's
+# later offer finds its place by a path of that form.
+"wz-capi-coop:tests::put_targets:::82ae3481" = "wz-capi-coop|hook|tests::put_targets::|"
+"wz-capi-coop:tests::put_targets:::82ae3481 admission-retry" = ""
+"wz-capi-coop:tests::put_targets:::82ae3481 face-send-places" = ""
+"wz-capi-coop:tests::put_targets:::82ae3481 host-pages" = ""
+"wz-capi-coop:tests::put_targets:::82ae3481 link-report" = ""
+"wz-capi-coop:tests::put_targets:::82ae3481 listen" = ""
+"wz-capi-coop:tests::put_targets:::82ae3481 local-subscriber" = ""
+"wz-capi-coop:tests::put_targets:::82ae3481 publish-reached-targets" = ""
+"wz-capi-coop:tests::put_targets:::82ae3481 publish-target" = ""
+"wz-capi-coop:tests::put_targets:::82ae3481 query" = ""
+"wz-capi-coop:tests::put_targets:::82ae3481 queryable" = ""
+"wz-capi-coop:tests::put_targets:::82ae3481 transport-stats" = ""
 
 # Puts to sets and to lists of nodes (`TargetNodes::reached`) with their sends reported and retried,
 # in the send-lock form: each link's outcome noted as the put's legs settle it, and the puts that
@@ -6627,6 +6678,25 @@
 "wz-capi-coop:tests::send_wait:::c0f94748 listen" = ""
 "wz-capi-coop:tests::send_wait:::c0f94748 send-wait" = ""
 
+# The same wait beside a read task that reads on, one another thread stops, and another thread's steps,
+# searched in the build of the laid puts' leg. Scope `lane`: its tests ran 46 s (2027-01-01).
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127" = "wz-capi-coop|lane|tests::send_wait::searches::|"
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 app-transport" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 declare" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 group" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 host-pages" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 lease-beside-read" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 link-facts" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 listen" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 liveliness" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 model" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 push" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 query" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 queryable" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 send-wait" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 threads" = ""
+
 # The counts of the next leg in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`), where a link is read
 # under the session's lock (`Session::under_places`). One build with the lifecycle queries' leg in
 # that form.
@@ -7125,6 +7195,21 @@
 "wz-capi-coop:tests::tx_expiry::a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one:06e5d22e reader-never-waits" = ""
 "wz-capi-coop:tests::tx_expiry::a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one:06e5d22e std" = ""
 
+# The same in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`).
+"wz-capi-coop:tests::unasked:::26224eba" = "wz-capi-coop|hook|tests::unasked::|"
+"wz-capi-coop:tests::unasked:::26224eba @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::unasked:::26224eba app-transport" = ""
+"wz-capi-coop:tests::unasked:::26224eba link-facts" = ""
+"wz-capi-coop:tests::unasked:::26224eba listen" = ""
+"wz-capi-coop:tests::unasked:::26224eba liveliness" = ""
+"wz-capi-coop:tests::unasked:::26224eba liveliness-get" = ""
+"wz-capi-coop:tests::unasked:::26224eba push" = ""
+"wz-capi-coop:tests::unasked:::26224eba query" = ""
+"wz-capi-coop:tests::unasked:::26224eba queryable" = ""
+"wz-capi-coop:tests::unasked:::26224eba routing-namespace" = ""
+"wz-capi-coop:tests::unasked:::26224eba session-counts" = ""
+"wz-capi-coop:tests::unasked:::26224eba transport-stats" = ""
+
 # A get of two peers one of whose links takes no request, where one thread steps the faces a
 # listener takes and its sends wait in their call.
 "wz-capi-coop:tests::unasked:::32102a5e" = "wz-capi-coop|hook|tests::unasked::|"
@@ -7162,6 +7247,23 @@
 "wz-capi-coop:tests::unasked:::954c16eb queryable" = ""
 "wz-capi-coop:tests::unasked:::954c16eb std" = ""
 "wz-capi-coop:tests::unasked:::954c16eb threads" = ""
+
+# The same under the session's send lock, with what each link counts of what it refused.
+"wz-capi-coop:tests::unasked:::a1cb64a9" = "wz-capi-coop|hook|tests::unasked::|"
+"wz-capi-coop:tests::unasked:::a1cb64a9 -default" = ""
+"wz-capi-coop:tests::unasked:::a1cb64a9 app-transport" = ""
+"wz-capi-coop:tests::unasked:::a1cb64a9 link-facts" = ""
+"wz-capi-coop:tests::unasked:::a1cb64a9 listen" = ""
+"wz-capi-coop:tests::unasked:::a1cb64a9 liveliness" = ""
+"wz-capi-coop:tests::unasked:::a1cb64a9 liveliness-get" = ""
+"wz-capi-coop:tests::unasked:::a1cb64a9 push" = ""
+"wz-capi-coop:tests::unasked:::a1cb64a9 query" = ""
+"wz-capi-coop:tests::unasked:::a1cb64a9 queryable" = ""
+"wz-capi-coop:tests::unasked:::a1cb64a9 routing-namespace" = ""
+"wz-capi-coop:tests::unasked:::a1cb64a9 session-counts" = ""
+"wz-capi-coop:tests::unasked:::a1cb64a9 std" = ""
+"wz-capi-coop:tests::unasked:::a1cb64a9 threads" = ""
+"wz-capi-coop:tests::unasked:::a1cb64a9 transport-stats" = ""
 
 # The same where each face has a send place of its own, with what each link counts of the puts it
 # dropped (`transport-stats`).
@@ -7273,6 +7375,16 @@
 "wz-capi-coop:tests::world_group:::526fd415 group-host" = ""
 "wz-capi-coop:tests::world_group:::526fd415 multicast-beside-unicast" = ""
 "wz-capi-coop:tests::world_group:::526fd415 udp-listen" = ""
+
+# And of a session that listens on nothing, whose one link stands beside its group: an advanced
+# subscriber knows it by the node it came as, and hears its answer with a member's still out.
+"wz-capi-coop:tests::world_group:::e1e8c930" = "wz-capi-coop|hook|tests::world_group::|"
+"wz-capi-coop:tests::world_group:::e1e8c930 advanced" = ""
+"wz-capi-coop:tests::world_group:::e1e8c930 group" = ""
+"wz-capi-coop:tests::world_group:::e1e8c930 liveliness" = ""
+"wz-capi-coop:tests::world_group:::e1e8c930 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::world_group:::e1e8c930 query" = ""
+"wz-capi-coop:tests::world_group:::e1e8c930 ticker" = ""
 
 # A group of a session whose driven read has owners (`read-team`, `driven-reader`), given to one that
 # is woken for it.
@@ -8313,53 +8425,53 @@
 
 # A session opened with the behaviours it names (`open-named`): every capability that has a path of
 # its own asking for a behaviour, and a table made of a config (`open-table-tool`).
-"wz-capi-pico:behaviours:::d257fc2d" = "wz-capi-pico|hook|behaviours::|"
-"wz-capi-pico:behaviours:::d257fc2d admin-space" = ""
-"wz-capi-pico:behaviours:::d257fc2d advanced" = ""
-"wz-capi-pico:behaviours:::d257fc2d app-transport" = ""
-"wz-capi-pico:behaviours:::d257fc2d concurrent-reads" = ""
-"wz-capi-pico:behaviours:::d257fc2d config-document" = ""
-"wz-capi-pico:behaviours:::d257fc2d config-e2e" = ""
-"wz-capi-pico:behaviours:::d257fc2d config-policy" = ""
-"wz-capi-pico:behaviours:::d257fc2d connectivity" = ""
-"wz-capi-pico:behaviours:::d257fc2d e2e-supervision" = ""
-"wz-capi-pico:behaviours:::d257fc2d entity-link-table" = ""
-"wz-capi-pico:behaviours:::d257fc2d face-send-places" = ""
-"wz-capi-pico:behaviours:::d257fc2d get-to-peer" = ""
-"wz-capi-pico:behaviours:::d257fc2d gossip" = ""
-"wz-capi-pico:behaviours:::d257fc2d host-std" = ""
-"wz-capi-pico:behaviours:::d257fc2d interest-answer" = ""
-"wz-capi-pico:behaviours:::d257fc2d key-set-closed" = ""
-"wz-capi-pico:behaviours:::d257fc2d key-wire-forms" = ""
-"wz-capi-pico:behaviours:::d257fc2d lease-beside-read" = ""
-"wz-capi-pico:behaviours:::d257fc2d link-admission" = ""
-"wz-capi-pico:behaviours:::d257fc2d link-dtls" = ""
-"wz-capi-pico:behaviours:::d257fc2d link-event-cause" = ""
-"wz-capi-pico:behaviours:::d257fc2d link-peer" = ""
-"wz-capi-pico:behaviours:::d257fc2d link-report" = ""
-"wz-capi-pico:behaviours:::d257fc2d link-settings" = ""
-"wz-capi-pico:behaviours:::d257fc2d link-tls" = ""
-"wz-capi-pico:behaviours:::d257fc2d link-tls-psk" = ""
-"wz-capi-pico:behaviours:::d257fc2d open-named" = ""
-"wz-capi-pico:behaviours:::d257fc2d open-table-tool" = ""
-"wz-capi-pico:behaviours:::d257fc2d peer-slots" = ""
-"wz-capi-pico:behaviours:::d257fc2d publication-fallback" = ""
-"wz-capi-pico:behaviours:::d257fc2d publication-options" = ""
-"wz-capi-pico:behaviours:::d257fc2d replay-cache" = ""
-"wz-capi-pico:behaviours:::d257fc2d scout" = ""
-"wz-capi-pico:behaviours:::d257fc2d segment-sender" = ""
-"wz-capi-pico:behaviours:::d257fc2d send-wait" = ""
-"wz-capi-pico:behaviours:::d257fc2d session-counts" = ""
-"wz-capi-pico:behaviours:::d257fc2d session-groups" = ""
-"wz-capi-pico:behaviours:::d257fc2d shared-key-ids" = ""
-"wz-capi-pico:behaviours:::d257fc2d switch-doors" = ""
-"wz-capi-pico:behaviours:::d257fc2d transfer-endpoint" = ""
-"wz-capi-pico:behaviours:::d257fc2d transfer-sender" = ""
-"wz-capi-pico:behaviours:::d257fc2d transport-link-quic" = ""
-"wz-capi-pico:behaviours:::d257fc2d transport-link-serial" = ""
-"wz-capi-pico:behaviours:::d257fc2d transport-link-unixpipe" = ""
-"wz-capi-pico:behaviours:::d257fc2d transport-link-ws" = ""
-"wz-capi-pico:behaviours:::d257fc2d udp-listen" = ""
+"wz-capi-pico:behaviours:::7c75fd92" = "wz-capi-pico|hook|behaviours::|"
+"wz-capi-pico:behaviours:::7c75fd92 admin-space" = ""
+"wz-capi-pico:behaviours:::7c75fd92 advanced" = ""
+"wz-capi-pico:behaviours:::7c75fd92 app-transport" = ""
+"wz-capi-pico:behaviours:::7c75fd92 concurrent-reads" = ""
+"wz-capi-pico:behaviours:::7c75fd92 config-document" = ""
+"wz-capi-pico:behaviours:::7c75fd92 config-e2e" = ""
+"wz-capi-pico:behaviours:::7c75fd92 config-policy" = ""
+"wz-capi-pico:behaviours:::7c75fd92 connectivity" = ""
+"wz-capi-pico:behaviours:::7c75fd92 e2e-supervision" = ""
+"wz-capi-pico:behaviours:::7c75fd92 entity-link-table" = ""
+"wz-capi-pico:behaviours:::7c75fd92 face-send-places" = ""
+"wz-capi-pico:behaviours:::7c75fd92 get-to-peer" = ""
+"wz-capi-pico:behaviours:::7c75fd92 gossip" = ""
+"wz-capi-pico:behaviours:::7c75fd92 host-std" = ""
+"wz-capi-pico:behaviours:::7c75fd92 interest-answer" = ""
+"wz-capi-pico:behaviours:::7c75fd92 key-set-closed" = ""
+"wz-capi-pico:behaviours:::7c75fd92 key-wire-forms" = ""
+"wz-capi-pico:behaviours:::7c75fd92 lease-beside-read" = ""
+"wz-capi-pico:behaviours:::7c75fd92 link-admission" = ""
+"wz-capi-pico:behaviours:::7c75fd92 link-dtls" = ""
+"wz-capi-pico:behaviours:::7c75fd92 link-event-cause" = ""
+"wz-capi-pico:behaviours:::7c75fd92 link-peer" = ""
+"wz-capi-pico:behaviours:::7c75fd92 link-report" = ""
+"wz-capi-pico:behaviours:::7c75fd92 link-settings" = ""
+"wz-capi-pico:behaviours:::7c75fd92 link-tls" = ""
+"wz-capi-pico:behaviours:::7c75fd92 link-tls-psk" = ""
+"wz-capi-pico:behaviours:::7c75fd92 open-named" = ""
+"wz-capi-pico:behaviours:::7c75fd92 open-table-tool" = ""
+"wz-capi-pico:behaviours:::7c75fd92 peer-slots" = ""
+"wz-capi-pico:behaviours:::7c75fd92 publication-fallback" = ""
+"wz-capi-pico:behaviours:::7c75fd92 publication-options" = ""
+"wz-capi-pico:behaviours:::7c75fd92 replay-cache" = ""
+"wz-capi-pico:behaviours:::7c75fd92 scout" = ""
+"wz-capi-pico:behaviours:::7c75fd92 segment-sender" = ""
+"wz-capi-pico:behaviours:::7c75fd92 send-wait" = ""
+"wz-capi-pico:behaviours:::7c75fd92 session-counts" = ""
+"wz-capi-pico:behaviours:::7c75fd92 session-groups" = ""
+"wz-capi-pico:behaviours:::7c75fd92 shared-key-ids" = ""
+"wz-capi-pico:behaviours:::7c75fd92 switch-doors" = ""
+"wz-capi-pico:behaviours:::7c75fd92 transfer-endpoint" = ""
+"wz-capi-pico:behaviours:::7c75fd92 transfer-sender" = ""
+"wz-capi-pico:behaviours:::7c75fd92 transport-link-quic" = ""
+"wz-capi-pico:behaviours:::7c75fd92 transport-link-serial" = ""
+"wz-capi-pico:behaviours:::7c75fd92 transport-link-unixpipe" = ""
+"wz-capi-pico:behaviours:::7c75fd92 transport-link-ws" = ""
+"wz-capi-pico:behaviours:::7c75fd92 udp-listen" = ""
 
 # A payload of parts holds a copy of each (`segment-sender`).
 "wz-capi-pico:bytes::slice_from_tests:::a4953c30" = "wz-capi-pico|hook|bytes::slice_from_tests::|"
@@ -9915,6 +10027,9 @@
 "wz-capi-pico:key_set::tests::sessions:::e80b5dd4 key-set-closed" = ""
 "wz-capi-pico:key_set::tests::sessions:::e80b5dd4 session-step" = ""
 "wz-capi-pico:key_set::tests::sessions:::e80b5dd4 time-base" = ""
+"wz-capi-pico:last_timestamp::tests:::5ee62403" = "wz-capi-pico|hook|last_timestamp::tests::|"
+"wz-capi-pico:last_timestamp::tests:::5ee62403 advanced" = ""
+"wz-capi-pico:last_timestamp::tests:::5ee62403 model" = ""
 
 # The module of a link's cause (`link_cause::tests::`, compiled with `link-event-cause` over the
 # program's transport): the kinds' numbers are the table's and the struct is laid out as the
@@ -11952,6 +12067,12 @@
 "wz-runtime-coop:faces::tests::searches:::0d49f674 model" = ""
 "wz-runtime-coop:faces::tests::searches:::0d49f674 session-unicast" = ""
 
+# A session's one face, its close drained by turns beside other threads (`closes-by-turns`).
+"wz-runtime-coop:faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns:cda9361b" = "wz-runtime-coop|hook|faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns|"
+"wz-runtime-coop:faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns:cda9361b alloc" = ""
+"wz-runtime-coop:faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns:cda9361b closes-by-turns" = ""
+"wz-runtime-coop:faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns:cda9361b session-unicast" = ""
+
 # The totals of the supervisor's links, kept past each link it let go of (`lifetime-counts`).
 "wz-runtime-coop:faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted:031064eb" = "wz-runtime-coop|hook|faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted|"
 "wz-runtime-coop:faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted:031064eb alloc" = ""
@@ -13962,6 +14083,9 @@
 # (`link-socket-place`); the default form of the same test holds that no other build reads them.
 "wz-session-core:locator_grammar::tests::a_sockets_place_is_read_where_the_build_places_sockets:729250be" = "wz-session-core|hook|locator_grammar::tests::a_sockets_place_is_read_where_the_build_places_sockets|"
 "wz-session-core:locator_grammar::tests::a_sockets_place_is_read_where_the_build_places_sockets:729250be link-socket-place" = ""
+"wz-session-core:multicast_dispatch::nodes::tests::a_node_is_never_taken_for_one_that_came_before_it_did:30a7add0" = "wz-session-core|hook|multicast_dispatch::nodes::tests::a_node_is_never_taken_for_one_that_came_before_it_did|"
+"wz-session-core:multicast_dispatch::nodes::tests::a_node_is_never_taken_for_one_that_came_before_it_did:30a7add0 sample-link-peer" = ""
+"wz-session-core:multicast_dispatch::nodes::tests::a_node_is_never_taken_for_one_that_came_before_it_did:30a7add0 session-multicast" = ""
 
 # Which member of a group is read by the session's list of keys (`group-key-form`), in the build that
 # reads a group's datagrams, whose codecs a list alone does not turn on.
@@ -14428,17 +14552,17 @@
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 link-loss-count" = ""
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 link-settings" = ""
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:1ae762b6" = "wz-session-core|hook|session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone|"
+"wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:1ae762b6 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:1ae762b6 link-loss-count" = ""
+"wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:1ae762b6 link-settings" = ""
+"wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:1ae762b6 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:1ae762b6 tx-lend-only" = ""
 "wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:9102cf10" = "wz-session-core|hook|session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone|"
 "wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:9102cf10 codec-push" = ""
 "wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:9102cf10 link-loss-count" = ""
 "wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:9102cf10 link-settings" = ""
 "wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:9102cf10 session-unicast" = ""
-"wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:f76901ef" = "wz-session-core|hook|session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone|"
-"wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:f76901ef codec-push" = ""
-"wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:f76901ef link-loss-count" = ""
-"wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:f76901ef link-settings" = ""
-"wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:f76901ef session-unicast" = ""
-"wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:f76901ef tx-lend-only" = ""
 "wz-session-core:session_actions::bundle_tests::a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame:9102cf10" = "wz-session-core|hook|session_actions::bundle_tests::a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame|"
 "wz-session-core:session_actions::bundle_tests::a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame:9102cf10 codec-push" = ""
 "wz-session-core:session_actions::bundle_tests::a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame:9102cf10 link-loss-count" = ""
@@ -15423,6 +15547,8 @@
 # A get narrowed to one node takes that member's replies and Final alone (`addressed-gets`).
 "wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b" = "wz-session-core|hook|session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone|"
 "wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b addressed-gets" = ""
+"wz-session-core:session_tables::tests::a_query_that_ended_untold_is_short_of_who_owed_it_alone:15ba3089" = "wz-session-core|hook|session_tables::tests::a_query_that_ended_untold_is_short_of_who_owed_it_alone|"
+"wz-session-core:session_tables::tests::a_query_that_ended_untold_is_short_of_who_owed_it_alone:15ba3089 reply-loss-marks" = ""
 "wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742" = "wz-session-core|hook|session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends|"
 "wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742 carries-interest-answer" = ""
 "wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742 declare-subscriber" = ""

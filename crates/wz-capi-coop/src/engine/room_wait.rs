@@ -124,6 +124,70 @@ pub(super) fn waits_itself(sender: u64) -> bool {
     sender != 0 && sender < PROGRAM_SENDER
 }
 
+/// The faces a wait found with no room and is yet to settle: those whose links refused a put past its
+/// wait, for its passes to count once they are over (`Fan::refused`), and those whose batch window a
+/// close still waits to send (`direct::last_writes::LinksWait`).
+#[cfg(any(
+    wz_windows_wait,
+    all(
+        feature = "push",
+        wz_send_waits,
+        wz_counts_refused,
+        not(wz_face_places)
+    )
+))]
+pub(super) struct Unsettled(DroppedOn);
+
+#[cfg(any(
+    wz_windows_wait,
+    all(
+        feature = "push",
+        wz_send_waits,
+        wz_counts_refused,
+        not(wz_face_places)
+    )
+))]
+impl Unsettled {
+    /// None yet, of a table whose mark stands at `as_of`.
+    pub(super) const fn none(as_of: u64) -> Self {
+        Self(DroppedOn::none(as_of))
+    }
+
+    /// The faces a look found.
+    #[cfg(wz_windows_wait)]
+    pub(super) fn found(faces: DroppedOn) -> Self {
+        Self(faces)
+    }
+
+    /// Whether the face at place `at` is one of them.
+    #[cfg(all(wz_windows_wait, any(feature = "group", wz_window_waits)))]
+    pub(super) fn contains(&self, at: usize) -> bool {
+        self.0.contains(at)
+    }
+
+    /// Add the face at place `at`.
+    #[cfg(all(
+        feature = "push",
+        wz_send_waits,
+        wz_counts_refused,
+        not(wz_face_places)
+    ))]
+    pub(super) fn insert(&mut self, at: usize) {
+        self.0.insert(at);
+    }
+
+    /// The faces, to count what each of them lost.
+    #[cfg(all(
+        feature = "push",
+        wz_send_waits,
+        wz_counts_refused,
+        not(wz_face_places)
+    ))]
+    pub(super) fn faces(&self) -> &DroppedOn {
+        &self.0
+    }
+}
+
 /// How the passes of a send that waits for its links' room ended (`Session::passes_until_room`):
 /// with the last pass's outcome as it is, or with it handed to the answer of a sender that waits
 /// for no room and found none, with what its caller is told: a drop (`FanoutError::HeldConduit`)
@@ -377,7 +441,8 @@ impl<'w> From<Option<&'w DropWait>> for StateTurn<'w> {
 
 #[cfg(any(
     all(feature = "gossip", not(wz_told_at_once)),
-    all(wz_tokens_first, wz_plans)
+    all(wz_tokens_first, wz_plans),
+    wz_group_tokens_first
 ))]
 impl StateTurn<'_> {
     /// Whether the take, and every other lock taken for the message, is waited for within a bound.
@@ -1099,7 +1164,15 @@ impl SendWait {
     /// How a take of the session made for the message waits for it: within its one wait where it may be
     /// dropped. Not one that goes on to the end of a chain begun, which nothing but the loss of its
     /// links ends.
-    #[cfg(wz_state_turns)]
+    #[cfg(all(
+        wz_state_turns,
+        any(
+            wz_send_waits,
+            wz_counts_refused,
+            wz_waits_find_lost,
+            wz_behind_waiters
+        )
+    ))]
     pub(super) fn turn(&self) -> StateTurn<'_> {
         #[cfg(wz_session_turns)]
         {
@@ -2399,6 +2472,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (mut owed, mut from) = (false, 0);
         while let Some(at) = faces.next_from(from) {
             from = at.saturating_add(1);
+            #[cfg(wz_group_tokens_first)]
+            if self.tell_group_first(at, turn) {
+                owed = true;
+                continue;
+            }
             if !self
                 .live_by(turn)
                 .is_ok_and(|mut live| live.0.ask_first(at))
@@ -3477,7 +3555,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 if group {
                     // Held as a link's socket is: the group's link lies in the row's place too.
-                    unnamed |= !(held.hold(at) && self.names_group(&core.0, at, &mut on));
+                    unnamed |= !(held.hold(at) && self.names_group(at, &mut on));
                     continue;
                 }
                 #[cfg(wz_runtime_link_owes)]
@@ -4093,15 +4171,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Have `on` name the room of the group in row `at`, by the socket it sends by or the link of the
     /// program's it runs over: whether a wait on it ends as the group has room. Not where the stack's
-    /// waits end before that room comes (`LinkWaits::parks_for_room`), nor where the group's link keeps
-    /// what its socket refused, which the session's next step writes.
+    /// waits end before that room comes (`LinkWaits::parks_for_room`). What the group's link keeps of
+    /// what its socket refused waits for the same room, and the send that waited offers it first.
     #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
-    fn names_group(&self, core: &EngineState<L, C, Abi>, at: usize, on: &mut Owing) -> bool {
-        #[cfg(feature = "multicast-send-hold")]
-        if core.engine.policy.multicast_send_hold() {
-            return false;
-        }
-        let _ = core;
+    fn names_group(&self, at: usize, on: &mut Owing) -> bool {
         let room = (self.rooms.room_of(at)).filter(|&on| self.rooms.parks_for_room(on));
         room.is_some_and(|room| names(on, wz_runtime_coop::session_drive::LinkWait::room(room)))
     }
@@ -4130,7 +4203,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for at in (0..crate::arena::MAX_FACE_SETS).filter(|&at| waited.contains(at)) {
             if core.faces.kind(at) == Some(FaceKind::Group) {
                 groups = groups.saturating_add(1);
-                named &= self.names_group(core, at, owing);
+                named &= self.names_group(at, owing);
             } else {
                 links = true;
             }
