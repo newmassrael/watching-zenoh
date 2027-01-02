@@ -81,8 +81,9 @@ pub struct RepeatedPush<const ROOM: usize = KEPT_BYTES, const BESIDE: usize = 0>
     /// where nothing is kept. Nothing of the Push lies past the front's end.
     front_at: u8,
     front_len: u8,
-    /// How many bytes at the front's end lie behind the key's naming: the extensions.
-    behind_len: u8,
+    /// How many bytes at the front's end lie behind the key's naming, the extensions
+    /// ([`Self::behind_len`]), and in the bit no length reaches the holder's mark ([`Self::mark`]).
+    behind: u8,
     /// How long the key is: whole characters of one `str`, as it was told, and none until it is.
     key_len: u8,
     /// The channel and the priority of the frame, which its sample says of it.
@@ -101,9 +102,37 @@ impl<const ROOM: usize, const BESIDE: usize> Default for RepeatedPush<ROOM, BESI
 impl<const ROOM: usize, const BESIDE: usize> RepeatedPush<ROOM, BESIDE> {
     /// The most bytes a Push says with `BESIDE` kept beside it.
     const SHORT: usize = {
-        assert!(BESIDE <= ROOM && ROOM <= u8::MAX as usize);
+        assert!(BESIDE <= ROOM && ROOM < Self::MARK as usize);
         ROOM.saturating_sub(BESIDE)
     };
+
+    /// The bit of `behind` past every length the room holds.
+    const MARK: u8 = 0x80;
+
+    /// Whether the holder marked what it keeps beside the Push ([`Self::mark`]).
+    #[inline(always)]
+    pub const fn marked(&self) -> bool {
+        self.behind & Self::MARK != 0
+    }
+
+    /// Keep one word of the holder's own, which says nothing of the Push and stands whichever is kept.
+    /// A build whose samples name no sender has none to keep, and keeps none.
+    #[inline(always)]
+    pub fn mark(&mut self, marked: bool) {
+        if cfg!(feature = "sample-link-peer") {
+            self.behind = self.behind_len() | if marked { Self::MARK } else { 0 };
+        }
+    }
+
+    /// How many bytes at the front's end lie behind the key's naming.
+    #[inline(always)]
+    const fn behind_len(&self) -> u8 {
+        if cfg!(feature = "sample-link-peer") {
+            self.behind & !Self::MARK
+        } else {
+            self.behind
+        }
+    }
 
     /// Nothing kept, and nothing but zeros beside it.
     #[inline(always)]
@@ -112,7 +141,7 @@ impl<const ROOM: usize, const BESIDE: usize> RepeatedPush<ROOM, BESIDE> {
             room: [0; ROOM],
             front_at: 0,
             front_len: 0,
-            behind_len: 0,
+            behind: 0,
             key_len: 0,
             reliable: false,
             priority: Priority::DEFAULT,
@@ -196,7 +225,7 @@ impl<const ROOM: usize, const BESIDE: usize> RepeatedPush<ROOM, BESIDE> {
         if !repeats_itself || !self.rename("", front) {
             return false;
         }
-        self.behind_len = behind_len;
+        self.behind = behind_len | self.behind & Self::MARK;
         (self.reliable, self.priority, self.qos) = (reliable, priority, qos);
         true
     }
@@ -225,16 +254,17 @@ impl<const ROOM: usize, const BESIDE: usize> RepeatedPush<ROOM, BESIDE> {
         let extensions = self
             .front_at
             .wrapping_add(self.front_len)
-            .wrapping_sub(self.behind_len);
+            .wrapping_sub(self.behind_len());
         if !peer_names(&key) {
             return None;
         }
         // A Push of no extension has nothing to compare: the header has said so of both.
-        if self.behind_len != 0 && !behind.starts_with(self.bytes_at(extensions, self.behind_len)) {
+        let behind_len = self.behind_len();
+        if behind_len != 0 && !behind.starts_with(self.bytes_at(extensions, behind_len)) {
             return None;
         }
         let named = rest.len().checked_sub(behind.len())?;
-        let front = rest.get(..named.checked_add(usize::from(self.behind_len))?)?;
+        let front = rest.get(..named.checked_add(usize::from(behind_len))?)?;
         Some((key, front))
     }
 
@@ -1796,6 +1826,45 @@ mod tests {
             );
         }
         assert!(kept.learn(&plain_put, true, Priority::DataHigh), "CONTROL");
+    }
+
+    /// The mark its holder keeps stands whichever Push is kept after, and says nothing of the Push: one
+    /// whose extensions are counted beside it is known again on another key, marked or not. Turned red by
+    /// a count read with the mark in it, and by a Push kept over the mark.
+    #[cfg(feature = "sample-link-peer")]
+    #[test]
+    fn a_holders_mark_stands_whichever_push_is_kept() {
+        let named = |id, extended: bool| {
+            let mut wire = crate::push_build::build_push_aliased(id, None, b"v")
+                .expect("builds")
+                .try_as_borrowed()
+                .expect("a view")
+                .encode_to_vec();
+            if extended {
+                let front = wire.len() - 3;
+                wire[0] |= EXT_FLAG_Z;
+                wire.splice(front..front, [0x21, 0x05]);
+            }
+            wire
+        };
+        let mut kept = kept_of(&named(5, true)).expect("kept");
+        assert!(!kept.marked());
+        for marked in [true, false, true] {
+            kept.mark(marked);
+            assert_eq!(kept.marked(), marked);
+            let another = named(6, true);
+            let known = kept.renamed_by(&another, true, Priority::DataHigh);
+            assert_eq!(
+                known.map(|(key, front)| (key.id, front.len())),
+                Some((6, another.len() - 3)),
+                "marked {marked}"
+            );
+            assert_repeats_as_read(&kept, &named(5, true));
+        }
+        for extended in [false, true] {
+            assert!(kept.learn(&named(7, extended), true, Priority::DataHigh));
+            assert!(kept.marked(), "extended {extended}");
+        }
     }
 
     /// A Push is known up to its body's header however its key is named: an id of one byte, one of two,

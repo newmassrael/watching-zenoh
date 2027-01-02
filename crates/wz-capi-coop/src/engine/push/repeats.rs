@@ -195,12 +195,10 @@ pub(crate) struct PushRepeats<Abi: EngineCallbacks> {
     /// (`LinkPeer::untold_link`), read with the key.
     #[cfg(wz_samples_say_peer)]
     untold_link: u32,
-    /// That node, zeros for none (`SessionZid::of_padded`).
+    /// That node, zeros for none (`SessionZid::of_padded`). Whether it says it once it told all
+    /// (`LinkPeer::until_it_ends`) is the mark of `push`.
     #[cfg(wz_samples_say_peer)]
     link_peer: [u8; wz_session_core::session_zid::ZID_MAX],
-    /// Whether that node says it once it told all (`LinkPeer::until_it_ends`).
-    #[cfg(wz_samples_say_peer)]
-    until_it_ends: bool,
     push: KeptPush,
     /// The row of the one subscriber the key told reaches; none where several hear it, or no one.
     row: Option<NonNull<EntityLatched<Abi>>>,
@@ -231,8 +229,6 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
             link_peer: [0; wz_session_core::session_zid::ZID_MAX],
             #[cfg(wz_samples_say_peer)]
             untold_link: 0,
-            #[cfg(wz_samples_say_peer)]
-            until_it_ends: false,
             #[cfg(wz_pushes_apart)]
             heard: (NOTHING_CAME.1, NOTHING_CAME.2),
             #[cfg(wz_pushes_apart)]
@@ -264,7 +260,7 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
     fn link_told(&self) -> Option<wz_session_core::sink::LinkPeer> {
         let zid = SessionZid::of_padded(self.link_peer)?;
         let peer = wz_session_core::sink::LinkPeer::over(zid, self.untold_link);
-        Some(match self.until_it_ends {
+        Some(match self.push.marked() {
             true => peer.until_it_ends(),
             false => peer,
         })
@@ -638,7 +634,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let peer = link_told_of(&live.0, of.0);
             repeats.link_peer = peer.map_or(Default::default(), |peer| peer.zid.into_padded());
             repeats.untold_link = peer.map_or(0, |peer| peer.untold_link());
-            repeats.until_it_ends = peer.is_some_and(|peer| peer.ends());
+            (repeats.push).mark(peer.is_some_and(|peer| peer.ends()));
         }
         #[cfg(wz_pushes_apart)]
         {
