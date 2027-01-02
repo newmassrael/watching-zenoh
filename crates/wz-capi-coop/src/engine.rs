@@ -8885,12 +8885,7 @@ struct Fan<'s> {
     skip: Option<&'s DroppedOn>,
     /// The faces the put goes to, where those are not all it reaches (`Session::put_goes_to`). The
     /// send-lock form hands its passes no others.
-    #[cfg(all(
-        feature = "push",
-        feature = "replay-cache",
-        wz_owes_answers,
-        not(wz_send_lock)
-    ))]
+    #[cfg(all(feature = "push", wz_put_narrows, not(wz_send_lock)))]
     to: Option<&'s DroppedOn>,
     /// What the passes before found (`Session::until_room`): the faces the last found no room
     /// on, the only ones sent to, and the send's places in their lines; `None` on a put's first
@@ -8925,7 +8920,7 @@ impl Fan<'_> {
             how: wz_session_core::face_send::FaceSend::Send,
             droppable,
             skip: None,
-            #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+            #[cfg(wz_put_narrows)]
             to: None,
             again: None,
             no_room: None,
@@ -26976,7 +26971,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     droppable: false,
                     #[cfg(feature = "push")]
                     skip: None,
-                    #[cfg(all(feature = "push", feature = "replay-cache"))]
+                    #[cfg(all(feature = "push", wz_put_narrows, not(wz_send_lock)))]
                     to: None,
                     again,
                     no_room: Some(&mut *no_room),
