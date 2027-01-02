@@ -1351,7 +1351,7 @@ struct MemberNotes {
     /// The next number of its reliable channel the member's JOIN heard last stated, or the last one
     /// heard by then where that JOIN came behind it: its low bits, which the member's ring is read in.
     /// Its bytes, which are aligned to none.
-    stated: [u8; 4],
+    stated: core::cell::Cell<[u8; 4]>,
     /// What the member has shown of the list the session names keys by.
     #[cfg(feature = "group-key-form")]
     list: PeerList,
@@ -1367,11 +1367,11 @@ const _: () = assert!(
 
 impl MemberNotes {
     fn stated(&self) -> u32 {
-        u32::from_ne_bytes(self.stated)
+        u32::from_ne_bytes(self.stated.get())
     }
 
-    fn states(&mut self, sent: sn::Sn) {
-        self.stated = (sn::to_wire(sent) as u32).to_ne_bytes();
+    fn states(&self, sent: u32) {
+        self.stated.set(sent.to_ne_bytes());
     }
 }
 
@@ -1527,7 +1527,7 @@ impl<W: MemberRow> PeerSlot<W> {
         let gates = self.rx.gates();
         let late = !gates.admits(crate::qos::Priority::DEFAULT, true, next);
         let past = gates.last_reliable().filter(|_| late).unwrap_or(next);
-        self.rx.noted_mut().states(past);
+        self.rx.noted().states(sn::to_wire(past) as u32);
         self.rx.hold_to(lease_ms);
     }
 

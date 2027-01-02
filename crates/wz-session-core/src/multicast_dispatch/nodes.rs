@@ -419,9 +419,9 @@ impl<W: MemberRow> PeerSlot<W> {
     }
 
     /// The row's gates and what its JOIN stated back to `held`.
-    fn goes_back_to(&mut self, held: Numbers) {
+    fn goes_back_to(&self, held: Numbers) {
         self.rx.gates().go_back(held.heard);
-        self.rx.noted_mut().stated = held.stated.to_ne_bytes();
+        self.rx.noted().states(held.stated);
     }
 }
 
@@ -1092,20 +1092,17 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// as the word that has it so came, `last` whether the node was met there last, and `ends_ms` when a
     /// lease of the life before is over. Whether the numbers held are of another life than its next.
     fn renumbers(
-        &mut self,
+        &self,
         row: usize,
         duties: NodeDuties,
         (before, last): (Option<Numbers>, bool),
         ends_ms: Option<u64>,
     ) -> bool {
-        let Some(home) = self.home_at(row) else {
+        let (Some(slot), Some(seat)) = (self.peers.get(row), self.seat_of(row)) else {
             return false;
         };
         let mut anew = false;
         for duty in duties.duties {
-            let Some(seat) = self.seat(home) else {
-                return anew;
-            };
             match duty {
                 Duty::DoubtLife => {
                     anew = true;
@@ -1128,18 +1125,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     let was = seat.was().filter(|_| last);
                     seat.hold_was(None);
                     if let Some(was) = was {
-                        if let Some(slot) = self.peers.get_mut(row) {
-                            slot.goes_back_to(was);
-                        }
+                        slot.goes_back_to(was);
                     }
                 }
                 _ => {}
             }
         }
-        if let Some(seat) = self.seat(home) {
-            if seat.node.held().proved() {
-                seat.hold_was(None);
-            }
+        if seat.node.held().proved() {
+            seat.hold_was(None);
         }
         anew
     }
@@ -1475,33 +1468,24 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         head: crate::peer_row::RxHead,
         now_ms: u64,
     ) -> HeadMet {
-        let unknown = |table: &Self| {
-            table.note_unmet();
-            HeadMet::of(HeadIngest::UnknownPeer)
+        // Of one that says something of its node: its next word at the address it was met at last.
+        let tells = head.reliable && head.priority == crate::qos::Priority::DEFAULT;
+        let is_last = |row: usize, seat: &NodeSeat| usize::from(seat.last.get()) == row;
+        let known = row.and_then(|row| Some((row, self.peers.get(row)?, self.seat_of(row)?)));
+        let Some((row, slot, seat)) = known.filter(|(row, slot, seat)| {
+            let rises = tells && slot.ear == Ear::Fell && is_last(*row, seat);
+            slot.stands() || rises && slot.is_free() && self.has_room()
+        }) else {
+            self.note_unmet();
+            return HeadMet::of(HeadIngest::UnknownPeer);
         };
-        let Some(row) = row else {
-            return unknown(self);
-        };
-        let (Some(slot), Some(home)) = (self.peers.get(row), self.home_at(row)) else {
-            return unknown(self);
-        };
-        let (Some(seat), last) = (self.seat(home), self.is_met_last(row)) else {
-            return unknown(self);
-        };
-        let stands = slot.stands();
-        let rises = slot.ear == Ear::Fell && last && slot.is_free() && self.has_room();
-        if !stands && !rises {
-            return unknown(self);
-        }
+        let (stands, last) = (slot.stands(), is_last(row, seat));
         let stale = HeadIngest::Judged {
             peer_idx: row,
             sn_mask: slot.rx.gates().ring(),
             verdict: sn::RxAdmit::Stale,
         };
-        if !(last && head.reliable && head.priority == crate::qos::Priority::DEFAULT) {
-            if !stands {
-                return unknown(self);
-            }
+        if !(last && tells) {
             slot.rx.heard(now_ms);
             if seat.node.held().adrift() {
                 return HeadMet::of(stale);
@@ -1512,6 +1496,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             return met;
         }
+        let home = slot.home.row();
         let before = slot.numbers();
         let held = Held {
             life: seat.node.life.get(),
@@ -1537,28 +1522,24 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             arrived: None,
             duties,
         };
-        let reads = self
-            .seat(home)
-            .is_some_and(|seat| seat.node.here() && seat.node.held().reads());
-        if !stands && reads {
-            met.arrived = self.rises(row, now_ms);
-        }
-        let Some(slot) = self.standing_at(row) else {
+        let reads = seat.node.here() && seat.node.held().reads();
+        if !stands && !reads {
             self.note_unmet();
             return met;
-        };
+        }
         slot.rx.heard(now_ms);
         met.judged = if reads { slot.gated(row, head) } else { stale };
         #[cfg(feature = "group-key-form")]
         if met.judged.skips() {
             slot.list().missed();
         }
-        if let Some(seat) = self.seat(home) {
-            match met.judged.verdict() {
-                Some(sn::RxAdmit::Gap { .. }) => seat.ended.skips(),
-                Some(sn::RxAdmit::Stale) => seat.ended.drops(),
-                _ => {}
-            }
+        match met.judged.verdict() {
+            Some(sn::RxAdmit::Gap { .. }) => seat.ended.skips(),
+            Some(sn::RxAdmit::Stale) => seat.ended.drops(),
+            _ => {}
+        }
+        if !stands {
+            met.arrived = self.rises(row, now_ms);
         }
         met
     }
