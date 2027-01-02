@@ -65,7 +65,18 @@ pub(super) fn beacon_under(params: &MulticastParams) -> Vec<u8> {
     any(feature = "multicast-beside-unicast", feature = "threads")
 ))]
 pub(super) fn beacon_at(member: u8, next: u8) -> Vec<u8> {
-    let mut join = beacon(member);
+    numbered(beacon(member), next)
+}
+
+/// [`beacon_at`] of the beacon `join`, which says its first frame is numbered 0.
+#[cfg(any(
+    all(feature = "liveliness", feature = "multicast-beside-unicast"),
+    all(
+        feature = "threads",
+        any(feature = "liveliness", all(feature = "query", feature = "queryable"))
+    )
+))]
+pub(super) fn numbered(mut join: Vec<u8>, next: u8) -> Vec<u8> {
     // The header of the extension that carries the level, and the level.
     let level = [0x27, wz_session_core::extpatch::CURRENT_PATCH];
     let patch = if join.ends_with(&level) {

@@ -16,8 +16,8 @@ use wz_session_core::transport_profile::owned::{DeclareOwned, DeclareOwnedVarian
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 use wz_session_core_test_support as fx;
 
-use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP};
-use super::group_wire::{beacon_at, hand_in, saying_life, walk_datagram, Ask};
+use super::group_stack::{joining, profile, Network, Turns, WorldMember, GROUP};
+use super::group_wire::{beacon_under, hand_in, numbered, params, saying_life, walk_datagram, Ask};
 use crate::EngineHold;
 
 /// The key of the session's liveliness subscriber.
@@ -33,6 +33,23 @@ const STEP_MS: u64 = 5;
 /// Of the nodes the test plays, the first; the session is the member 1.
 const FIRST: u8 = 9;
 
+/// How often the nodes of a group speak, and how long each of them and the session is held alive for.
+#[derive(Clone, Copy)]
+struct Beats {
+    lease_ms: u64,
+    join_ms: u64,
+    /// How often each says a KeepAlive, which names no number.
+    alive_ms: Option<u64>,
+}
+
+impl Beats {
+    const OFTEN: Self = Self {
+        lease_ms: LEASE_MS,
+        join_ms: BEAT_MS,
+        alive_ms: None,
+    };
+}
+
 /// What a node does with the asks it hears.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answers {
@@ -45,6 +62,8 @@ enum Answers {
     /// It ends its answer to those zenoh-pico's members answer, and leaves out of it the tokens it
     /// holds.
     Ends,
+    /// It answers none.
+    Nothing,
 }
 
 /// A node of the group the test plays.
@@ -63,6 +82,7 @@ struct Node {
 
 /// A session of the group and the nodes beside it.
 struct Group {
+    beats: Beats,
     turns: Turns,
     network: Arc<Network>,
     session: EngineHold<WorldMember>,
@@ -98,12 +118,21 @@ impl Group {
     }
 
     fn opens_under(policy: SessionPolicy) -> Self {
+        Self::opens_at(policy, Beats::OFTEN)
+    }
+
+    fn opens_at(policy: SessionPolicy, beats: Beats) -> Self {
         let turns = Turns::new(1);
         let network = Arc::new(Network::default());
+        let terms = wz_capi_port::group::GroupProfile {
+            lease_ms: beats.lease_ms,
+            ..profile()
+        };
         let session = turns
-            .open_under(&network, 1, member_config(1, GROUP), policy)
+            .open_under(&network, 1, joining(1, GROUP, terms), policy)
             .expect("the member joins");
         let mut group = Self {
+            beats,
             turns,
             network,
             session,
@@ -161,7 +190,11 @@ impl Group {
     fn joins(&self, at: usize) {
         let node = &self.nodes[at];
         if node.up {
-            let mut join = beacon_at(node.id, node.next);
+            let terms = wz_session_core::multicast_params::MulticastParams {
+                lease_ms: self.beats.lease_ms,
+                ..params(node.id)
+            };
+            let mut join = numbered(beacon_under(&terms), node.next);
             if node.answers == Answers::Living {
                 join = saying_life(join, 0x51, node.changes);
             }
@@ -196,9 +229,15 @@ impl Group {
     /// Time passes for `ms`, each node up saying its JOINs and answering what it is asked.
     fn passes(&mut self, ms: u64) {
         for _ in 0..ms / STEP_MS {
-            if self.now_ms.is_multiple_of(BEAT_MS) {
+            if self.now_ms.is_multiple_of(self.beats.join_ms) {
                 for at in 0..self.nodes.len() {
                     self.joins(at);
+                }
+            }
+            if (self.beats.alive_ms).is_some_and(|every| self.now_ms.is_multiple_of(every)) {
+                for node in self.nodes.iter().filter(|node| node.up) {
+                    let said = [wz_session_core::wire_const::T_MID_KEEP_ALIVE];
+                    hand_in(&self.network, 1, node.id, &said);
                 }
             }
             self.turns.for_ms(STEP_MS);
@@ -242,6 +281,7 @@ impl Group {
         let answers = match node.answers {
             Answers::Known | Answers::Ends => !ask.again,
             Answers::Every | Answers::Living => true,
+            Answers::Nothing => false,
         };
         if !node.up || !answers {
             return;
@@ -539,6 +579,98 @@ fn a_history_says_no_token_that_may_have_been_taken_back_unheard() {
                 }
                 group.closes();
             }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// A subscriber that asks for the tokens that stand is told nothing of one its node took back unheard,
+/// where a JOIN has shown the loss since: three short leases after the loss, the node heard all the while
+/// by KeepAlives that name no number, and a JOIN of it behind the loss 3.5 s before. Nor is a get that
+/// asks between the two, and its answer, or the time it ends by, makes the token no surer for the
+/// subscriber. So whatever the node answers, and where it answers nothing, and whether a subscriber heard
+/// the token before. The CONTROLs are the token that stands on, of a node that says it when asked, and
+/// that its node is in the group until the test ends it, as the first subscriber says. Turned red by a
+/// token that is not confirmed read as one that stands (`RowSaid::stands`).
+#[test]
+fn a_history_asked_behind_a_shown_loss_says_no_token_taken_back_in_it() {
+    /// A short lease, kept by KeepAlives between JOINs as far apart as zenoh-pico's.
+    const BEATS: Beats = Beats {
+        lease_ms: 2_000,
+        join_ms: 2_500,
+        alive_ms: Some(500),
+    };
+    /// When the get and the subscriber ask, after the loss, which the next JOIN shows within
+    /// [`Beats::join_ms`].
+    const GET_MS: u64 = 3_500;
+    const LATER_MS: u64 = 6_000;
+    let mut wrong = Vec::new();
+    let nodes = [
+        Answers::Known,
+        Answers::Every,
+        Answers::Living,
+        Answers::Ends,
+        Answers::Nothing,
+    ];
+    for answers in nodes {
+        for which in 0..8u8 {
+            let [watched, gets, stands] = [1, 2, 4].map(|bit| which & bit != 0);
+            let case = format!("{answers:?}, watched {watched}, a get {gets}, stands {stands}");
+            let mut group = Group::opens_at(SessionPolicy::defaults(), BEATS);
+            if watched {
+                group.hears(false);
+            }
+            let node = group.meets(answers, 0);
+            group.holds(node, (4, HELD));
+            // Lost just behind a JOIN, so the next is as far away as it can be.
+            group.passes(2 * BEATS.join_ms + STEP_MS - group.now_ms);
+            let lost_ms = group.now_ms;
+            assert_eq!(
+                group.told(),
+                if watched { "P" } else { "" },
+                "CONTROL: {case}"
+            );
+            group.nodes[node].up = false;
+            if stands {
+                group.nodes[node].next += 1;
+            } else {
+                group.takes_back(node);
+            }
+            group.nodes[node].up = true;
+            group.passes(GET_MS);
+            #[cfg(all(feature = "query", feature = "queryable", feature = "liveliness-get"))]
+            if gets {
+                use wz_session_core::reply_sink::ReplyKind;
+                let of = wz_capi_port::GetOf::tokens(1_000);
+                let heard = super::group_start::get(&group.session, HELD, of);
+                group.passes(1_500);
+                let (replies, over) = &*heard.lock().unwrap();
+                let alive = replies.iter().filter(|(kind, _)| *kind == ReplyKind::Put);
+                if !over || (!stands && alive.count() != 0) {
+                    wrong.push(format!("the get: {replies:?}, over {over}: {case}"));
+                }
+            }
+            group.passes(lost_ms + LATER_MS - group.now_ms);
+            let later = Arc::default();
+            group.hears_into(true, &later);
+            group.passes(4 * BEATS.lease_ms);
+            if watched && stands && !group.told().is_empty() {
+                wrong.push(format!("CONTROL: told gone with its node there: {case}"));
+            }
+            group.nodes[node].up = false;
+            group.passes(3 * BEATS.lease_ms);
+            let told = later.lock().unwrap().clone();
+            let says = stands && !matches!(answers, Answers::Ends | Answers::Nothing);
+            let right = if says { "PD" } else { "" };
+            if told != right {
+                wrong.push(format!("{told:?}, not {right:?}: {case}"));
+            }
+            group.closes();
         }
     }
     assert!(
