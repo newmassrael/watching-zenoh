@@ -4248,7 +4248,6 @@ impl<
 
     /// Whether that has every one of them end an answer (`MulticastDispatcher::asks_keys_of_all`). Under
     /// the session's lock.
-    #[cfg(feature = "liveliness")]
     pub(super) fn asks_keys_of_all(&self) -> bool {
         self.table().is_some_and(MemberTable::asks_keys_of_all)
     }

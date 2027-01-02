@@ -1700,6 +1700,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             return;
         };
         let first = slot.list().drops_number();
+        // One asked that ended no answer is asked again, and for its tokens: nothing else may bring
+        // an ask, as its node is to be asked again by a time of its own lease's.
+        if self.asks_keys_of_all() {
+            self.wants_ask();
+        }
         if let Some(src) = slot.src.filter(|_| first) {
             crate::diag_warn!(
                 "group member {src}: node {} sends by a number it names a key by in this node's list \
@@ -1955,7 +1960,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if !unmet && !next.is(EITHER) {
             return false;
         }
-        let wanted = next.is(NextAsk::WANTED) && self.next_seat(0, Some(now_ms)).is_some();
+        let wanted = next.is(NextAsk::WANTED)
+            && (self.next_seat(0, Some(now_ms)).is_some() || self.asks_keys_of_all());
         if !unmet && !wanted {
             next.has(EITHER, false);
             return false;
