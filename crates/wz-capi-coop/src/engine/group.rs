@@ -3536,6 +3536,12 @@ impl<
             })
     }
 
+    /// Whether the node tagged `sender` is a member of the group now.
+    #[cfg(all(feature = "advanced", feature = "query", feature = "liveliness"))]
+    pub(super) fn is_member(&self, sender: u64) -> bool {
+        self.table().is_some_and(|table| table.is_member(sender))
+    }
+
     /// How many nodes the session had come to reach as the node `node` names, a member, came last, of the
     /// `nodes` it came to by now.
     #[cfg(wz_members_told)]
@@ -5422,7 +5428,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// Have the session's read wait for the room the group's socket had none of, for the JOIN asked
-    /// of its next step: woken once, as a read that waits for it already (`RowCells::for_room`) ends
+    /// of its next step or what the group is owed: woken once, as a read that waits for it already (`RowCells::for_room`) ends
     /// at the room, and one woken at each refusal would offer the full socket another.
     #[cold]
     #[inline(never)]
@@ -6619,17 +6625,19 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// Owe the group what it was never told of the session's declarations and asks, told by the row's
     /// next walk (`GroupNotes::tell_untold`): one of them, which no member keeps asking for, found no
     /// room. Where nothing says what it was told (`wz_told_at_once`), all that stands is told again.
-    /// The row is due at once and the session's reader woken. Under the session's lock.
+    /// The row is due at once and the session's reader woken, but where that waits for the group's room
+    /// already ([`Self::arm_for_room`]). Under the session's lock.
     pub(super) fn owe_telling(&self) {
         let untold = &self.cells().untold;
+        // In one order with the mark of the room (`RowCells::for_room`).
         #[cfg(not(wz_told_at_once))]
-        untold.fetch_or(HELD, Ordering::Release);
+        untold.fetch_or(HELD, Ordering::SeqCst);
         #[cfg(wz_told_at_once)]
         untold.store(
             1 | (untold.load(Ordering::Relaxed) & TOKENS_BEHIND),
-            Ordering::Release,
+            Ordering::SeqCst,
         );
-        self.arm_row();
+        self.arm_for_room();
     }
 
     /// A member is answered from the session's tables, which may name what the group was not told
@@ -6660,8 +6668,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             past.min(owed & WALK_PLACE)
                 | (owed & (DECLARATIONS_ALONE | NEWCOMERS | HELD | ANSWERED | TOKENS_BEHIND))
         };
-        untold.store(owes, Ordering::Release);
-        self.arm_row();
+        // In one order with the mark of the room (`RowCells::for_room`).
+        untold.store(owes, Ordering::SeqCst);
+        self.arm_for_room();
     }
 
     /// Say the tokens the session `holds` as it joins the group, its first JOIN having left, and once
@@ -8878,7 +8887,8 @@ impl<
         // So are the tokens its sends wait for.
         #[cfg(wz_group_tokens_first)]
         let owes_answer = owes_answer || self.cells().has_tokens_mark(TOKENS_OWED);
-        owes_answer || self.cells().untold.load(Ordering::Acquire) & !TOKENS_BEHIND != 0
+        // In one order with the mark of the room (`RowCells::for_room`).
+        owes_answer || self.cells().untold.load(Ordering::SeqCst) & !TOKENS_BEHIND != 0
     }
 
     /// Tell the group what it is owed, from `tables` through `tx`, held as [`Self::answer_member`] holds

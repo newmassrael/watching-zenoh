@@ -293,6 +293,8 @@ mod tests {
         z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
         z_owned_session_t, zp_config_insert,
     };
+    #[cfg(feature = "scout-storage")]
+    use wz_host_test_support::program_storage::ProgramStorage;
     use wz_host_test_support::still_clock::StillClock;
     use wz_session_core::placed::ValuePlace;
     use wz_session_core::policy::{LookupAfterLoss, SessionPolicy};

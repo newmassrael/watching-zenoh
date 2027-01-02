@@ -2847,11 +2847,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return true;
         };
         self.name_whole(record, &mut message);
+        let sender = source.map(|zid| wz_session_core::sink::LinkPeer::member(zid, 0));
+        // The router knows no lives of members: the group's row does, read while it is held.
+        #[cfg(wz_members_told)]
+        let sender = {
+            let (at, number) = (self.records.face.at(), record.sender());
+            let mut teller = None;
+            self.under_hold(|core| {
+                let nodes = core.engine.get_room.nodes_came();
+                teller =
+                    super::group_at(&core.faces, at).and_then(|group| group.teller(number, nodes));
+            });
+            teller.or(sender)
+        };
         #[cfg(feature = "threads")]
         self.let_go();
         match &message {
             wz_session_core::network_message::NetworkMessage::Push(push) => router
-                .route_mcast_ingress(record.priority(), record.reliable(), push, source.as_ref()),
+                .route_mcast_ingress(record.priority(), record.reliable(), push, sender.as_ref()),
             wz_session_core::network_message::NetworkMessage::Request(request) => {
                 router.route_mcast_ingress_request(record.reliable(), request, source.as_ref())
             }
@@ -13393,7 +13406,7 @@ fn let_go_join<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: En
         group.let_go_link();
     }
     // Named no more before the join's socket goes, as a wait asks it under this table's lock.
-    #[cfg(all(feature = "threads", wz_held_waits))]
+    #[cfg(feature = "threads")]
     state.engine.rooms.unname(face.at());
     face.drop_join(
         slot,
@@ -31148,6 +31161,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_place_waits))]
         {
             Some(self.place_turn())
+        }
+    }
+
+    /// What a look at what a link holds or is owed takes before the link's send place, in every form:
+    /// what a send takes there. One made with that not held would have the send find the place held and
+    /// its link unwritten. `None` while a send holds it, which the look does not wait for.
+    #[inline(always)]
+    fn look_before_place(&self) -> Option<impl Sized + '_> {
+        #[cfg(any(wz_reads_on, wz_keeps_between))]
+        {
+            self.look_turn()
+        }
+        #[cfg(all(wz_send_lock, not(any(wz_reads_on, wz_keeps_between))))]
+        {
+            self.try_send_held()
+        }
+        #[cfg(all(wz_one_lock, not(any(wz_reads_on, wz_keeps_between))))]
+        {
+            Some(self.lock_called())
+        }
+        #[cfg(not(any(wz_reads_on, wz_keeps_between, wz_send_lock, wz_one_lock)))]
+        {
+            Some(())
         }
     }
 

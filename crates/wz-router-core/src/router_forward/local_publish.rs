@@ -159,6 +159,10 @@ pub struct OwnSends<'a, F: FaceIo> {
     /// ([`FaceIo::try_send_own`]), and not as the fan-out's shared bytes, which tell its
     /// publisher nothing of a face: for a publisher that is to know what became of each send.
     pub apart: bool,
+    /// Whether a query is asked too of each node that did not say it told all it declares, a client
+    /// among them, which never says it: for an asker that is to hear of what such a node holds and has
+    /// not declared yet. Upstream's route leaves a client out that declared no queryable of the key.
+    pub unsaid: bool,
 }
 
 impl<F: FaceIo> OwedMessage<F> {

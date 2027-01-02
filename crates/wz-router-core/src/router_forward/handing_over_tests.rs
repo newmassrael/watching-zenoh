@@ -259,6 +259,7 @@ fn a_query_that_waited_for_room_is_looked_at_for_the_new_gateway_after_its_send(
             goes: None,
             make: Some(&make),
             apart: false,
+            unsaid: false,
         };
         let key = wz_session_core::wire_key::WireKey::literal("demo/q").expect("a literal key");
         let query = wz_session_core::request_build::build_request_query(6, key).expect("request");

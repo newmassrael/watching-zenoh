@@ -36,7 +36,7 @@
 //! - THE FINALIZED KEY (R2904): a gateway's `DeclareFinal` for a brokered CurrentFuture copy on a
 //!   restricted keyexpr finalizes that resource for the planes the copy named, and a Put or a
 //!   Query whose source lies south of this node, which is owed to every gateway
-//!   ([`gateways_owed`](OnTables::gateways_owed)), leaves out a gateway that finalized exactly
+//!   ([`owed_unsaid`](OnTables::owed_unsaid)), leaves out a gateway that finalized exactly
 //!   its key and declared nothing matching it (the pin's `subscriber_interest_finalized` and
 //!   `queryable_interest_finalized`, `zenoh/src/net/routing/hat/peer/pubsub.rs` @
 //!   `.is_some_and(|ctx| ctx.subscriber_interest_finalized);`).

@@ -423,9 +423,29 @@ fn a_node_may_declare_until_its_own_link_ended_it() {
             drop(listener);
         });
     }
+    a_node_may_declare_until_its_link_to_a_listener_ended_it(|_| ());
+}
+
+/// As above, of a session that routes its links, whose router hears the end. Turned red by an end read off
+/// the session's own record of a face its router holds.
+#[cfg(all(feature = "router", feature = "advanced", feature = "query"))]
+#[test]
+fn a_routing_listener_knows_a_node_may_declare_until_its_own_link_ended_it() {
+    a_node_may_declare_until_its_link_to_a_listener_ended_it(|listener| {
+        listener.route_faces();
+    });
+}
+
+/// What a listener made ready by `readies` says of two peers that dialled it, one of which told all.
+#[cfg(all(feature = "advanced", feature = "query"))]
+fn a_node_may_declare_until_its_link_to_a_listener_ended_it(readies: fn(&HandedSession)) {
+    use wz_capi_port::SessionApi;
+    use WhatAmI::Peer;
+
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let listener = listening(&sim, |config| config.max_faces = 2);
+        readies(&listener);
         let _dialled = [(0xc1, true), (0xc2, false)].map(|(id, ends)| {
             dialling(&sim, id, |config| {
                 config.whatami = Peer;
@@ -559,6 +579,36 @@ fn detects(
 ))]
 #[test]
 fn a_value_stamped_by_a_session_heard_over_another_link_waits_for_its_own_peers_cache() {
+    a_stamped_value_waits_for_its_own_peers_cache(|_| ());
+}
+
+/// As above, of a session that routes its links. Turned red by a router that states no link its peer
+/// may still tell over.
+#[cfg(all(
+    feature = "router",
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness",
+    feature = "push",
+    feature = "declare"
+))]
+#[test]
+fn a_routing_listener_holds_a_stamped_value_for_its_own_peers_cache() {
+    a_stamped_value_waits_for_its_own_peers_cache(|listener| {
+        listener.route_faces();
+    });
+}
+
+#[cfg(all(
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness",
+    feature = "push",
+    feature = "declare"
+))]
+fn a_stamped_value_waits_for_its_own_peers_cache(readies: fn(&HandedSession)) {
     use super::Command;
 
     const TOKEN: &str = "demo/data/@adv/pub/3030303/uhlc/_";
@@ -568,6 +618,7 @@ fn a_value_stamped_by_a_session_heard_over_another_link_waits_for_its_own_peers_
             let case = format!("seed {seed:#x}, {whatami:?}");
             let sim = Sim::new(seed);
             let listener = listening(&sim, |config| config.max_faces = 2);
+            readies(&listener);
             let dials = |host: u8, zid, whatami| {
                 let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, host));
                 let node = sim.tcp_stand_in_dialling(host, LISTENER_AT, zid, whatami);
@@ -607,6 +658,38 @@ fn a_value_stamped_by_a_session_heard_over_another_link_waits_for_its_own_peers_
 ))]
 #[test]
 fn a_value_over_a_link_that_came_again_waits_for_the_cache_declared_while_it_was_away() {
+    a_value_over_a_link_that_came_again_waits(|_| ());
+}
+
+/// As above, of a session that routes its links. Turned red by a router that states no link its peer
+/// may still tell over, and by one whose sample names a link that came before.
+#[cfg(all(
+    feature = "router",
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness",
+    feature = "push",
+    feature = "declare",
+    feature = "link-peer"
+))]
+#[test]
+fn a_routing_listener_holds_a_value_over_a_link_that_came_again() {
+    a_value_over_a_link_that_came_again_waits(|listener| {
+        listener.route_faces();
+    });
+}
+
+#[cfg(all(
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness",
+    feature = "push",
+    feature = "declare",
+    feature = "link-peer"
+))]
+fn a_value_over_a_link_that_came_again_waits(readies: fn(&HandedSession)) {
     use super::Command;
 
     const TOKEN: &str = "demo/data/@adv/pub/3030303/uhlc/_";
@@ -616,6 +699,7 @@ fn a_value_over_a_link_that_came_again_waits_for_the_cache_declared_while_it_was
             let case = format!("seed {seed:#x}, {whatami:?}");
             let sim = Sim::new(seed);
             let listener = listening(&sim, |_| {});
+            readies(&listener);
             let (_subscriber, handed) = detects(&listener);
             sim.turns_to_rest();
             let dials = || {
@@ -646,7 +730,8 @@ fn a_value_over_a_link_that_came_again_waits_for_the_cache_declared_while_it_was
 
 /// A value a peer sends ahead of its token, while it still tells what it declares, waits for the peer's
 /// cache and no older one is lost. One of a peer that keeps no cache waits for the one answer that says so
-/// and for no time, which the clock that stands still tells, and the next goes on at once. The CONTROL is a
+/// and for no time, which the clock that stands still tells, and the next goes on at once. So does one whose
+/// token and end are read right behind it. The CONTROL is a
 /// peer that told all, whose value asks nothing. Turned red by a value that goes on past the cached one, or
 /// one that waits out the get.
 #[cfg(all(
@@ -659,17 +744,50 @@ fn a_value_over_a_link_that_came_again_waits_for_the_cache_declared_while_it_was
 ))]
 #[test]
 fn a_value_ahead_of_its_token_waits_for_the_cache_of_a_peer_still_telling() {
+    a_value_ahead_of_its_token_waits(|_| ());
+}
+
+/// As above, of a session that routes its links. Turned red by an end of the declarations read
+/// off the session's own record of a face its router holds, and by a value let go on while the router waits
+/// for the answer.
+#[cfg(all(
+    feature = "router",
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness",
+    feature = "push",
+    feature = "declare"
+))]
+#[test]
+fn a_routing_listener_holds_a_value_ahead_of_its_token() {
+    a_value_ahead_of_its_token_waits(|listener| {
+        listener.route_faces();
+    });
+}
+
+#[cfg(all(
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness",
+    feature = "push",
+    feature = "declare"
+))]
+fn a_value_ahead_of_its_token_waits(readies: fn(&HandedSession)) {
     use super::Command;
 
     each_seed(|seed| {
-        for (told, kept, expected, asked) in [
-            (false, true, &[2, 3, 4][..], 2),
-            (false, false, &[3, 4], 2),
-            (true, false, &[3, 4], 1),
+        for (told, kept, ends, expected, asked) in [
+            (false, true, false, &[2, 3, 4][..], 2),
+            (false, true, true, &[2, 3, 4], 2),
+            (false, false, false, &[3, 4], 2),
+            (true, false, false, &[3, 4], 1),
         ] {
-            let case = format!("seed {seed:#x}, told {told}, kept {kept}");
+            let case = format!("seed {seed:#x}, told {told}, kept {kept}, ends {ends}");
             let sim = Sim::new(seed);
             let listener = listening(&sim, |_| {});
+            readies(&listener);
             let peer = sim.tcp_stand_in_dialling(DIALLER_HOST, LISTENER_AT, 0x02, WhatAmI::Peer);
             sim.turns_until("the peer's link to come up", || facts(&listener).is_some());
             let (_subscriber, handed) = detects(&listener);
@@ -685,6 +803,15 @@ fn a_value_ahead_of_its_token_waits_for_the_cache_of_a_peer_still_telling() {
             peer.send(Command::PushSequenced("demo/data", &[3], 3));
             if kept {
                 peer.send(Command::DeclareToken(1, "demo/data/@adv/pub/2/7/_"));
+            }
+            if ends {
+                // By its end, a peer has declared the cache it is asked at.
+                peer.send(Command::DeclareQueryable(
+                    2,
+                    "demo/data/@adv/pub/2/7/_",
+                    false,
+                ));
+                peer.send(Command::FinishInitial);
             }
             sim.turns_to_rest();
             peer.send(Command::PushSequenced("demo/data", &[4], 4));

@@ -698,7 +698,7 @@ pub(super) struct DialCount {
         feature = "push",
         feature = "query",
         feature = "queryable",
-        any(feature = "threads", feature = "link-facts"),
+        any(feature = "threads", feature = "link-facts", feature = "connectivity"),
         feature = "udp-listen"
     ),
     all(
@@ -800,7 +800,7 @@ struct NetState {
             wz_request_waits,
             all(
                 feature = "queryable",
-                any(feature = "threads", feature = "link-facts"),
+                any(feature = "threads", feature = "link-facts", feature = "connectivity"),
                 feature = "udp-listen"
             )
         )
@@ -874,7 +874,7 @@ struct NetState {
             feature = "push",
             feature = "query",
             feature = "queryable",
-            any(feature = "threads", feature = "link-facts"),
+            any(feature = "threads", feature = "link-facts", feature = "connectivity"),
             feature = "udp-listen"
         ),
         all(
@@ -4491,7 +4491,7 @@ pub(super) enum SocketRefused {
             feature = "push",
             feature = "query",
             feature = "queryable",
-            any(feature = "threads", feature = "link-facts"),
+            any(feature = "threads", feature = "link-facts", feature = "connectivity"),
             feature = "udp-listen"
         ),
         all(
@@ -4510,7 +4510,7 @@ pub(super) enum SocketRefused {
         feature = "push",
         feature = "query",
         feature = "queryable",
-        any(feature = "threads", feature = "link-facts"),
+        any(feature = "threads", feature = "link-facts", feature = "connectivity"),
         feature = "udp-listen"
     ),
     all(
@@ -4606,7 +4606,7 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
                     wz_request_waits,
                     all(
                         feature = "queryable",
-                        any(feature = "threads", feature = "link-facts"),
+                        any(feature = "threads", feature = "link-facts", feature = "connectivity"),
                         feature = "udp-listen"
                     )
                 )
@@ -4649,7 +4649,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                 feature = "push",
                 feature = "query",
                 feature = "queryable",
-                any(feature = "threads", feature = "link-facts"),
+                any(feature = "threads", feature = "link-facts", feature = "connectivity"),
                 feature = "udp-listen"
             ),
             all(
@@ -4707,7 +4707,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                     feature = "push",
                     feature = "query",
                     feature = "queryable",
-                    any(feature = "threads", feature = "link-facts"),
+                    any(feature = "threads", feature = "link-facts", feature = "connectivity"),
                     feature = "udp-listen"
                 ),
                 all(
@@ -4727,7 +4727,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                     feature = "push",
                     feature = "query",
                     feature = "queryable",
-                    any(feature = "threads", feature = "link-facts"),
+                    any(feature = "threads", feature = "link-facts", feature = "connectivity"),
                     feature = "udp-listen"
                 ),
                 all(
@@ -8256,7 +8256,7 @@ impl Sim {
             feature = "push",
             feature = "query",
             feature = "queryable",
-            any(feature = "threads", feature = "link-facts"),
+            any(feature = "threads", feature = "link-facts", feature = "connectivity"),
             feature = "udp-listen"
         ),
         all(
@@ -8277,7 +8277,7 @@ impl Sim {
             feature = "push",
             feature = "query",
             feature = "queryable",
-            any(feature = "threads", feature = "link-facts"),
+            any(feature = "threads", feature = "link-facts", feature = "connectivity"),
             feature = "udp-listen"
         ),
         all(
@@ -8310,7 +8310,7 @@ impl Sim {
             feature = "push",
             feature = "query",
             feature = "queryable",
-            any(feature = "threads", feature = "link-facts"),
+            any(feature = "threads", feature = "link-facts", feature = "connectivity"),
             feature = "udp-listen"
         ),
         all(
@@ -8413,7 +8413,7 @@ impl Sim {
             wz_request_waits,
             all(
                 feature = "queryable",
-                any(feature = "threads", feature = "link-facts"),
+                any(feature = "threads", feature = "link-facts", feature = "connectivity"),
                 feature = "udp-listen"
             )
         )

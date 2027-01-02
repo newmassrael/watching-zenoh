@@ -986,6 +986,21 @@ opcount_base_key() {
     echo "headers zext; stdlib $1; turned on ${PICO_CMP_WZ_TURN_ON:-nothing}; package ${package_said:-none}${package_said:+ for ${PICO_CMP_PACKAGE_PLATFORM:-linux-x86_64-glibc}}; $(rustc -V 2>/dev/null); $(cc --version 2>/dev/null | sed -n 1p); zenoh-pico $(git rev-parse HEAD:vendor/zenoh-pico 2>/dev/null)"
 }
 
+# link_debug_whole <dir>: every library this host's cargo links from here on keeps its debug sections as they are. The
+# linker driver cargo names for the host, or cc, is run by one kept in <dir>, which says so last, where a driver reads
+# the last word. A machine may name a driver that compresses them (a build machine's wrapper), and a commit's own
+# packaging reads the frames of its library out of one: what it does not read compressed, no later tree can teach it.
+# The code and every loaded byte are the same either way.
+link_debug_whole() {
+    local triple variable
+    triple="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')"
+    [ -n "$triple" ] || return 1
+    variable="CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<<"$triple")_LINKER"
+    printf '#!/bin/sh\nexec %q "$@" -Wl,--compress-debug-sections=none\n' "${!variable:-cc}" >"$1/link-debug-whole" \
+        && chmod +x "$1/link-debug-whole" \
+        && export "$variable=$1/link-debug-whole"
+}
+
 # build_base_arm: arm B in $opcount_base_dir, and the pair's programs against it.
 build_base_arm() {
     local stdlib key program
@@ -1013,6 +1028,8 @@ opcount_base_build() {
         trap 'base_checkout_remove "$root" "$work/tree"; rm -rf -- "$work"' EXIT
         base_checkout "$root" "$OPPROF_BASE" "$work/tree" \
             || { echo "pico-compare: NOT-MEASURED, the tree of $OPPROF_BASE was not had (base-checkout said why above)"; exit 2; }
+        link_debug_whole "$work" \
+            || { echo "pico-compare: NOT-MEASURED, no linker driver for the library of $OPPROF_BASE"; exit 2; }
         cd "$work/tree" || exit 2
         # Its products stay in it, not in this tree's mirror under an artifact root.
         unset WZ_ARTIFACT_ROOT
@@ -5303,6 +5320,23 @@ selftest() {
     kill "$p" 2>/dev/null
     wait "$p" 2>/dev/null
     selftest_check "peer_alive: a peer that runs is alive" "$held" alive
+    mkdir -p "$dir/link"
+    printf 'int held(int a) { return a; }\n' >"$dir/link/held.c"
+    printf '#!/bin/sh\nexec cc -Wl,--compress-debug-sections=zlib "$@"\n' >"$dir/link/packs"
+    chmod +x "$dir/link/packs"
+    p="CARGO_TARGET_$(rustc -vV | sed -n 's/^host: //p' | tr 'a-z-' 'A-Z_')_LINKER"
+    held="$(
+        "$dir/link/packs" -g -shared -fPIC -o "$dir/link/packed.so" "$dir/link/held.c"
+        for q in "$dir/link/packs" ""; do
+            export "$p=$q"
+            link_debug_whole "$dir/link" && "${!p}" -g -shared -fPIC -o "$dir/link/whole.so" "$dir/link/held.c" || echo failed
+            for n in packed whole; do
+                readelf -SW "$dir/link/$n.so" | sed -n 's/.* \.debug_info .* 00 *\(C\{0,1\}\)  *0 .*/'"$n"'\1/p'
+            done
+        done | tr '\n' ' '
+    )"
+    selftest_check "link_debug_whole: a driver that compresses debug sections leaves them whole, and none named is cc" \
+        "$held" "packedC whole packedC whole "
     printf '%s\n' 'fn=(1) main' 'cfn=(2) _z_executor_spin' 'calls=3 0' '0 30' 'fn=(3) other' 'cfn=(2)' 'calls=4 0' \
         '0 40' 'cfn=(4) _z_executor_spin_once' 'calls=100 0' '0 1' 'fn=(2)' '0 5' >"$dir/calls.callgrind"
     selftest_check "callgrind_calls sums the calls of one name, given once and then by its number" \

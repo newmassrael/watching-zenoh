@@ -401,6 +401,99 @@ mod of_a_group {
         });
     }
 
+    /// A value longer than what the sockets of a group hold unread, put by two members at once, is heard by
+    /// neither of the other: each put is whole on the wire and answers so, and neither member's losses are
+    /// of messages it sent (`messages_lost`). Each tells of the other's fragments its own socket let go of,
+    /// one for each (`frames_missed`), by the next value, which is heard. The CONTROL is a socket that holds
+    /// all of it. Turned red by a fragment missed that is counted nowhere, or twice.
+    #[cfg(all(
+        feature = "connectivity",
+        feature = "query",
+        feature = "queryable",
+        feature = "udp-listen"
+    ))]
+    #[test]
+    fn a_value_past_what_a_groups_sockets_hold_is_told_by_its_fragments_missed() {
+        use wz_capi_port::WireKey;
+        use wz_session_core::publish_options::PublishOptions;
+        /// What a build that holds the least rejoins, in datagrams as short as a JOIN allows.
+        const LONG: usize = 3_000;
+        const BATCH: u16 = 80;
+        each_seed(|seed| {
+            for lost in [0, 1, 19] {
+                let sim = Sim::new(seed);
+                let host = |last| IpAddr::V4(Ipv4Addr::new(10, 0, 1, last));
+                let members = [1, 2].map(|id| {
+                    open_member_under(
+                        &sim,
+                        host(id),
+                        id,
+                        |config| config.groups[0].profile.batch_size = BATCH,
+                        |_| {},
+                    )
+                });
+                let heard = [0, 1].map(|at| heard_by(&members[at]));
+                let _turned = [0, 1].map(|at| sim.beside(&members[at]));
+                sim.turns_with_time(5, "each to know the other", || {
+                    (members.iter()).all(|of| of.group_member_zids().len() == 1)
+                });
+                sim.turns_to_rest();
+                let put = |at: usize, value: &[u8]| {
+                    let before = sim.sent_to_group(GROUP_AT);
+                    members[at]
+                        .publish_on_wire_all(
+                            "demo/counted",
+                            &WireKey::literal(),
+                            value,
+                            &PublishOptions::put(),
+                        )
+                        .expect("the group takes the value");
+                    sim.sent_to_group(GROUP_AT) - before
+                };
+                let case = format!("{lost} fragments lost (seed {seed:#x})");
+                let holds = |datagrams| {
+                    for id in [1, 2] {
+                        sim.hold_at_most(SocketAddr::new(host(id), GROUP_AT.port()), datagrams);
+                    }
+                };
+                // How many datagrams carry the value, which both hear.
+                let carry = put(0, &[1; LONG]);
+                assert!(carry > 19, "CONTROL: {carry} datagrams, {case}");
+                sim.turns_to_rest();
+                let told = || {
+                    [0, 1].map(|at| {
+                        let of = SessionApi::session_counts(&*members[at]).expect("it is open");
+                        let missed = (of.frames_missed, of.frames_refused);
+                        let lost = (of.messages_lost, of.frames_lost, of.messages_dropped);
+                        (heard[at].swap(0, Ordering::SeqCst), missed, lost)
+                    })
+                };
+                let [_, (heard_before, ..)] = told();
+                assert_eq!(heard_before, 1, "CONTROL: {case}");
+                let counted = told();
+                // Neither reads before both have put.
+                holds(carry - lost);
+                assert_eq!([put(0, &[2; LONG]), put(1, &[3; LONG])], [carry; 2]);
+                holds(usize::MAX);
+                sim.turns_to_rest();
+                for at in [0, 1] {
+                    assert_eq!(put(at, b"next"), 1, "{case}");
+                }
+                sim.turns_to_rest();
+                // Each hears the other's next value, and the long one where it came whole.
+                let came = 1 + usize::from(lost == 0);
+                let expected = counted.map(|(_, (missed, refused), not_told)| {
+                    (came, (missed + lost as u64, refused), not_told)
+                });
+                assert_eq!(told(), expected, "{case}");
+                assert!(expected.iter().all(|of| of.2 == (0, 0, 0)), "{case}");
+                for member in &members {
+                    SessionDrive::close(&**member);
+                }
+            }
+        });
+    }
+
     /// A best-effort frame lost right ahead of a JOIN is counted though the member's reliable channel
     /// said nothing since the JOIN before it, whether it ever did or not: by that JOIN, or under
     /// zenoh's rule by the frame behind it. The CONTROLs are a JOIN that shows none, and a member that

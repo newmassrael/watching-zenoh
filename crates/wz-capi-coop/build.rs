@@ -1105,6 +1105,13 @@ fn main() {
     if window_waits {
         println!("cargo:rustc-cfg=wz_window_waits");
     }
+    // The session's table of rooms keeps what each room is waited for by (`RoomPlace::on`) wherever a
+    // wait asks for it (`LinkRooms::room_of`): a wait that could not name its room would look for it.
+    println!("cargo:rustc-check-cfg=cfg(wz_rooms_named)");
+    let window_rooms = set("CARGO_FEATURE_SEND_WAIT") && send_waits && !one_link && window_waits;
+    if held_waits || set("CARGO_FEATURE_GROUP") || window_rooms {
+        println!("cargo:rustc-cfg=wz_rooms_named");
+    }
     // A message its last pass left with no room on a link is lost on that link by no send of the
     // link's own: a sender's that waits for none, and a retried put's or an all-or-none put's, whose
     // offers and askings count nothing.

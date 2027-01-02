@@ -208,6 +208,7 @@
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::session_table::the_two_halves_write_one_document" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::set_progress_refuses_a_null_handle" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::set_selector_memories_refuses_nulls_and_holds_the_count_to_its_bounds" = ""
+"C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::settled_instant::a_stream_that_is_not_zenoh_does_not_hold_the_settled_instant" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::settled_instant::no_instant_is_settled_before_a_packet_carries_one_through_the_abi" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::settled_instant::no_record_drained_after_a_reading_is_earlier_than_the_settled_instant" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::settled_instant::the_settled_instant_is_the_first_packet_of_a_message_still_being_assembled" = ""

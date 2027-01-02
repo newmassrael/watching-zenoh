@@ -364,13 +364,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(wz_runtime_link_owes))]
         let _ = handed;
-        #[cfg(any(wz_reads_on, wz_keeps_between))]
-        let Some(_turn) = self.look_turn() else {
-            // The send that holds what the faces share wakes the session's reader as it lets go.
+        let Some(_turn) = self.look_before_place() else {
+            // The send that holds what the faces share wakes the session's reader as it lets go; one that
+            // waits for its room with that held wakes none, and no wait of its build is for more than a look.
             return Holds::Unsent;
         };
-        #[cfg(all(wz_one_lock, not(any(wz_reads_on, wz_keeps_between))))]
-        let _core = self.lock_called();
         let mut held = match wz_runtime_coop::faces::hold_written(face, false) {
             Lend::Lent(held) => held,
             // So does the one that holds the place, which is asked to.

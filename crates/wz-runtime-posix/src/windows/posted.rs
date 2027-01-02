@@ -3437,6 +3437,29 @@ mod host_completion_tests {
         assert_eq!(life, 1, "the receive standing alone is owed its packet");
     }
 
+    /// A group's half asks for the notices at its first read once the joined socket has its place on
+    /// a port, and that asking tells it to look: what changed since the join was told to nobody. A
+    /// read before the place asks nothing and leaves the notices to be asked for. Turned red by a
+    /// half that takes the unplaced read for the asking, and by one whose asking says no change came.
+    #[cfg(feature = "host-multicast")]
+    #[test]
+    fn a_half_is_told_to_look_once_its_socket_has_a_place_on_a_port() {
+        use crate::interfaces::notices::Notices;
+        use wz_runtime_coop::session_drive::WaitOn;
+
+        let (socket, _) = bound_datagram_socket();
+        let posted = Posted::datagram(socket);
+        let mut notices = Notices::beside(WaitOn::Socket(socket)).expect("a socket of the host");
+        assert!(!notices.came(), "no port holds the socket yet");
+        let port = port_keeping(4);
+        assert!(port.hold(socket), "the port holds the socket");
+        assert!(notices.came(), "the asking says to look");
+        assert!(!notices.came(), "it is read once");
+        drop(notices);
+        assert!(posted.end(), "nothing is left standing");
+        close(socket);
+    }
+
     // A wait for the room of a stream (`rooms`), whose two ends are the host's.
 
     /// A stream whose far end reads nothing, and the far end.

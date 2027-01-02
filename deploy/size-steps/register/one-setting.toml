@@ -1,10 +1,14 @@
 title = "one statement of a setting: the document's member is the table's row"
 design = "docs/size/steps/size-030-structural.md"
 section = "R7"
-status = "not-started"
+status = "withdrawn"
+reason = "void by its own condition, read in the source: what write_document does has no row in the table"
 families = ["open-close"]
 cases = ["*"]
 owner = "size-030"
 # Library .text of the delivered form: net 0 to 5,000 in both builds, estimated. Void if the
 # document's refusal texts do not survive one writer.
+# Closed unbuilt. Both ways already end in one insert (ConfigState::insert_each), and state_row writes
+# no key but the limits'. write_document and listen_set resolve the document's own form (a list chosen
+# by mode, a listen entry's binds made shares, groups listed beside), which a table carries resolved.
 deletes = ["write_document", "DocumentKeys::listen_set"]
