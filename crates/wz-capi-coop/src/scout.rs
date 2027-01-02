@@ -26,8 +26,6 @@ use wz_runtime_coop::udp_link::unspecified_like;
 use wz_runtime_coop::ClockSource;
 use wz_runtime_posix::group::{CallFailure, MulticastSocket};
 use wz_runtime_posix::interfaces::{IfaceResolveError, MulticastInterface};
-#[cfg(feature = "multicast-loopback")]
-use wz_runtime_posix::multicast::{loopback_held, Loopback};
 use wz_runtime_posix::multicast::{MulticastError, PlanError};
 use wz_runtime_posix::scouting::{ReadableAmong, ScoutMembers};
 #[cfg(feature = "group-interface-auto")]
@@ -201,15 +199,6 @@ fn members_walked<S: MulticastSocket + ReadableAmong>(
     let group = ask.group;
     let mut members = ScoutMembers::<S>::empty();
     *why = nobody_reached();
-    // A loopback off this host cannot carry out is no scout's, as it is no group's.
-    #[cfg(feature = "multicast-loopback")]
-    if loopback_set(sockets.loopback) == Some(false) {
-        let held = loopback_held(Loopback::Off, S::LOOPBACK_OFF_KEEPS_SENDS);
-        if let Err(refused) = held {
-            *why = not_asked::<S>(group, MulticastError::Plan(refused));
-            return members.opened(group, ask.port, ask.on_group);
-        }
-    }
     let mut found = false;
     let mut ask_by = |interface: Result<MulticastInterface, PlanError>| {
         found = true;

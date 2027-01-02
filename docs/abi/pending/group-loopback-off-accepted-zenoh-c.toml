@@ -1,0 +1,10 @@
+summary = '''
+An open takes a group under the `multicast-loopback` value off on Windows, and a scout asks as it did:
+the refusal is withdrawn. On Linux off is the sender's choice, so no member on this host hears what the
+node sends; on Windows it is the receiver's, so the node hears nothing from its own host, and two members
+on one PC that both state off do not hear each other. The open says so in the log.
+'''
+change = "meaning"
+reason = '''0.2.0 took off on a Windows host and opened, so refusing it was a regression; what the value does there is stated instead.'''
+approved_by = "the owner's delegate, 2027-01-02"
+family = "capi-c"

@@ -34,7 +34,10 @@ choice WZ_POLICY_MULTICAST_LOOPBACK
 	  members of that group on the same host. `os-default` leaves the operating
 	  system's setting alone. `on` and `off` set it on every multicast socket the
 	  node opens: `on` is for nodes that share a host and must hear one another,
-	  `off` for a node that must not hear its own host's traffic. A build without
+	  `off` is the choice of the side the system's option belongs to. On Linux it is
+	  the sender's, so no member on this host hears what this node sends; on Windows
+	  it is the receiver's, so this node hears nothing from its own host, and two
+	  members on one PC that both state `off` do not hear each other. A build without
 	  the multicast-loopback capability has only os-default.
 	  Upstream: Never sets IP_MULTICAST_LOOP on a multicast socket, so each sending
 	  socket keeps the operating system's setting.
