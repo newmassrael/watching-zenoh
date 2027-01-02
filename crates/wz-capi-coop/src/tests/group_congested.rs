@@ -833,7 +833,9 @@ fn a_member_its_program_alone_keeps_alive_stays_in_its_group() {
 /// The end of a group's window speaks for every put the window took: where the socket has room again
 /// within a blocking put's wait they leave in one datagram and the end is written, and where it has none
 /// the end is not written once that wait is over, each of them counted lost once. The CONTROLs are that
-/// each put was answered as sent at once, and that the group goes on after.
+/// each put was answered as sent at once, and that the group goes on after. Turned red by a put that
+/// leaves its wait with the link that lent its frame (`SessionLinkActions::send_message`): the hand-over
+/// of the batch then waits as long ahead of the wait its flush makes.
 #[cfg(all(feature = "push", feature = "session-counts"))]
 #[test]
 fn a_groups_window_of_blocking_puts_leaves_whole_or_is_told_lost() {

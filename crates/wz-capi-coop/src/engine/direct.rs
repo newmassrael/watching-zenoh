@@ -3116,9 +3116,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             let at = self.records.face.at();
             group.notes.tell_member(&event, &held.0.watchers, at);
         }
-        #[cfg(all(feature = "group", feature = "advanced", feature = "query"))]
-        if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
-            held.0.engine.node_came();
+        #[cfg(wz_members_told)]
+        if let Some(group) = &self.group {
+            if let Some(node) = group.notes.node_anew(&event) {
+                held.0.engine.node_came();
+                (group.notes).meets(node, held.0.engine.get_room.nodes_came());
+            }
         }
         // Under the hold the group's table changed under: whoever has the tag of a node that left has it past
         // that, and a get asked from here on asks who stands.
@@ -12577,11 +12580,7 @@ impl PeerProgress {
 
     /// For how long the peer rested at `now_us`, when it has taken `acked`; `None` where no send
     /// found how long: none waited for its room, or it took more since the last that did.
-    #[cfg(all(
-        wz_peer_progress,
-        wz_runtime_link_owes,
-        any(feature = "listen", feature = "group")
-    ))]
+    #[cfg(all(wz_peer_progress, wz_runtime_link_owes, wz_closes_by_turns))]
     fn rests_for_us(&self, acked: u32, now_us: u64) -> Option<u64> {
         let stands = self.acked.load(Ordering::Acquire) == acked.max(1) && self.whose() == 0;
         stands.then(|| self.rested_us(now_us))
@@ -12786,7 +12785,7 @@ mod peer_progress_tests {
             progress.stands_for_drops_at(7, at(60));
             assert_eq!(progress.left_us(100_000, at(60)), 40_000, "counted on");
             assert_eq!(super::FOR_DROPS, 1 << 31);
-            #[cfg(all(wz_runtime_link_owes, any(feature = "listen", feature = "group")))]
+            #[cfg(all(wz_runtime_link_owes, wz_closes_by_turns))]
             assert_eq!(progress.rests_for_us(7, at(60)), None, "told of to nobody");
             progress.stands_at(7, at(70));
             assert_eq!(progress.left_us(100_000, at(70)), 100_000, "a blocking one");
@@ -20618,7 +20617,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let whole = loop {
             let since_us = clock.at(self.read_out_clock_us());
             let over = since_us >= read_us;
-            #[cfg(any(feature = "listen", feature = "group"))]
+            #[cfg(wz_closes_by_turns)]
             let over = over || self.standing.expired();
             let now_us = if over {
                 self.over_us(read_us != 0)
@@ -20709,7 +20708,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether it read the peer of each link: a wait the drain then makes may end at what one sends.
     // Out of line: the drain's own turns lie under none of this frame, and a drain that waits for nothing
     // makes none.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(wz_closes_by_turns)]
     #[inline(never)]
     pub(super) fn read_out_beside_the_drain(&self, now_us: u64, wait: &mut HoldersWait) -> bool {
         use wz_runtime_coop::session_drive::CloseTurn;
@@ -20763,11 +20762,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// later. One no send waited for, that took more since, or whose link holds something it said that no
     /// step read yet, is told nothing and counts from the close's first turn, and so do all where another reader sits in the seat, since what a peer said
     /// unread is that reader's to read.
-    #[cfg(all(
-        wz_peer_progress,
-        wz_runtime_link_owes,
-        any(feature = "listen", feature = "group")
-    ))]
+    #[cfg(all(wz_peer_progress, wz_runtime_link_owes, wz_closes_by_turns))]
     pub(super) fn tell_silences(&self, wait: &mut HoldersWait) {
         use wz_runtime_coop::session_drive::SessionDatagramLink;
         #[cfg(feature = "threads")]
@@ -20777,7 +20772,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if seat.is_none() {
             return;
         }
-        let now_us = self.due.now_us();
+        let now_us = self.read_out_clock_us();
         // What a link stamps it stamps on the session's epoch, which its clock need not count from.
         let now_ms = {
             let Some(held) = self.lock_by(wait) else {
@@ -35566,13 +35561,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// driver reads the session still, which a close from inside a callback alone leaves so, the
     /// links are the driver's to let go of, with no thread waiting for their peers
     /// (`Self::driven_close`): the callback runs on a worker those peers may need.
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    #[cfg(feature = "threads")]
     pub(crate) fn let_go_link_by(&self, read_us: u64, wait: &mut HoldersWait) {
         #[cfg(feature = "driven-reader")]
         if self.driven_read_armed() {
             return;
         }
-        let mut clock = wz_runtime_coop::session_drive::CloseClock::begun_at(self.due.now_us());
+        let mut clock =
+            wz_runtime_coop::session_drive::CloseClock::begun_at(self.read_out_clock_us());
         let mut left_us = read_us;
         // A close that gives no time finds the seat free where no reader is in its way, and then reads
         // the peers out itself, each to its link's own due.
@@ -35581,7 +35577,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let look_us = left_us.min(READER_LOOK_US);
             super::sleep_us(look_us);
             clock.waited(look_us);
-            left_us = read_us.saturating_sub(clock.at(self.due.now_us()));
+            left_us = read_us.saturating_sub(clock.at(self.read_out_clock_us()));
             if left_us == 0 {
                 self.raise(Standing::EXPIRED);
             }
