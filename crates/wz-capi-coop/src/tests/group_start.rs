@@ -2812,8 +2812,7 @@ fn a_value_its_program_puts_as_a_group_returns_goes_behind_the_tokens_its_node_h
 ))]
 #[test]
 fn a_value_a_callback_puts_as_a_group_returns_goes_behind_the_tokens_its_node_holds() {
-    use std::sync::atomic::AtomicBool;
-    use wz_capi_port::SubscriberSink;
+    use wz_capi_port::{FanoutError, SubscriberSink};
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;
@@ -2823,11 +2822,11 @@ fn a_value_a_callback_puts_as_a_group_returns_goes_behind_the_tokens_its_node_ho
     const VALUE: &str = "demo/value";
     const TELLS: &str = "demo/tells";
 
-    fn put(session: &WorldMember, key: &str, value: u8) {
+    fn put(session: &WorldMember, key: &str, value: u8) -> Result<usize, FanoutError> {
         let options = PublishOptions::put()
             .with_locality(Locality::Remote)
             .with_congestion_control(CongestionControl::Drop);
-        let _ = session.publish_on_wire_all(key, &WireKey::literal(), &[value], &options);
+        session.publish_on_wire_all(key, &WireKey::literal(), &[value], &options)
     }
     each_seed(|seed| {
         for room in [true, false] {
@@ -2836,7 +2835,7 @@ fn a_value_a_callback_puts_as_a_group_returns_goes_behind_the_tokens_its_node_ho
             turns.spend_idle_waits();
             let network = Arc::new(Network::default());
             let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
-            let told = Arc::new(AtomicBool::new(false));
+            let answered: Arc<Mutex<Option<Result<usize, FanoutError>>>> = Arc::default();
             let (sessions, sent) =
                 back_with_its_tokens_owed(&turns, &network, KEYS, |stays, node| {
                     let into = Arc::clone(&heard);
@@ -2846,14 +2845,14 @@ fn a_value_a_callback_puts_as_a_group_returns_goes_behind_the_tokens_its_node_ho
                     let ask = ListenerAsk::subscriber(Locality::Any, sink);
                     (stays.declare_entity_on_wire(VALUE, WireKey::literal(), None, ask))
                         .expect("a session with ids left declares");
-                    let (told, network) = (Arc::clone(&told), Arc::clone(&network));
+                    let (answered, network) = (Arc::clone(&answered), Arc::clone(&network));
                     let session = EngineHold::downgrade(node);
                     let sink = SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         if room {
                             has_room_again(&network);
                         }
-                        put(&session.upgrade().expect("it is open"), VALUE, 1);
-                        told.store(true, Ordering::SeqCst);
+                        let answer = put(&session.upgrade().expect("it is open"), VALUE, 1);
+                        *answered.lock().unwrap() = Some(answer);
                     });
                     let ask = ListenerAsk::subscriber(Locality::Any, sink);
                     (node.declare_entity_on_wire(TELLS, WireKey::literal(), None, ask))
@@ -2872,10 +2871,18 @@ fn a_value_a_callback_puts_as_a_group_returns_goes_behind_the_tokens_its_node_ho
             }
             #[cfg(feature = "link-facts")]
             let lost = lost_by(&sessions[1]);
-            put(&sessions[0], TELLS, 0);
+            #[cfg(feature = "transport-stats")]
+            let dropped = sessions[1].transport_stats().tx.n_dropped;
+            let _ = put(&sessions[0], TELLS, 0);
             turns.turn();
             turns.turn();
-            assert!(told.load(Ordering::SeqCst), "CONTROL: {case}");
+            let answer = answered.lock().unwrap().expect("CONTROL: the callback ran");
+            let taken = if room {
+                Ok(0)
+            } else {
+                Err(FanoutError::HeldConduit)
+            };
+            assert_eq!(answer, taken, "{case}");
             has_room_again(&network);
             turns.for_ms(OPENING_MS);
             let said = said_since(&network, sent);
@@ -2892,6 +2899,12 @@ fn a_value_a_callback_puts_as_a_group_returns_goes_behind_the_tokens_its_node_ho
             assert_eq!(*heard.lock().unwrap(), expected, "{said:?}: {case}");
             #[cfg(feature = "link-facts")]
             assert_eq!(lost_by(&sessions[1]) - lost, u64::from(!room), "{case}");
+            #[cfg(feature = "transport-stats")]
+            assert_eq!(
+                sessions[1].transport_stats().tx.n_dropped - dropped,
+                usize::from(!room),
+                "{case}"
+            );
             for session in sessions {
                 SessionDrive::close(&*session);
             }
