@@ -33218,7 +33218,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the face's send place, its link asked for room once with no wait (`RoomAsk::Tries`), the
     /// place let go of before a wait for the room the link had none of, and the leg made again
     /// once the wait is spent, the link then asked as one whose wait was spent
-    /// (`RoomAsk::Spent`). `leg` is told whether its pass is the first. A refusal for want of
+    /// (`RoomAsk::Spent`), which counts none it refuses its caller (`RoomAsk::SpentUncounted`). `leg` is told whether its pass is the first. A refusal for want of
     /// room is no outcome of the leg's, which the next pass makes; a sender that waits for no
     /// room (`Self::waits_for_no_room`) is refused a put that may not be dropped
     /// (`FanoutError::NoRoom`), and told the drop of any other as its queue profile tells one. What
@@ -33259,7 +33259,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The way is named under the face's place, which every send on the link takes,
                 // and named back before the place is let go of.
                 let before = alone.actions.set_room_ask(if spent {
-                    wz_session_core::session_actions::RoomAsk::Spent
+                    // One that may not be dropped is its caller's still: the put has no other link.
+                    #[cfg(wz_counts_refused)]
+                    let spent = wz_session_core::session_actions::RoomAsk::SpentUncounted;
+                    #[cfg(not(wz_counts_refused))]
+                    let spent = wz_session_core::session_actions::RoomAsk::Spent;
+                    spent
                 } else {
                     wz_session_core::session_actions::RoomAsk::Tries
                 });
@@ -34765,6 +34770,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             droppable: false,
             again: None,
             no_room: None,
+            #[cfg(all(feature = "push", wz_send_waits, wz_counts_refused))]
+            refused: None,
             sender: self.chain_sender(),
             wait: None,
         };
