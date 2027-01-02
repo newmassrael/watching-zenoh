@@ -27,10 +27,18 @@ session of it on the C side, so a program that makes no such policy does not ref
 configuration. The library's own handshake code of a pre-shared key is chosen by version and mode
 inside vendored code and stays.
 
-In a build with `dtls/` links the datagram sessions still make their keys directly, so the C
-configuration stays linked until that behaviour is behind its own pointer (section 3).
+## 3. Datagram TLS: what makes a session or a port
 
-## 3. Datagram TLS
+`dial-dtls` and `listen-dtls` each state the call that makes one
+(`wz_capi_coop::tls::dtls::DtlsCalls`): a dial's session over a socket of its own, and a port
+over the socket it binds. An open that states neither refuses the link. The two key lists of a
+`HostDtls` are held at their length, which pays for the two pointers in the session's memory.
 
-Not built. The `dtls/` dial, the port's listener and the sockets both hold are still typed into
-the host's link stack, which the session's links are composed of.
+Still linked in a program that names neither: the reads and writes of the two socket types, and
+with a port's reads the accepting handshake and the C setup of a key; the placing of a dial's
+link; the port the host's stack listens with over a `dtls/` socket, and the listener that
+dispatches to it by name. A session holds every socket behind a rank its place dispatches on
+(`erased_socket`), so a socket type the place names is linked whether or not one is ever made.
+Unlinking them takes the calls moved up to the link stack, the listener behind its trait object,
+and one socket type for the `dtls/` rows that calls through a table of its own: one indirect
+call a datagram on a `dtls/` link, whose cost is to be measured. Not built.
