@@ -44,3 +44,15 @@ call through a table: every program that names nothing would grow by that table,
 datagram on a `dtls/` link would pay an indirect call it does not pay now. No image of the gate
 takes the named open, so nothing measured would get smaller in return. It is to be taken up only
 in a form that adds no byte to those programs and no cost to a datagram.
+
+## 4. A config's group rows
+
+A behaviour a door alone states needs no name to be left out: the door writes the pointer, and a
+program that calls no such door refers to none of its bodies, whichever open it takes.
+
+The admission of a config's group rows is such a behaviour. The rows hold the pointer
+(`StatedGroups`, `crates/wz-capi-pico/src/session_groups.rs`), written by the one function that
+holds a row, so `zext_config_group`, a document's `zext/groups` and listen list, handed as text
+or as a file, and an open table state it. Those ways are listed once, in the test
+`every_way_to_state_a_group_row_states_what_admits_it`. The open asks the pointer where it asked whether
+the config states a row. The group the listen key names is joined as before.
