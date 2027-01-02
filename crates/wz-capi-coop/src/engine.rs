@@ -17010,7 +17010,7 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// Say the group whose row lies at `at`, through `push`, the tokens its sends wait for, where they
     /// wait for some: whether they go from here on (`group::GroupTx::say_tokens_first`).
     #[cfg(wz_group_tokens_first)]
-    fn let_group_send(&self, at: usize, push: &group::GroupTx<SinkOf<L>, C>) -> bool
+    fn let_group_send(&mut self, at: usize, push: &group::GroupTx<SinkOf<L>, C>) -> bool
     where
         C: Clone;
 
@@ -17423,11 +17423,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 
     #[cfg(wz_group_tokens_first)]
-    fn let_group_send(&self, at: usize, push: &group::GroupTx<SinkOf<L>, C>) -> bool
+    fn let_group_send(&mut self, at: usize, push: &group::GroupTx<SinkOf<L>, C>) -> bool
     where
         C: Clone,
     {
-        !push.holds_sends() || push.say_tokens_first(tables(&self.app), self.says_tokens_first(at))
+        if !push.holds_sends() {
+            return true;
+        }
+        let holds = self.says_tokens_first(at);
+        push.say_tokens_first(tables_mut(&mut self.app), holds)
     }
 
     #[cfg(feature = "group")]

@@ -5361,6 +5361,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         !self.cells().awaits(JOIN_AWAITED | JOIN_ASKED) || self.join_met()
     }
 
+    /// Send the JOIN that ends a silence by which the members may have let go of this node, where one
+    /// stands: ahead of what the group is owed, which waits for the tokens that go behind it.
+    #[cfg(wz_group_tokens_first)]
+    pub(super) fn end_silence(&self) {
+        if self.let_go_by() {
+            let _ = self.join_if_awaited();
+        }
+    }
+
     /// Whether the group's read left what it owes to this holder of the row's send place
     /// ([`GroupNotes::leave`]), or the session's router what it routed to the group meanwhile.
     #[cfg(wz_read_leaves)]
@@ -6746,7 +6755,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[inline(never)]
     pub(super) fn say_tokens_first<Abi: EngineCallbacks>(
         &self,
-        tables: &super::CoopTables<Abi>,
+        tables: &mut super::CoopTables<Abi>,
         holds: bool,
     ) -> bool {
         let cells = self.cells();
@@ -6762,6 +6771,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let owed = cells.untold.load(Ordering::Relaxed);
         let from = (owed & WALK_PLACE).saturating_sub(1) as usize;
         let Answering { group, told, .. } = self.facts().answering;
+        let group = (self.facts().face.at(), group);
         let again = super::replay::ToldAgain {
             asks: false,
             kinds: InterestKinds::TOKENS.bits(),
@@ -8914,6 +8924,7 @@ impl<
             #[cfg(feature = "interest-answer")]
             most: pace.map_or(usize::MAX, |pace| pace.burst()),
         };
+        let group = (self.at(), group);
         let stopped = super::replay::tell_group_again(tables, group, again, from, &mut |change| {
             tell_group(told, tx, change, &|said| tx.tells(said, Telling::Again))
         });

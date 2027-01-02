@@ -21878,6 +21878,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             tx.join_if_awaited();
         }
         #[cfg(wz_group_tokens_first)]
+        if notes.owes_members() {
+            tx.end_silence();
+        }
+        #[cfg(wz_group_tokens_first)]
         if !session.let_group_send(notes.at(), tx) {
             #[cfg(all(wz_read_leaves, feature = "router"))]
             tx.relay_kept();
@@ -32903,7 +32907,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PlaceKey::unlocked(),
             LendTx::new(&mut |tx| {
                 goes = tx.holds_sends()
-                    && (self.live_by(turn)).is_ok_and(|held| held.0.let_group_send(at, tx));
+                    && (self.live_by(turn)).is_ok_and(|mut held| held.0.let_group_send(at, tx));
             }),
         );
         goes
