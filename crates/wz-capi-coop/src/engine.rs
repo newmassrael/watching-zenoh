@@ -18625,7 +18625,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 .is_some()
     }
 
+    // Out of line: the walk of the faces' tokens would stand under the write of every kind's row.
     #[cfg(feature = "liveliness")]
+    #[inline(never)]
     fn walks_history(&self, handle: LivelinessSubscriberHandle) -> bool {
         #[cfg(feature = "liveliness-to-self")]
         if self.engine.config.liveliness_to_self.is_some() && !tables(&self.app).tokens().is_empty()
@@ -31359,7 +31361,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         row: &LivelinessRow<Abi>,
         retired: bool,
-        sample: LivelinessSample<'_>,
+        // Where the walk keeps it: a copy would lie in the frame under every callback.
+        sample: &LivelinessSample<'_>,
         stood: bool,
     ) {
         #[cfg(not(feature = "advanced"))]
@@ -31375,11 +31378,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wz_capi_port::SessionApi::walk_column(
                 self,
                 route,
-                wz_capi_port::column::Entry::Token(&sample, stood),
+                wz_capi_port::column::Entry::Token(sample, stood),
             );
             return;
         }
-        row.sink.hand(sample);
+        row.sink.hand(*sample);
     }
 
     /// Tell the column the liveliness subscriber `row` is a side of, if it is one's, that the
@@ -31390,14 +31393,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         row: &LivelinessRow<Abi>,
         retired: bool,
-        sample: LivelinessSample<'_>,
+        sample: &LivelinessSample<'_>,
     ) {
         use wz_capi_port::PortLiveliness as _;
         if let (false, Some(route)) = (retired, row.sink.column_route()) {
             wz_capi_port::SessionApi::walk_column(
                 self,
                 route,
-                wz_capi_port::column::Entry::TokenMissed(&sample),
+                wz_capi_port::column::Entry::TokenMissed(sample),
             );
         }
     }

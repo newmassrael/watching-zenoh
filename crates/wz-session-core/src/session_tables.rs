@@ -12670,11 +12670,12 @@ impl<'k> PinnedFanOut<'k> {
     /// The walk of the subscribers a peer's message on `key` reaches, as [`Self::new`], over what
     /// the key's delivery plan named as the message was read, `planned`, where the peer named a key
     /// it declared by its id alone ([`SessionTables::read_plan`]). `None` is [`Self::new`]'s walk.
+    // Written where it lies, as [`Self::through`]: one made from another stands twice in the frame every
+    // callback of the walk runs over.
     pub fn of_peer(key: &'k str, class: Option<ClassId>, planned: Option<Planned>) -> Self {
-        Self {
-            planned,
-            ..Self::new(key, class)
-        }
+        let mut walk = Self::new(key, class);
+        walk.planned = planned;
+        walk
     }
 
     /// Make this the walk of the second copy of a peer's message its node sent two ways, the first told
@@ -12740,8 +12741,9 @@ impl<'k> PinnedFanOut<'k> {
     /// This walk, of a message or a token that came over the face of `face`: a row whose links
     /// do not admit that face is not reached. A message of the session's own is heard by no
     /// face, and is reached whatever this says.
-    pub fn through(self, face: FaceLink) -> Self {
-        Self { face, ..self }
+    pub fn through(mut self, face: FaceLink) -> Self {
+        self.face = face;
+        self
     }
 
     /// [`SessionTables::pin_subscribers`] of a message's fan over the rows the tables told a

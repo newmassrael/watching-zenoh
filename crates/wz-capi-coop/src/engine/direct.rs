@@ -9304,6 +9304,27 @@ pub(super) struct RowSend<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// The link's session or the group's send part.
     part: RowTx<L, C>,
 }
+/// An answer a place is owed (`Session::next_owed`): its Final, or that of the reply held, and who holds it.
+#[cfg(wz_owes_answers)]
+struct Owing<'a> {
+    /// The Final, and what of its query's answer it leaves behind.
+    row: wz_session_core::query_plane::RowFinal,
+    /// Who holds it.
+    by: OwedBy<'a>,
+}
+
+/// Who holds an answer a place is owed.
+#[cfg(wz_owes_answers)]
+#[derive(Clone, Copy)]
+enum OwedBy<'a> {
+    /// The replies held for the place of this mark: it is one of them, before its query's Final.
+    Reply(&'a owed::OwesMark),
+    /// The place's face, whose mark this is, of a Request refused there.
+    Face(&'a owed::OwesMark),
+    /// Its query's row.
+    Row,
+}
+
 /// Where what a place is owed is sent (`Session::write_owed`): the link it holds, or the group
 /// whose row it is.
 #[cfg(wz_owes_answers)]
@@ -21373,7 +21394,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 break;
             }
             if let Err(closed) = self.look(face, slot, walk) {
-                self.leave_group_row(face, slot, &mut HoldersWait::new());
+                self.leave_ended_group(face, slot);
                 return Err(closed);
             }
             now_us = walk.looked_us.unwrap_or(now_us);
@@ -21953,6 +21974,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.wake_face(face);
             }
         }
+    }
+
+    /// `Self::leave_group_row` by a turn that found the session closed, which gives up none of it.
+    // Out of line: the wait's place would stand under every record the turn's step hands.
+    #[cfg(feature = "group")]
+    #[cold]
+    #[inline(never)]
+    fn leave_ended_group(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) {
+        let _ = self.leave_group_row(face, slot, &mut HoldersWait::new());
     }
 
     /// Leave the group whose session `face`'s row holds, `slot` its read slot, which the caller
@@ -27089,6 +27119,185 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Whether the next Final a row owes place `at`, read into `next`, has no reply held before it;
+    /// `None` where no row owes it one.
+    #[cfg(wz_replies_in_line)]
+    #[inline(never)]
+    fn end_alone(
+        &self,
+        at: usize,
+        next: &mut Option<Option<wz_session_core::query_plane::RowFinal>>,
+    ) -> Option<bool> {
+        let row = (next.take()).unwrap_or_else(|| self.plane.row_final(at, None))?;
+        let behind = self.answers_owed.holds_for(&row.of);
+        *next = Some(Some(row));
+        Some(!behind)
+    }
+
+    /// What place `at` is owed next (`Self::write_owed`): the oldest reply held for it where its
+    /// `mark` has any, then the first Final its face keeps by `kept_by`, then the one its rows owe,
+    /// taken from `next` where it was read already.
+    #[cfg(wz_owes_answers)]
+    #[inline(never)]
+    fn next_owed<'a>(
+        &self,
+        at: usize,
+        mark: Option<&'a owed::OwesMark>,
+        kept_by: Option<&'a owed::OwesMark>,
+        next: &mut Option<Option<wz_session_core::query_plane::RowFinal>>,
+    ) -> Option<Owing<'a>> {
+        // A refused query holds no row, so none of its is short.
+        let whole = |of, by| Owing {
+            row: wz_session_core::query_plane::RowFinal::whole(of),
+            by,
+        };
+        if let Some(mark) = mark.filter(|mark| mark.holds_replies()) {
+            if let Some(of) = self.answers_owed.first_at(at) {
+                return Some(whole(of, OwedBy::Reply(mark)));
+            }
+        }
+        if let Some(mark) = kept_by {
+            if let Some(of) = mark.first_refused() {
+                return Some(whole(of, OwedBy::Face(mark)));
+            }
+        }
+        let row = (next.take()).unwrap_or_else(|| self.plane.row_final(at, None))?;
+        Some(Owing {
+            row,
+            by: OwedBy::Row,
+        })
+    }
+
+    /// Count as lost the replies of `row`'s query their makers were refused, which make them no more:
+    /// by the link `on` is, or in `gone` past the count the end of that link makes.
+    #[cfg(all(wz_owes_answers, feature = "link-facts"))]
+    #[cold]
+    #[inline(never)]
+    fn count_unsaid(
+        &self,
+        row: &wz_session_core::query_plane::RowFinal,
+        on: Option<&OwedOn<'_, L, C>>,
+        gone: &Gone,
+    ) {
+        match on {
+            Some(OwedOn::Link(actions)) => actions.count_refused_lost(row.unsaid),
+            None => gone.refused(row.unsaid),
+            #[cfg(feature = "group")]
+            Some(OwedOn::Group(_)) => {}
+        }
+        self.plane.with_holds(|holds| holds.refused_said(&row.of));
+    }
+
+    /// Send the oldest reply held for place `at`, one of the query `of` names, on its `link`, asking as
+    /// `asked` says where its writer asked as `ask`: what came of it, `None` where the oldest is
+    /// another's.
+    #[cfg(wz_owes_answers)]
+    #[inline(never)]
+    fn send_held(
+        &self,
+        at: usize,
+        mark: &owed::OwesMark,
+        of: &wz_session_core::query_plane::UnsentFinal,
+        link: Option<&LinkActions<C, SinkOf<L>>>,
+        (ask, asked): (RoomAsk, RoomAsk),
+        gone: &Gone,
+    ) -> Option<owed::Sent> {
+        let sent = self
+            .answers_owed
+            .send_first_at(at, mark, of, |written, bytes| {
+                // A group's replies are never held: one held for a place that holds a group now is
+                // another session's.
+                let Some(actions) = link else {
+                    gone.taken(bytes);
+                    return owed::Sent::Gone;
+                };
+                // A link that kept no chain of it would take its first fragments anew at every room it
+                // has, and one longer than such a room would never end.
+                let named = actions.set_chain_sender(self.answer_sender(of.rid()));
+                let sent = send_owed(actions, written, bytes, asked);
+                actions.set_chain_sender(named);
+                sent
+            })?;
+        if let (owed::Sent::NoRoom, RoomAsk::Spent, Some(actions)) = (sent, ask, link) {
+            self.settle_late(actions, of);
+        }
+        Some(sent)
+    }
+
+    /// Send the Err that leaves before the Final `owed` on its `link`, asking as `ask` says: why its
+    /// query was refused, or that its answer was cut. What came of it, one sent told whoever holds the
+    /// Final.
+    #[cfg(wz_owes_answers)]
+    #[cold]
+    #[inline(never)]
+    fn tell_before(
+        &self,
+        owed: &Owing<'_>,
+        link: Option<&LinkActions<C, SinkOf<L>>>,
+        ask: RoomAsk,
+    ) -> owed::Sent {
+        let of = &owed.row.of;
+        let told = match link {
+            Some(actions) if owed.row.untold => match ReplyParts::cut(of.rid(), of.qos()) {
+                Some(cut) => tell_err(actions, &cut, ask),
+                // Nothing can say so: it is ended with no Final, so its requester waits out its get
+                // rather than take the answer for whole.
+                None => owed::Sent::Lost,
+            },
+            Some(actions) => ReplyParts::refusal(of.rid(), of.qos())
+                .map_or(owed::Sent::Took, |why| tell_err(actions, &why, ask)),
+            None => owed::Sent::Took,
+        };
+        if told == owed::Sent::Took {
+            match owed.by {
+                OwedBy::Face(mark) if of.is_refusal() => mark.refusal_told(),
+                _ => self.plane.with_holds(|holds| holds.cut_told(of)),
+            }
+        }
+        told
+    }
+
+    /// Settle the Final `owed`, one of place `at`, by what its send on `link` came to: one that left is
+    /// let go of by the face that keeps it, or by its row, whose next is read into `next`; one left
+    /// where it lies waits on, its wait settled where that is `spent`.
+    #[cfg(wz_owes_answers)]
+    #[inline(never)]
+    fn end_sent(
+        &self,
+        at: usize,
+        owed: &Owing<'_>,
+        link: Option<&LinkActions<C, SinkOf<L>>>,
+        (spent, sent): (bool, owed::Sent),
+        next: &mut Option<Option<wz_session_core::query_plane::RowFinal>>,
+    ) {
+        let of = &owed.row.of;
+        // Told before its row goes, which is what the end of the answer is read from.
+        #[cfg(feature = "replay-cache")]
+        if matches!(owed.by, OwedBy::Row) && !owed.row.short && sent == owed::Sent::Took {
+            self.answered
+                .went_whole(&|row| row.rid == of.rid() && of.is_of(row.generation));
+        }
+        if sent != owed::Sent::NoRoom {
+            match owed.by {
+                OwedBy::Face(mark) => self.answers_owed.pop_refused(mark),
+                _ => *next = Some(self.plane.row_final(at, Some(of))),
+            }
+            return;
+        }
+        let Some(actions) = link else {
+            return;
+        };
+        if spent {
+            self.settle_late(actions, of);
+        }
+        // A row that came free since takes it, and the read it held back goes on.
+        if let OwedBy::Face(mark) = owed.by {
+            if (mark.first_refused()).is_some_and(|of| self.keep_end(mark, &of)) {
+                self.answers_owed.pop_refused(mark);
+            }
+        }
+    }
+
     /// Send `on` what place `at` is owed, the one writer of it, under the place's send place, which
     /// the caller holds: the puts laid for it (`Self::send_laid`) and the replies held for it in the order
     /// the two were made, then the Finals of
@@ -27123,20 +27332,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The next Final its row owes the place, once one was read: read again with the last let go
         // of.
         let mut next = None;
+        // What is read ahead of a send and what is settled behind it each have a body of their own: this
+        // frame lies under every answer that leaves here.
         loop {
             // The end of a turn that waited in the link's line has its turn there: its Final leaves
             // before the replies of other queries held meanwhile, which hold no other end back.
             #[cfg(wz_replies_in_line)]
             let past_held = if walk == owed::WalkBy::End && self.rooms.line_goes_first(at) {
-                let row = next
-                    .take()
-                    .unwrap_or_else(|| self.plane.with_holds(|holds| holds.row_final_at(at)));
-                let Some(row) = row else {
+                let Some(alone) = self.end_alone(at, &mut next) else {
                     return true;
                 };
-                let behind = self.answers_owed.holds_for(&row.of);
-                next = Some(Some(row));
-                !behind
+                alone
             } else {
                 false
             };
@@ -27157,25 +27363,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
             }
-            let reply = mark
-                .filter(|mark| !past_held && mark.holds_replies())
-                .and_then(|mark| self.answers_owed.first_at(at).map(|of| (mark, of)));
-            let kept = kept_by.and_then(owed::OwesMark::first_refused);
-            // A refused query holds no row, so none of its is short.
-            let whole = wz_session_core::query_plane::RowFinal::whole;
-            let owed = reply
-                .map(|(_, of)| whole(of))
-                .or(kept.map(whole))
-                .or_else(|| {
-                    next.take()
-                        .unwrap_or_else(|| self.plane.with_holds(|holds| holds.row_final_at(at)))
-                });
+            let owed = self.next_owed(at, mark.filter(|_| !past_held), kept_by, &mut next);
             // What is owed at the priority of a put that found no room was made after it.
             #[cfg(wz_put_rings)]
-            if past.any() && (owed.as_ref()).is_none_or(|owed| past.has(owed.of.qos().priority())) {
+            if past.any()
+                && (owed.as_ref()).is_none_or(|owed| past.has(owed.row.of.qos().priority()))
+            {
                 return false;
             }
-            let Some(owed) = owed else {
+            // Read where it lies: a copy of it would stand under its send too.
+            let Some(owed) = &owed else {
                 // The ends the walk had the group owe leave together.
                 #[cfg(feature = "group")]
                 if on.as_ref().is_some_and(|on| !self.ends_left(on, at)) {
@@ -27188,141 +27385,57 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 return true;
             };
-            let wz_session_core::query_plane::RowFinal {
-                of, short, untold, ..
-            } = owed;
-            let Some(answered) = answers(&of) else {
+            let of = &owed.row.of;
+            let Some(answered) = answers(of) else {
                 return false;
             };
             let on = on.as_ref().filter(|_| answered);
-            // Their makers make the replies they were refused no more.
             #[cfg(feature = "link-facts")]
-            if owed.unsaid != 0 {
-                match on {
-                    Some(OwedOn::Link(actions)) => actions.count_refused_lost(owed.unsaid),
-                    // One refused as its link ended, past the count that end makes.
-                    None => gone.refused(owed.unsaid),
-                    #[cfg(feature = "group")]
-                    Some(OwedOn::Group(_)) => {}
-                }
-                self.plane.with_holds(|holds| holds.refused_said(&of));
+            if owed.row.unsaid != 0 {
+                self.count_unsaid(&owed.row, on, gone);
             }
-            let in_row = reply.is_none() && kept.is_none();
-            let keeps = || {
-                matches!(on, Some(OwedOn::Link(actions))
-                    if TxExpiry::of(&actions.params.tx_queue) == TxExpiry::Kept)
+            let link = match on {
+                Some(OwedOn::Link(actions)) => Some(*actions),
+                _ => None,
             };
-            let asked = match (reply.is_some(), in_row) {
-                (true, _) if ask == RoomAsk::Spent && keeps() => RoomAsk::Tries,
-                (true, _) => ask,
-                (false, false) => final_ask,
-                (false, true) => RoomAsk::Tries,
-            };
-            // One no row holds is let go of no sooner than one its row does.
-            let on_link = matches!(on, Some(OwedOn::Link(_)));
-            let (spent, asked) = match kept {
-                Some(_) if on_link && reply.is_none() => (asked == RoomAsk::Spent, RoomAsk::Tries),
-                _ => (in_row && final_ask == RoomAsk::Spent, asked),
+            let keeps =
+                || link.is_some_and(|link| TxExpiry::of(&link.params.tx_queue) == TxExpiry::Kept);
+            // How it asks the link for its room, and whether the wait of one that stays where it lies is
+            // spent. One no row holds is let go of no sooner than one its row does.
+            let (spent, asked) = match owed.by {
+                OwedBy::Reply(_) if ask == RoomAsk::Spent && keeps() => (false, RoomAsk::Tries),
+                OwedBy::Reply(_) => (false, ask),
+                OwedBy::Face(_) if link.is_none() => (false, final_ask),
+                OwedBy::Face(_) | OwedBy::Row => (final_ask == RoomAsk::Spent, RoomAsk::Tries),
             };
             // What the wait of the one sent came to, whichever way it asks the link.
-            let waited = if reply.is_some() { ask } else { asked };
-            let sent = if let Some((mark, _)) = reply {
-                let sent = self
-                    .answers_owed
-                    .send_first_at(at, mark, &of, |written, bytes| {
-                        match on {
-                            Some(OwedOn::Link(actions)) => {
-                                // A link that kept no chain of it would take its first fragments anew at
-                                // every room it has, and one longer than such a room would never end.
-                                let named = actions.set_chain_sender(self.answer_sender(of.rid()));
-                                let sent = send_owed(actions, written, bytes, asked);
-                                actions.set_chain_sender(named);
-                                sent
-                            }
-                            // A group's replies are never held: one held for a place that holds a
-                            // group now is another session's.
-                            _ => {
-                                gone.taken(bytes);
-                                owed::Sent::Gone
-                            }
-                        }
-                    });
-                let Some(sent) = sent else {
-                    continue;
-                };
-                if let (owed::Sent::NoRoom, RoomAsk::Spent, Some(OwedOn::Link(actions))) =
-                    (sent, ask, on)
-                {
-                    self.settle_late(actions, &of);
+            let mut waited = asked;
+            let sent = if let OwedBy::Reply(mark) = owed.by {
+                waited = ask;
+                match self.send_held(at, mark, of, link, (ask, asked), gone) {
+                    Some(sent) => sent,
+                    None => continue,
                 }
-                sent
             } else {
-                let link = match on {
-                    Some(OwedOn::Link(actions)) => Some(*actions),
-                    _ => None,
+                let told = if owed.row.untold || of.is_refusal() {
+                    // Asking for the room a reply does: in the share kept for a Final it could hold it
+                    // with the Final behind it.
+                    let in_row = matches!(owed.by, OwedBy::Row);
+                    let err_ask = if in_row || link.is_some() { asked } else { ask };
+                    self.tell_before(owed, link, err_ask)
+                } else {
+                    owed::Sent::Took
                 };
-                // Why a query was refused, or that its answer was cut, leaves before its Final, asking
-                // for the room a reply does: in the share kept for a Final it could hold it with the
-                // Final behind it.
-                let err_ask = if in_row || on_link { asked } else { ask };
-                let told = match link {
-                    Some(actions) if untold => match ReplyParts::cut(of.rid(), of.qos()) {
-                        Some(cut) => tell_err(actions, &cut, err_ask),
-                        // Nothing can say so: it is ended with no Final, so its requester waits out
-                        // its get rather than take the answer for whole.
-                        None => owed::Sent::Lost,
-                    },
-                    Some(actions) if of.is_refusal() => ReplyParts::refusal(of.rid(), of.qos())
-                        .map_or(owed::Sent::Took, |why| tell_err(actions, &why, err_ask)),
-                    _ => owed::Sent::Took,
-                };
-                if told == owed::Sent::Took {
-                    match kept_by.filter(|_| kept.is_some()) {
-                        Some(mark) if of.is_refusal() => mark.refusal_told(),
-                        _ if untold || of.is_refusal() => {
-                            self.plane.with_holds(|holds| holds.cut_told(&of));
-                        }
-                        _ => {}
-                    }
-                }
                 let sent = match on {
                     Some(_) if told != owed::Sent::Took => told,
                     Some(OwedOn::Link(actions)) => {
                         send_final_reserved(actions, of.rid(), of.qos(), asked)
                     }
                     #[cfg(feature = "group")]
-                    Some(OwedOn::Group(group)) => end_on_group(group, &of, untold),
+                    Some(OwedOn::Group(group)) => end_on_group(group, of, owed.row.untold),
                     None => owed::Sent::Gone,
                 };
-                // Told before its row goes, which is what the end of the answer is read from.
-                #[cfg(feature = "replay-cache")]
-                if in_row && !short && sent == owed::Sent::Took {
-                    self.answered
-                        .went_whole(&|row| row.rid == of.rid() && of.is_of(row.generation));
-                }
-                #[cfg(not(feature = "replay-cache"))]
-                let _ = short;
-                if let (true, owed::Sent::NoRoom, Some(OwedOn::Link(actions))) = (spent, sent, on) {
-                    self.settle_late(actions, &of);
-                }
-                // A row that came free since takes it, and the read it held back goes on.
-                if let (owed::Sent::NoRoom, true, Some(mark)) = (sent, on_link, kept_by) {
-                    let first = kept.and_then(|_| mark.first_refused());
-                    if first.is_some_and(|of| self.keep_end(mark, &of)) {
-                        self.answers_owed.pop_refused(mark);
-                    }
-                }
-                if sent != owed::Sent::NoRoom {
-                    match kept_by.filter(|_| kept.is_some()) {
-                        Some(mark) => self.answers_owed.pop_refused(mark),
-                        None => {
-                            next = Some(self.plane.with_holds(|holds| {
-                                let _ = holds.final_left(&of);
-                                holds.row_final_at(at)
-                            }));
-                        }
-                    }
-                }
+                self.end_sent(at, owed, link, (spent, sent), &mut next);
                 sent
             };
             #[cfg(wz_replies_in_line)]
@@ -27338,7 +27451,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 owed::Sent::NoRoom => return false,
                 owed::Sent::Gone => self.plane.note_stale(),
                 owed::Sent::Lost => {
-                    self.plane.with_holds(|holds| holds.fall_short(&of));
+                    self.plane.with_holds(|holds| holds.fall_short(of));
                     if waited == RoomAsk::Spent {
                         self.answers_owed.count_expired();
                     }

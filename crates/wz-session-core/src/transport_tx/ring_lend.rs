@@ -91,11 +91,25 @@ impl RingLend {
     /// the place makes of what the link made of
     /// it (`TransportTx::told`), or [`PlaceOffer::Full`] where it is the claim's still; a link that
     /// went took the record with it, and the batch is lost.
-    // The record goes on from its place: by value it is copied to this frame, under every send. Out of
-    // line, the route's commit inlined in it: a send hands a record over in one of three ways
-    // (`RecordHand`), and the commit laid out for each of them was most of its body.
+    // Out of line: a send hands a record over in one of three ways (`RecordHand`), and the commit laid
+    // out for each of them was most of its body.
     #[inline(never)]
     fn hand_on<R: SessionRuntime>(
+        &mut self,
+        wire: &LinkWire<'_, '_, R>,
+        len: usize,
+        priority: Priority,
+        reliable: bool,
+        hand: RecordHand,
+    ) -> PlaceOffer {
+        self.hand_here(wire, len, priority, reliable, hand)
+    }
+
+    /// [`Self::hand_on`] in its caller's frame: the send of a batch, which lies under the link's write
+    /// and hands each of its batches over at one place.
+    // The record goes on from its place: by value it is copied to this frame, under every send.
+    #[inline(always)]
+    fn hand_here<R: SessionRuntime>(
         &mut self,
         wire: &LinkWire<'_, '_, R>,
         len: usize,
@@ -266,6 +280,22 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for RingLend {
             parks: false,
         };
         self.hand_on(wire, len, priority, reliable, hand)
+    }
+
+    #[cfg(feature = "transport-batching")]
+    #[inline(always)]
+    fn offer_as(
+        &mut self,
+        wire: &LinkWire<'r, 'a, R>,
+        len: usize,
+        (priority, reliable): (Priority, bool),
+        keeps: bool,
+    ) -> PlaceOffer {
+        let hand = RecordHand {
+            keeps,
+            parks: false,
+        };
+        self.hand_here(wire, len, priority, reliable, hand)
     }
 
     /// As [`Self::offer_kept`], the record left in the link's ring for the batches behind it while the
