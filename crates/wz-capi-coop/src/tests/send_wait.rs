@@ -7,11 +7,12 @@
 //! session's, whose thread writes what is waited for. The tests run in the simulated world
 //! (`tests::sim`) under each seed of its list, so what a wait took is read off the world's clock.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 #[cfg(wz_behind_waiters)]
 use wz_capi_port::StepRefused;
 use wz_capi_port::{ListenerAsk, SessionDrive, SubscriberSink, WireKey};
+use wz_host_sync::Mutex;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
@@ -387,7 +388,7 @@ fn a_wait_inside_a_callback_looks_once() {
                         let engine = session.upgrade().expect("the session calling back");
                         let from_us = clock.now_us();
                         let left = waited(&engine, GIVEN_MS);
-                        at.lock().unwrap().push((left, clock.now_us() - from_us));
+                        at.lock().push((left, clock.now_us() - from_us));
                     }),
                 ),
             )
@@ -399,7 +400,7 @@ fn a_wait_inside_a_callback_looks_once() {
         sim.turn();
         SessionDrive::step_once(&*engine, 0).expect("the session is stepped");
         assert_eq!(
-            *found.lock().unwrap(),
+            *found.lock(),
             [(Some(1), 0)],
             "seed {seed:#x}: one look, which waited for nothing"
         );
@@ -439,7 +440,7 @@ fn a_window_a_callback_hands_a_full_stream_is_late_and_not_lost() {
                             let engine = session.upgrade().expect("the session calling back");
                             let from_us = clock.now_us();
                             let written = engine.batch_step(step).written;
-                            at.lock().unwrap().push((written, clock.now_us() - from_us));
+                            at.lock().push((written, clock.now_us() - from_us));
                         }),
                     ),
                 )
@@ -451,7 +452,7 @@ fn a_window_a_callback_hands_a_full_stream_is_late_and_not_lost() {
             router.push("demo/call", b"call");
             sim.turn();
             SessionDrive::step_once(&*engine, 0).expect("the session is stepped");
-            assert_eq!(*found.lock().unwrap(), [(true, 0)], "{case}");
+            assert_eq!(*found.lock(), [(true, 0)], "{case}");
             assert_eq!(heard(&router), 0, "CONTROL: {case}");
             sim.give_room(STAND_IN_AT);
             sim.rest(&engine);

@@ -47,7 +47,7 @@
 //! This crate holds two, they answer different questions, and R2300 found them
 //! not meeting:
 //!
-//!   * `zc_config_to_string` renders `ConfigState` — EXACTLY the keys THIS
+//!   * `zc_config_to_string` renders `ConfigDocument` — EXACTLY the keys THIS
 //!     CALLER STATED, and nothing else, but for the members upstream writes in
 //!     no document, its key material among them. It is a round trip: what comes
 //!     out re-inserts identically. It is upstream's door and answers upstream's
@@ -74,7 +74,7 @@
 //! A caller writing a file for a real zenoh node wants the second; a caller
 //! echoing back what it configured wants the first. Neither is a copy of the
 //! other, and this module is where they finally meet — `render_nested` feeds
-//! `ConfigState`'s entries INTO `ZenohNodeConfig::from_json5`, so the reader
+//! `ConfigDocument`'s entries INTO `ZenohNodeConfig::from_json5`, so the reader
 //! that resolves them is wz's one reader and not a second parse written here.
 //!
 //! What a config cannot work for is answered in rows (`config_verdict_rows`): the name of each
@@ -468,7 +468,7 @@ pub(crate) mod tests {
     /// Build an owned config exactly as a C caller does — `z_config_default`
     /// then one `zc_config_insert_json5` per key.
     ///
-    /// Deliberately NOT by reaching into `ConfigState`: the doors under test
+    /// Deliberately NOT by reaching into `ConfigDocument`: the doors under test
     /// are reached through the C surface, and a fixture that built the state
     /// directly would skip the insert parser these keys actually pass through.
     pub(crate) unsafe fn config_of(entries: &[(&str, &str)]) -> z_owned_config_t {

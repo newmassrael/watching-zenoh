@@ -76,7 +76,7 @@ pub unsafe extern "C" fn wz_capi_c_config_set_drive(
         let Some(drive) = Drive::of(drive) else {
             return Z_EINVAL;
         };
-        state.drive = drive;
+        state.given.drive = drive;
         Z_OK
     })
 }

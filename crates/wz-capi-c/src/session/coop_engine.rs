@@ -28,7 +28,7 @@ use super::{library_carries, plan_of, refusal_code, take_config};
 #[cfg(all(feature = "queryable", feature = "local-queryable"))]
 mod session_admin;
 use crate::abi::{z_moved_config_t, z_owned_session_t, Handle};
-use crate::config::ConfigState;
+use crate::config::{ConfigDocument, ProgramGiven};
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
 
 /// What the host gives the engine: its sockets as the session's links, the clock that times them
@@ -800,7 +800,7 @@ where
 ))]
 pub(crate) unsafe fn open_with_shm_clients(
     this_: *mut z_owned_session_t,
-    cfg: Box<ConfigState>,
+    cfg: Box<ConfigDocument>,
     storage: std::sync::Arc<wz_shm_host::shm_reader::ShmClientStorage>,
 ) -> ZResult {
     match open_config(cfg, Some(storage)) {
@@ -1105,10 +1105,13 @@ fn declare_session_admin(engine: &EngineHold, zid: &[u8; 16]) {
 /// Open the session `cfg` states: everything the document decides, and every refusal, before
 /// anything is bound or dialled. A client with no endpoint to dial that scouts opens to the first
 /// node it finds, which the engine's dial walk looks up (`scout`, `wz_capi_coop::look_up`).
-fn open_config(cfg: Box<ConfigState>, shm_clients: ShmClients) -> Result<SessionHandle, NotOpened> {
+fn open_config(
+    cfg: Box<ConfigDocument>,
+    shm_clients: ShmClients,
+) -> Result<SessionHandle, NotOpened> {
     let plan = plan_of(&cfg).map_err(NotOpened::Read)?;
     plan.admit_process_limits().map_err(NotOpened::Read)?;
-    let keeps = ConfigKeeps::of(&cfg);
+    let keeps = cfg.given.clone();
     drop(cfg);
     #[cfg(any(feature = "app-transport", feature = "config-drive"))]
     if let Some(code) = keeps.refuses(&plan) {
@@ -1178,38 +1181,7 @@ mod scouted {
     }
 }
 
-/// What an open reads off its config beside the plan: the time base the config names, which the
-/// session's clock reads and its reads wait on the word of. The session holds it through that
-/// word, so the config's own hold goes with the config.
-struct ConfigKeeps {
-    #[cfg(feature = "time-base")]
-    time_base: Option<wz_node_time::time_base::TimeBaseHold>,
-    /// The program's transport the session opens its links over, in place of the host's.
-    #[cfg(feature = "app-transport")]
-    transport: Option<wz_session_core::app_transport::TransportHold>,
-    /// Whether the read task or the application drives the session.
-    #[cfg(feature = "config-drive")]
-    drive: crate::drive_mode::Drive,
-}
-
-impl ConfigKeeps {
-    fn of(cfg: &ConfigState) -> Self {
-        #[cfg(not(any(
-            feature = "time-base",
-            feature = "app-transport",
-            feature = "config-drive"
-        )))]
-        let _ = cfg;
-        Self {
-            #[cfg(feature = "time-base")]
-            time_base: cfg.time_base.clone(),
-            #[cfg(feature = "app-transport")]
-            transport: cfg.transport.as_ref().map(|held| held.0.clone()),
-            #[cfg(feature = "config-drive")]
-            drive: cfg.drive,
-        }
-    }
-
+impl ProgramGiven {
     /// Whether the session the application drives (`config-drive`).
     #[cfg(feature = "config-drive")]
     fn app_driven(&self) -> bool {
@@ -1441,7 +1413,7 @@ impl HostMade<'_> {
 /// shared memory through `shm_clients`.
 fn open_planned(
     plan: OpenPlan,
-    keeps: ConfigKeeps,
+    keeps: ProgramGiven,
     shm_clients: ShmClients,
 ) -> Result<SessionHandle, NotOpened> {
     // The rows of its endpoints are the engine's from here.
@@ -1468,7 +1440,7 @@ fn open_planned(
     #[cfg(all(feature = "config-drive", feature = "app-transport"))]
     let drive_thread = if app_driven {
         Some(
-            crate::drive_mode::DriveThread::bind(keeps.transport.as_ref())
+            crate::drive_mode::DriveThread::bind(keeps.transport.as_ref().map(|held| &held.0))
                 .map_err(NotOpened::Refused)?,
         )
     } else {
@@ -1486,7 +1458,7 @@ fn open_planned(
     let lease = (!app_driven).then_some(LeaseBesideRead);
     #[cfg(not(feature = "config-drive"))]
     let lease = Some(LeaseBesideRead);
-    let ConfigKeeps {
+    let ProgramGiven {
         #[cfg(feature = "time-base")]
         time_base,
         #[cfg(feature = "app-transport")]
@@ -1494,6 +1466,8 @@ fn open_planned(
         #[cfg(feature = "config-drive")]
             drive: _,
     } = keeps;
+    #[cfg(feature = "app-transport")]
+    let transport = transport.map(|held| held.0);
     #[cfg(all(
         feature = "zenoh-c-shared-memory",
         not(feature = "zenoh-c-no-unstable-api")
@@ -2162,8 +2136,8 @@ mod tests {
     use crate::session::{z_open, z_session_drop, z_session_is_closed, z_session_loan};
 
     /// A config that states each of `entries`, a key and its JSON5 value.
-    fn stating(entries: &[(&str, &str)]) -> Box<ConfigState> {
-        let mut cfg = ConfigState::default();
+    fn stating(entries: &[(&str, &str)]) -> Box<ConfigDocument> {
+        let mut cfg = ConfigDocument::default();
         for (key, value) in entries {
             let value = wz_session_core::json5::parse(value).expect("a JSON5 value");
             cfg.insert_value(key, value);

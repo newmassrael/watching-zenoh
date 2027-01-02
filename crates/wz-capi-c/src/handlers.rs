@@ -834,7 +834,7 @@ mod tests {
                 "demo/handler".to_owned(),
                 b"payload".to_vec(),
                 crate::abi::Z_SAMPLE_KIND_PUT,
-                crate::sample::SampleMeta::default(),
+                crate::sample::SampleOptionals::default(),
             )));
             // Bound where it stays, as every dispatch binds its marshal: the first word a
             // loaned pointer names is the marshal's own address (`crate::loan_at`).

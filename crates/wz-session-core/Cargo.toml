@@ -2623,6 +2623,7 @@ receiver-credit = "use: A node that receives from several senders says how much 
 link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
 link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 received-loss-count = "use: A program that misses values reads whether their frames never arrived or came from a node its group had no room for."
+carries-multicast-transport = "use: A program that watches the tokens of a group's nodes says whether they end with its session's own link to the group or each with its node's lease."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made

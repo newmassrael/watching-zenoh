@@ -195,7 +195,7 @@ pub unsafe extern "C" fn wz_capi_c_config_set_time_base(
         let Some(hold) = (unsafe { hold_of(time_base) }) else {
             return Z_ENULL;
         };
-        state.time_base = Some(TimeBaseHold::clone(&hold));
+        state.given.time_base = Some(TimeBaseHold::clone(&hold));
         Z_OK
     })
 }
@@ -486,7 +486,7 @@ mod tests {
                 Z_OK
             );
             let held = config_state(z_config_loan_mut(&mut config))
-                .and_then(|state| state.time_base.as_ref().map(TimeBaseHold::now_ns));
+                .and_then(|state| state.given.time_base.as_ref().map(TimeBaseHold::now_ns));
             assert_eq!(held, Some(42), "the config's reference reads the program");
             wz_capi_c_time_base_drop(wz_capi_c_time_base_move(&mut time_base));
             assert_eq!(

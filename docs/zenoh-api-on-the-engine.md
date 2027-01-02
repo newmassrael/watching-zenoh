@@ -230,7 +230,7 @@ belongs to the zenoh-c ABI:
   clock, and calls `wz_capi_core::drive::open_blocking` with an `OpenStance` of fifteen fields.
   What it returns is a `SessionState`, which the port reaches as a `SessionDrive`
   (`wz-capi-core/src/engine_port.rs`) and whose `shared` registry implements `SessionEngine`.
-- Of those 300 lines, the ones that belong to the C ABI are the reading of a `ConfigState` (the
+- Of those 300 lines, the ones that belong to the C ABI are the reading of a `ConfigDocument` (the
   C program's inserts), the error codes (`Z_EINVAL`, `Z_ENETWORK`, `Z_ENULL`) and the shared-memory
   provider hung on the session as its extension. The rest, about 230 lines, takes a document and
   answers a stance or a refusal, and names nothing of C.

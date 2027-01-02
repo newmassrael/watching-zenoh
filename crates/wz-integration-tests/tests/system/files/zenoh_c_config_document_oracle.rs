@@ -16,7 +16,7 @@
 //! BYTE identity is unattainable and asserting it would be a lie about what a
 //! drop-in is. Upstream serializes zenoh's whole `Config` — 2,916 bytes for a
 //! default at 1.10.0, most of them `null`, because that struct is what it holds
-//! — while wz's `ConfigState` keeps only the keys a caller inserted and models
+//! — while wz's `ConfigDocument` keeps only the keys a caller inserted and models
 //! no schema. Two implementations with different internal models cannot emit
 //! the same bytes.
 //!
