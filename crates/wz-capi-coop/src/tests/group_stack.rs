@@ -868,7 +868,7 @@ impl Turns {
     /// `turns` turns of every member, the read of the clock behind `reads` more in which finds `ms` gone:
     /// whether that read came (`Sim::stall_at_read`).
     #[cfg(all(
-        feature = "router",
+        any(feature = "router", all(wz_group_tokens_first, wz_owes_answers)),
         wz_group_beside,
         wz_keeps_between,
         feature = "keep-alive-after-send",

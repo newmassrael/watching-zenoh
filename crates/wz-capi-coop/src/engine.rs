@@ -30782,7 +30782,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     self.say_group_first(core, at);
                     group_at(&core.faces, at).ok_or(at)?
                 };
-                through_group::<L, C, Abi>(group, tx, |push| own.answer_group(push));
+                through_group::<L, C, Abi>(group, tx, |push| {
+                    #[cfg(wz_group_tokens_first)]
+                    push.goes_once(|| own.answer_group(push));
+                    #[cfg(not(wz_group_tokens_first))]
+                    own.answer_group(push);
+                });
                 return Ok(false);
             }
             #[cfg(not(wz_told_at_once))]

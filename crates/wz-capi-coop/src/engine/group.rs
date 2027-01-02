@@ -1269,6 +1269,7 @@ const _: () = {
         TOKENS_FIRST,
         TOKENS_OWED,
         GIVES_UP,
+        GOES_ONCE,
     ]));
 };
 
@@ -1301,6 +1302,9 @@ const TOKENS_OWED: u8 = 1 << 5;
 /// The put sent now comes back no more (`GroupTx::gives_up`).
 #[cfg(wz_group_tokens_first)]
 const GIVES_UP: u8 = 1 << 6;
+/// What is sent now is offered no second time (`GroupTx::goes_once`).
+#[cfg(wz_group_tokens_first)]
+const GOES_ONCE: u8 = 1 << 7;
 /// A liveliness subscriber hears the group's tokens from here on.
 #[cfg(feature = "liveliness")]
 const HEEDS: u8 = 1;
@@ -6013,18 +6017,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     pub(super) fn relay(&self, send: &OwnedSend) -> bool {
         // The router says the tokens itself, in the order of what it routes.
         #[cfg(wz_group_tokens_first)]
-        {
-            if self.is_live() {
-                let _ = self.join_if_awaited();
-            }
-            self.let_sends_go();
+        self.let_sends_go();
+        let push = || {
+            with_send(send, self.actions.declare_form(), |message| {
+                self.push_here(&message, RoomAsk::Spent)
+            })
+        };
+        if !self.is_live() {
+            return false;
         }
-        self.is_live()
-            && matches!(
-                with_send(send, self.actions.declare_form(), |message| self
-                    .push_here(&message, RoomAsk::Spent)),
-                Some(PushOutcome::Pushed)
-            )
+        #[cfg(wz_group_tokens_first)]
+        let sent = self.goes_once(push);
+        #[cfg(not(wz_group_tokens_first))]
+        let sent = push();
+        matches!(sent, Some(PushOutcome::Pushed))
     }
 
     /// Send what the router handed the group while another send held the row's place
@@ -6134,7 +6140,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         #[cfg(wz_group_tokens_first)]
         if tokens_first {
             self.cells().set_tokens_mark(TOKENS_OWED, true);
-            self.hold_sends(true);
+            if !self.cells().has_tokens_mark(GOES_ONCE) {
+                self.hold_sends(true);
+            }
             // Whoever sent the JOIN may leave them to the row's next turn.
             self.arm_row();
         }
@@ -6737,6 +6745,19 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         self.cells().set_tokens_mark(GIVES_UP, true);
         let sent = send();
         self.cells().set_tokens_mark(GIVES_UP, false);
+        sent
+    }
+
+    /// `send`, what no one offers again: the tokens it has wait, where the JOIN ahead of it is one its
+    /// members know this node anew by, hold back what is sent behind it and not itself.
+    #[cfg(all(wz_group_tokens_first, any(feature = "queryable", feature = "router")))]
+    pub(super) fn goes_once<T>(&self, send: impl FnOnce() -> T) -> T {
+        self.cells().set_tokens_mark(GOES_ONCE, true);
+        let sent = send();
+        self.cells().set_tokens_mark(GOES_ONCE, false);
+        if self.cells().has_tokens_mark(TOKENS_OWED) && !self.holds_sends() {
+            self.hold_sends(true);
+        }
         sent
     }
 

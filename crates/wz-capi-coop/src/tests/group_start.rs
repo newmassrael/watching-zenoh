@@ -4055,6 +4055,80 @@ fn a_reply_that_ends_a_silence_past_the_lease_goes_behind_the_tokens_its_node_ho
     });
 }
 
+/// A reply leaves once, at whichever of its reads of the clock its node finds itself kept from running for
+/// longer than its lease: one that says the JOIN itself is held back by no token behind it. The CONTROL is
+/// how many reads were tried. Turned red by a reply its own JOIN holds back (`GroupTx::goes_once`).
+#[cfg(all(
+    wz_group_beside,
+    wz_keeps_between,
+    feature = "keep-alive-after-send",
+    feature = "listen",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "query-replies-with-final",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+#[test]
+fn a_reply_leaves_at_whichever_read_of_the_clock_a_silence_past_the_lease_ends() {
+    use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::query_sink::{AnswerParts, QueryRef, ReplyOut};
+    use wz_session_core::reply_sink::ReplyRef;
+
+    const SERVED: &str = "demo/served";
+    let turns = Turns::new(wz_host_test_support::seeds::SEEDS[0]);
+    let network = Arc::new(Network::default());
+    let sessions = [1, 2].map(|member| {
+        (turns.open(&network, member, member_config(member, GROUP))).expect("the member joins")
+    });
+    let [asks, node] = &sessions;
+    says(node, "demo/alive/1");
+    let answer = |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+        let _ = out.send(AnswerParts::keyed(query.keyexpr, b"served"));
+    };
+    let sink = super::answering(node, answer);
+    let ask = ListenerAsk::queryable(Locality::Remote, false, false, sink);
+    (node.declare_entity_on_wire(SERVED, WireKey::literal(), None, ask))
+        .expect("the engine has queryables");
+    let (mut reads, mut wrong) = (0, Vec::new());
+    loop {
+        turns.until("the members to meet", || {
+            sessions.iter().all(|of| of.group_member_zids().len() == 1)
+        });
+        // Nothing under way, and the get before this one over.
+        turns.for_ms(5_000);
+        let sent = network.datagrams.lock().unwrap().len();
+        let mut opts = QueryOptions::get();
+        opts.allowed_destination = Locality::Remote;
+        opts.timeout_ms = 1_000;
+        let issued = asks.issue_get(
+            &GetOrder::plain(SERVED, &WireKey::literal(), GetOf::Query(opts.ask())),
+            None,
+            ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+        );
+        assert_eq!(issued, Ok(1), "CONTROL: {reads}");
+        let came = turns.turns_stalled(2, reads, 25_000);
+        turns.for_ms(200);
+        let said = said_since(&network, sent);
+        if said.iter().filter(|said| *said == "reply").count() != 1 {
+            wrong.push((reads, said));
+        }
+        if !came {
+            break;
+        }
+        reads += 1;
+    }
+    assert!(reads > 10, "CONTROL: {reads}");
+    assert!(wrong.is_empty(), "of {reads}: {wrong:?}");
+    for session in sessions {
+        SessionDrive::close(&*session);
+    }
+}
+
 /// A token declared in a silence past its node's lease, which the full socket refused, is said once, by the
 /// put that ends the silence, and its end as it is undeclared before the node steps: the group holds what
 /// was said ahead of a value as told. Turned red by a walk that says a token the group was never told and

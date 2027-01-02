@@ -30875,7 +30875,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             let _ = held.0.let_group_send(face.at(), group);
                         }
                     }
+                    group.goes_once(|| own.answer_group(group));
                 }
+                #[cfg(not(wz_group_tokens_first))]
                 own.answer_group(group);
             }
             return;
