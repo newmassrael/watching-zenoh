@@ -800,8 +800,8 @@ fn a_declaration_its_host_refuses_is_taken_and_heard_or_refused_and_never_heard(
 /// nothing: its callback is let go of with the answer, its key is held by no row, and its peer is left
 /// holding neither. It hands its history between the two, so its key goes before it asks.
 ///
-/// Turned red by a refusal of the key that takes back the key's row in place of the subscriber's
-/// (`Made::whole` names the operation's own row, `Legs::fails_whole_of`).
+/// Turned red by a refusal of the key that takes back the key's row in place of the subscriber's, or
+/// that ends an ask held back for the history as one the peer was sent (`Declarations::not_told`).
 #[cfg(all(
     feature = "declare",
     feature = "interest-answer",
