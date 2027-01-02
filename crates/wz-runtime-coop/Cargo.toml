@@ -567,6 +567,11 @@ hears-parts = ["session-unicast", "wz-session-core/reply-loss-marks"]
 # (`stream_link::rest`), which the session bounds where `LINK_TX_NO_PROGRESS_MS` is stated. Named by
 # the pico ABI's capability of the same name.
 reader-never-waits = ["keeps-rest", "session-unicast", "wz-session-core/reader-never-waits"]
+# `closes-by-turns`: the close of a session's one link is drained by turns its session's close waits
+# between with nothing held (`faces::FacePlaces::closes_side_by_side`), as those of several links are
+# wherever a session takes faces (`listen`, `group`). Named by the engine whose session is closed
+# beside other threads. Off, a session of one link ends it whole in one call.
+closes-by-turns = ["session-unicast"]
 # No `session-close-ingress` here: the lifecycle verbs compile only beside a
 # secure channel (decision D2 of docs/session-lifecycle-intent.md), and this
 # runtime cannot promise one, so a feature naming the verbs here would name a

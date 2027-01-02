@@ -141,7 +141,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face,
             sample,
             &came,
-            #[cfg(wz_two_ways)]
+            #[cfg(any(wz_two_ways, wz_members_told))]
             record,
         );
         #[cfg(test)]
@@ -272,7 +272,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face,
             &mut sample,
             &came,
-            #[cfg(wz_two_ways)]
+            #[cfg(any(wz_two_ways, wz_members_told))]
             record,
         );
         PushHanded::DONE
@@ -344,11 +344,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(wz_samples_say_peer, feature = "link-dispatch", wz_two_ways))] face: HeldFace,
         sample: &mut SampleRef<'_>,
         came: &PushCame,
-        #[cfg(wz_two_ways)] record: &InPlaceRecord<'_, '_>,
+        #[cfg(any(wz_two_ways, wz_members_told))] record: &InPlaceRecord<'_, '_>,
     ) -> usize {
         #[cfg(wz_samples_say_peer)]
         {
             sample.link_peer = link_told_of(&held.0, face);
+            // A group's read: no one node is at the end of its face.
+            #[cfg(wz_members_told)]
+            if sample.link_peer.is_none() && record.sender() != 0 {
+                let nodes = held.0.engine.get_room.nodes_came();
+                sample.link_peer = group_at(&held.0.faces, face.at())
+                    .and_then(|group| group.teller(record.sender(), nodes));
+            }
         }
         #[cfg(wz_two_ways)]
         let way = super::two_ways::Way::of(&held.0, record).map(|way| (face.at(), way));

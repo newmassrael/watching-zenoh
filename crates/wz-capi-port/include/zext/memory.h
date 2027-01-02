@@ -1134,6 +1134,19 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * of z_get stays the time of the whole query. Since revision
  * @abi-revision(history-past-its-time).
  *
+ * WHAT IS BEFORE A FIRST SAMPLE. A publisher that numbers its samples begins
+ * with zero. So where the cache of one that came late had nothing as it was
+ * asked, and the first live sample of it has another number, those before that
+ * one were put since and lost on the way. A subscriber with recovery asks for
+ * them once, and the sample waits for the answer: about one round trip where
+ * the cache answers, and query_timeout_ms where it says nothing, which counts
+ * one. Nothing is counted where the cache has none of them. A query for what is
+ * before the first sample of a sequenced source, this one or another, asks for
+ * nothing older than the max_age_ms of the history, where there is one: that
+ * the history brought nothing may be because all there is is older. Here this
+ * library asks otherwise than zenoh and zenoh-pico, whose such query names no
+ * age. Since revision @abi-revision(first-sample-past-zero-asks).
+ *
  * A VALUE AHEAD OF ITS PUBLISHER'S TOKEN. With detect_late_publishers a live
  * sample may come before the token that tells of its publisher, where that came
  * back say, or has just come. While the node it came from may still tell of what
@@ -1142,13 +1155,11 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * keeps no cache, and query_timeout_ms only where it says nothing. A sample
  * that came over another link waits for none of it. Since revision
  * @abi-revision(value-ahead-of-its-token). A node whose samples are ordered by
- * time is asked so once of each link it comes over, had it a token before or
- * not, since revision @abi-revision(stamped-value-ahead-of-its-token): before,
- * only where none of them was heard until then. A member of a group is at the end of no link: where its samples ordered
- * by time were heard before it had any token, a value it sends ahead of its
- * first one is delivered at once, and no older one of its cache is after it,
- * which is counted as below. Every publisher of this library tells a link its
- * token before any value. A publisher whose samples are ordered by time, each
+ * time is asked so once of each link it comes over, and of a group once each
+ * time it comes to be a member or begins anew, had it a token before or not,
+ * since revision @abi-revision(stamped-value-ahead-of-its-token): before, only
+ * where none of them was heard until then. Every publisher of this library
+ * tells a link its token before any value. A publisher whose samples are ordered by time, each
  * stamped by another session than its own, is known by its link alone. So one
  * that hands on, through a router, values with the time they came with has no
  * older ones delivered once a later value of that time's session was. Those its

@@ -547,7 +547,7 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
                 answered: Cell::new(false),
                 answered_ms: Cell::new(0),
                 let_go: LetGo(Cell::new(LetGo::NEVER)),
-                #[cfg(feature = "interest-answer")]
+                #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
                 turn_ms: Cell::new(0),
                 #[cfg(feature = "interest-answer")]
                 answers_ms: Cell::new(0),
@@ -1993,7 +1993,7 @@ impl RowCells {
 
     /// Owe the group the tokens the session holds behind each of its next `joins` JOINs
     /// (`GroupNotes::say_tokens_owed`). Under the session's lock.
-    #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+    #[cfg(feature = "liveliness")]
     fn owe_tokens_behind(&self, joins: u32) {
         let owed = self.untold.load(Ordering::Relaxed) & !TOKENS_BEHIND;
         let behind = (joins << TOKENS_BEHIND_AT) & TOKENS_BEHIND;
@@ -2009,7 +2009,7 @@ impl RowCells {
     /// what it declared again over a transport it opened anew (`vendor/zenoh-pico/src/net/session.c` @
     /// `_z_network_message_slist_t *iter = s->_declaration_cache;`). One that holds a token hears nothing
     /// new. Under the session's lock.
-    #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+    #[cfg(feature = "liveliness")]
     fn say_tokens(&self, joins: u32) {
         let owed = self.untold.load(Ordering::Relaxed);
         let left_out = (u32::from(!InterestKinds::TOKENS.bits()) << LEAVES_OUT_AT) & LEAVES_OUT;
@@ -3467,16 +3467,53 @@ impl<
     #[cfg(any(feature = "query", feature = "publish-fallback"))]
     #[inline(never)]
     pub(super) fn holds_member(&self, node: &wz_session_core::session_zid::SessionZid) -> bool {
-        let Some(table) = self.table().filter(|_| !self.has_ended()) else {
-            return false;
-        };
+        self.member_named(node).is_some()
+    }
+
+    /// The row of the group's member table the node `node` names stands at.
+    #[cfg(any(feature = "query", feature = "publish-fallback"))]
+    #[inline(never)]
+    fn member_named(&self, node: &wz_session_core::session_zid::SessionZid) -> Option<usize> {
+        let table = self.table().filter(|_| !self.has_ended())?;
         // By row, as a report walks the members: one loop, with no iterator of the table's shape.
         (0..)
             .map_while(|row| table.member_zid_at(row))
-            .flatten()
-            .any(|member| {
-                wz_session_core::peer_target::names_node(node.as_slice(), member.as_slice())
+            .position(|member| {
+                member.is_some_and(|member| {
+                    wz_session_core::peer_target::names_node(node.as_slice(), member.as_slice())
+                })
             })
+    }
+
+    /// How many nodes the session had come to reach as the node `node` names, a member, came last, of the
+    /// `nodes` it came to by now.
+    #[cfg(wz_members_told)]
+    pub(super) fn member_came(
+        &self,
+        node: &wz_session_core::session_zid::SessionZid,
+        nodes: u32,
+    ) -> Option<u32> {
+        self.came_at(self.member_named(node)?, nodes)
+    }
+
+    /// The same of the member at row `row` of the group's member table.
+    #[cfg(wz_members_told)]
+    pub(super) fn came_at(&self, row: usize, nodes: u32) -> Option<u32> {
+        let table = self.table()?;
+        table.met_at(table.sender_at(row), nodes)
+    }
+
+    /// The node tagged `sender`, as a sample it sent states it, of a session that came to reach `nodes`.
+    #[cfg(all(wz_members_told, feature = "push"))]
+    pub(super) fn teller(
+        &self,
+        sender: u64,
+        nodes: u32,
+    ) -> Option<wz_session_core::sink::LinkPeer> {
+        let table = self.table()?;
+        let zid = table.member_zid_at(table.row_tagged(sender)?)??;
+        let came = table.met_at(sender, nodes)?;
+        Some(wz_session_core::sink::LinkPeer::member(*zid, came))
     }
 
     /// Ask the group for the tokens its members hold now on `keyexpr`, by the Interest `id`
@@ -4389,7 +4426,7 @@ struct RowSteps {
     let_go: LetGo,
     /// When the last turn of what the group is told again was taken ([`Self::turn_begins`]), in
     /// milliseconds of the session's clock cut to the word: under the row's send place.
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
     turn_ms: Cell<u32>,
     /// When the members' Interests were answered last ([`GroupTx::answered`]), on the same clock cut to
     /// this word: under the row's send place.
@@ -4457,7 +4494,7 @@ fn is_near(at: u32, now_ms: u64) -> bool {
     u64::from((now_ms as u32).wrapping_sub(at)) < JOIN_APART_MS
 }
 
-#[cfg(feature = "interest-answer")]
+#[cfg(any(feature = "interest-answer", feature = "liveliness"))]
 impl RowSteps {
     /// Whether the group is due its next turn of what stands at `now_ms`, `apart_ms` after the last,
     /// which it is then the last of.
@@ -5337,7 +5374,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 
     /// Whether the last turn of what is told again (`GroupNotes::tell_untold`) is less than an interval
     /// of the group's JOINs ago, a quarter of one short, as its beacon may have left just ahead of it.
-    #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+    #[cfg(feature = "liveliness")]
     fn told_lately(&self) -> bool {
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock) as u32;
         let since_ms = now_ms.wrapping_sub(self.steps.turn_ms.get());
@@ -6526,7 +6563,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// (`GroupNotes::say_tokens_owed`). A session that began with a Close says those it holds by then
     /// behind its next beacon as well, for a member that read it behind the first. Under the row's send
     /// place and the session's lock.
-    #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+    #[cfg(feature = "liveliness")]
     pub(super) fn say_tokens(&self, holds: bool) {
         let begun = self.cells().beacons_near() > JOINS_ANSWERED + 1 && !self.facts().new_port;
         if holds {
@@ -7817,6 +7854,27 @@ impl<
         }
     }
 
+    /// The node `event` tells of that came to be a member, or whose life is, or may be, another from here on:
+    /// what it declares from then on was asked of it by nothing asked before. Under the session's lock.
+    #[cfg(wz_members_told)]
+    pub(super) fn node_anew(&self, event: &IterationEvent<'_, '_>) -> Option<u64> {
+        match event {
+            IterationEvent::MulticastPeerArrived(arrived) => self.tag_at(arrived.addr),
+            IterationEvent::MulticastNodeDuties(of) => {
+                super::direct::another_life(of).map(|_| of.sender)
+            }
+            _ => None,
+        }
+    }
+
+    /// That node came as the last of the `nodes` the session came to reach. Under the session's lock.
+    #[cfg(wz_members_told)]
+    pub(super) fn meets(&self, sender: u64, nodes: u32) {
+        if let Some(table) = self.member_table() {
+            table.meets(sender, nodes);
+        }
+    }
+
     /// The tag of the node `event` tells of that comes again, and whether it may have gone on in the life
     /// it had: one met at an address, where it opened its transport anew if it stood at another, and one
     /// whose life is, or may be, another. Such a node drops what it is sent until it hears a JOIN, so what
@@ -7844,7 +7902,7 @@ impl<
     }
 
     /// The tag of the member that sends from `addr`. Under the session's lock.
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", wz_members_told))]
     pub(super) fn tag_at(&self, addr: core::net::SocketAddr) -> Option<u64> {
         let table = self.member_table()?;
         Some(table.sender_at(table.row_of(addr)?))
@@ -7874,7 +7932,7 @@ impl<
     }
 
     /// Owe `what` behind that JOIN ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`], [`AWAITS_TELLING`]).
-    #[cfg(any(feature = "interest-answer", feature = "liveliness-get"))]
+    #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
     pub(super) fn await_join(&self, what: u8) {
         self.cells().await_join(what);
     }
@@ -7913,7 +7971,7 @@ impl<
 
     /// What waited for a JOIN that left, taken, but for Interests that wait for others yet
     /// ([`Self::keep_asked`]): 0 where none left. Under the row's send place.
-    #[cfg(any(feature = "interest-answer", feature = "liveliness-get"))]
+    #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
     pub(super) fn take_awaited(&self, tx: &GroupTx<K, C>) -> u8 {
         if !self.joined() {
             return 0;
@@ -8027,9 +8085,9 @@ impl<
 
     /// The members heard nothing of this session for a while, and may hear it from another address
     /// from its next JOIN on: its tokens are said behind that one and the one after
-    /// (`RowCells::say_tokens`). Nothing on a group no Interest is answered on. Under the session's
+    /// (`RowCells::say_tokens`). Nothing on a group whose dialect answers no Interest. Under the session's
     /// lock.
-    #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+    #[cfg(feature = "liveliness")]
     pub(super) fn owe_tokens(&self) {
         if self.answers_interests() {
             self.cells().owe_tokens_behind(2);
@@ -8040,7 +8098,7 @@ impl<
     /// ([`TOKENS_BEHIND`]). The last time waits for one some time after the time before: one that
     /// answers a member leaves within a moment of the last, and one stretch of lost datagrams would
     /// take both. Under the row's send place and the session's lock.
-    #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+    #[cfg(feature = "liveliness")]
     pub(super) fn say_tokens_owed(&self, tx: &GroupTx<K, C>) {
         let owed = self.cells().untold.load(Ordering::Relaxed);
         let walks = owed & WALK_PLACE != 0;
@@ -8602,10 +8660,15 @@ impl<
         let from = (owed & WALK_PLACE).saturating_sub(1) as usize;
         #[cfg(feature = "interest-answer")]
         let pace = self.slot.row().pace();
-        #[cfg(feature = "interest-answer")]
+        // Each turn is marked where the tokens are said again too (`GroupTx::told_lately`), paced
+        // where the build paces what it tells.
+        #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
         {
             let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&tx.actions.clock);
+            #[cfg(feature = "interest-answer")]
             let apart_ms = pace.as_ref().map_or(0, ReplayPacing::interval_ms);
+            #[cfg(not(feature = "interest-answer"))]
+            let apart_ms = 0;
             if !tx.steps.turn_begins(now_ms, apart_ms) {
                 untold.store(owed | later, Ordering::Release);
                 return;
@@ -8613,7 +8676,7 @@ impl<
         }
         let again = super::replay::ToldAgain {
             asks: cfg!(wz_told_at_once) && owed & DECLARATIONS_ALONE == 0,
-            #[cfg(feature = "interest-answer")]
+            #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
             kinds: !(((owed & LEAVES_OUT) >> LEAVES_OUT_AT) as u8),
             #[cfg(feature = "interest-answer")]
             most: pace.map_or(usize::MAX, |pace| pace.burst()),
@@ -9850,11 +9913,11 @@ const NEWCOMERS: u32 = 0;
 
 /// Beside those: the kinds that walk leaves out, the bits of `InterestKinds`, as each member it is
 /// for asked for them itself.
-#[cfg(feature = "interest-answer")]
+#[cfg(any(feature = "interest-answer", feature = "liveliness"))]
 const LEAVES_OUT: u32 = 0xf << LEAVES_OUT_AT;
-#[cfg(not(feature = "interest-answer"))]
+#[cfg(not(any(feature = "interest-answer", feature = "liveliness")))]
 const LEAVES_OUT: u32 = 0;
-#[cfg(feature = "interest-answer")]
+#[cfg(any(feature = "interest-answer", feature = "liveliness"))]
 const LEAVES_OUT_AT: u32 = u32::BITS - 6;
 
 /// The bit of those that says the key expressions are none of what the walk tells, so the members
@@ -9864,11 +9927,11 @@ const KEYS_KNOWN: u32 = (InterestKinds::KEYEXPRS.bits() as u32) << LEAVES_OUT_AT
 
 /// Beside them: how many of the group's next JOINs its tokens are said behind
 /// (`GroupNotes::say_tokens_owed`). No walk goes on for it, so it makes no row due.
-#[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+#[cfg(feature = "liveliness")]
 const TOKENS_BEHIND: u32 = 0b11 << TOKENS_BEHIND_AT;
-#[cfg(not(all(feature = "interest-answer", feature = "liveliness")))]
+#[cfg(not(feature = "liveliness"))]
 const TOKENS_BEHIND: u32 = 0;
-#[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+#[cfg(feature = "liveliness")]
 const TOKENS_BEHIND_AT: u32 = u32::BITS - 10;
 
 /// The bits of the place such a walk goes on from, past one.

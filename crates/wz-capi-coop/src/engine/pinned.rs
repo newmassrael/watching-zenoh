@@ -825,15 +825,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     #[cfg(feature = "liveliness")]
                     Listener::Tokens(row) => match (open, &*walk) {
-                        (true, &Walk::Token(sample, _, stood)) => {
-                            self.tell_token(row, entity.retired(), sample, stood);
+                        (true, Walk::Token(sample, _, stood)) => {
+                            self.tell_token(row, entity.retired(), sample, *stood);
                         }
                         #[cfg(feature = "advanced")]
-                        (true, &Walk::TokenMissed(sample, _)) => {
+                        (true, Walk::TokenMissed(sample, _)) => {
                             self.tell_missed_token(row, entity.retired(), sample);
                         }
                         (true, Walk::History(history)) => {
-                            self.tell_token(row, entity.retired(), history.sample(), true);
+                            self.tell_token(row, entity.retired(), &history.sample(), true);
                         }
                         _ => {}
                     },
@@ -1152,10 +1152,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let held = self.live()?;
         let core = &held.0;
         let (_, place) = core.faces.placed().find(|(held, _)| *held == at)?;
-        #[cfg(feature = "listen")]
-        let came = place.facts.came(wz_capi_port::Comers::Later);
-        #[cfg(not(feature = "listen"))]
-        let came = core.engine.get_room.nodes_came();
+        let came = super::link_came(core, place);
         // The count wraps, so a node came after another where it is less than half of it on.
         let after = came.wrapping_sub(nodes);
         let stood = after == 0 || after > u32::MAX / 2;

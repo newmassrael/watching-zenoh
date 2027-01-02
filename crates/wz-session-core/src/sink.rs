@@ -40,13 +40,15 @@ use alloc::boxed::Box;
 use crate::reliability::Reliability;
 use crate::sample_kind::SampleKind;
 
-/// The node at the far end of the link a message came over, as the engine that read it states it
-/// (`sample-link-peer`): the one fact of that link, held as one value by a sample and by every copy of it.
+/// The node a message came from, at the far end of its link or a member of its group, as the engine that
+/// read it states it (`sample-link-peer`): held as one value by a sample and by every copy of it.
 /// Built in every build, as a keeper of samples is; only a sample's field is the capability's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LinkPeer {
-    /// The zid the link's handshake gave for the node.
+    /// The zid the link's handshake gave for the node, or its JOIN.
     pub zid: crate::session_zid::SessionZid,
+    /// It is a member of a group, which is at the end of no link.
+    member: bool,
     /// [`Self::untold_link`], in bytes that are aligned to none: as a word it takes each copy of the peer, and
     /// what holds one, a word more.
     untold: [u8; 4],
@@ -62,7 +64,17 @@ impl LinkPeer {
     pub const fn over(zid: crate::session_zid::SessionZid, link: u32) -> Self {
         Self {
             zid,
+            member: false,
             untold: link.to_ne_bytes(),
+        }
+    }
+
+    /// The member `zid` of a group, which came as the node `came` of those the session came to reach
+    /// ([`Self::untold_link`]): a member never says that it told all it declared.
+    pub const fn member(zid: crate::session_zid::SessionZid, came: u32) -> Self {
+        Self {
+            member: true,
+            ..Self::over(zid, came)
         }
     }
 
@@ -370,6 +382,22 @@ impl<'a> SampleRef<'a> {
         #[cfg(feature = "sample-link-peer")]
         {
             match self.link_peer {
+                Some(of) if !of.member => Some(of.zid),
+                _ => None,
+            }
+        }
+        #[cfg(not(feature = "sample-link-peer"))]
+        {
+            None
+        }
+    }
+
+    /// The node the sample came from: the one [`Self::stated_link_peer`] names, or the member of a group that
+    /// sent it, which is at the end of no link.
+    pub const fn stated_sender(&self) -> Option<crate::session_zid::SessionZid> {
+        #[cfg(feature = "sample-link-peer")]
+        {
+            match self.link_peer {
                 Some(of) => Some(of.zid),
                 None => None,
             }
@@ -388,7 +416,10 @@ impl<'a> SampleRef<'a> {
         {
             match self.link_peer {
                 Some(of) => Self {
-                    link_peer: Some(LinkPeer::over(of.zid, link)),
+                    link_peer: Some(LinkPeer {
+                        untold: link.to_ne_bytes(),
+                        ..of
+                    }),
                     ..self
                 },
                 None => self,
@@ -1312,6 +1343,28 @@ mod link_peer_tests {
             "no peer, nothing untold"
         );
         assert_eq!(linked.stating_link_peer(None).link_peer, None);
+    }
+
+    /// A member of a group is the sender of its sample and no link's peer, whatever came of the sample
+    /// since, and takes the sample no more room than a link's. Turned red by a reader that takes every
+    /// sender for a link's peer, or by a copy that forgets which it was.
+    #[test]
+    fn a_member_of_a_group_is_a_sender_at_the_end_of_no_link() {
+        let sample = SampleRef {
+            link_peer: Some(LinkPeer::member(node(6), 7)),
+            ..SampleRef::new("a/b", b"p", SampleKind::Put, Reliability::Reliable)
+        };
+        for (sample, came) in [(sample, 7), (sample.stating_untold_link(9), 9)] {
+            assert_eq!(sample.stated_link_peer(), None);
+            assert_eq!(sample.stated_sender(), Some(node(6)));
+            assert_eq!(sample.stated_untold_link(), came);
+        }
+        let linked = sample.stating_link_peer(Some(node(6)));
+        assert_eq!(linked.stated_sender(), linked.stated_link_peer());
+        assert_eq!(
+            core::mem::size_of::<Option<LinkPeer>>(),
+            core::mem::size_of::<LinkPeer>()
+        );
     }
 
     /// A sample kept whole past its record names the link's peer the record stated, a Put and a

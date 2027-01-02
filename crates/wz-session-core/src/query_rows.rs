@@ -1614,6 +1614,9 @@ impl<P: Storage> FinalHolds<P> {
     /// Final leaves behind an Err ([`Self::is_short`]), its row kept or let go of as before. Those owed
     /// by one row with it end as they did, but where they are more than a map holds and no rows are free
     /// to part them: they leave behind an Err too, which says too much of them and loses nothing.
+    // Out of line: inlined, its walk of the rows would stand under every answer its caller sends.
+    #[cold]
+    #[inline(never)]
     pub fn fall_short(&mut self, of: &UnsentFinal) {
         let Some(at) = self.holds.iter().position(|row| row.answers(of)) else {
             let more = self.more_with(of.query);

@@ -1856,8 +1856,9 @@ struct SlowCache {
 ))]
 const KEPT: u32 = 10;
 
-/// What the subscriber of `scene` hears, what it counts, and how often the cache was asked. Every
-/// question is answered from the first value on, one asked again beside the one before it.
+/// What the subscriber of `scene` hears, what it counts, as the cache stops, after it said nothing for
+/// long and once one more live value came, and how often the cache was asked. Every question is answered from the first
+/// value on, one asked again beside the one before it.
 #[cfg(all(
     feature = "std",
     feature = "push",
@@ -1870,7 +1871,7 @@ const KEPT: u32 = 10;
     feature = "app-transport",
     feature = "multicast-beside-unicast"
 ))]
-fn hears_a_slow_cache(scene: SlowCache) -> (Vec<u32>, u64, usize) {
+fn hears_a_slow_cache(scene: SlowCache) -> (Vec<u32>, [u64; 3], usize) {
     use super::group_stack::{member_config, Network, Turns, GROUP};
     use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
     use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, WireKey};
@@ -1935,6 +1936,18 @@ fn hears_a_slow_cache(scene: SlowCache) -> (Vec<u32>, u64, usize) {
         });
     }
     let stamp = |number| TimestampHint::new(100 + u64::from(number), &[1; 4]).unwrap();
+    let puts = |number: u32| {
+        let mut options = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_timestamp(stamp(number));
+        if numbered {
+            options = options.with_source_info(SourceInfo::new(&[1; 4], 7, number));
+        }
+        let payload = number.to_le_bytes();
+        members[0]
+            .publish_on_wire_all("demo/data", &WireKey::literal(), &payload, &options)
+            .expect("a put the group carries");
+    };
     let mut gives = Vec::new();
     for round in 0..2 * (KEPT + live) {
         let rows = kept.lock().unwrap().clone();
@@ -1965,28 +1978,19 @@ fn hears_a_slow_cache(scene: SlowCache) -> (Vec<u32>, u64, usize) {
             *given += 1;
         }
         if round < live {
-            let number = KEPT + round;
-            let mut options = PublishOptions::put()
-                .with_locality(Locality::Remote)
-                .with_timestamp(stamp(number));
-            if numbered {
-                options = options.with_source_info(SourceInfo::new(&[1; 4], 7, number));
-            }
-            let payload = number.to_le_bytes();
-            members[0]
-                .publish_on_wire_all("demo/data", &WireKey::literal(), &payload, &options)
-                .expect("a put the group carries");
+            puts(KEPT + round);
         }
         if late_ms != 0 {
             turns.for_ms_without(1, late_ms);
         }
         turns.for_ms(apart_ms - late_ms);
     }
-    let came = (
-        heard.lock().unwrap().clone(),
-        lost.load(SeqCst),
-        gives.len(),
-    );
+    let (heard, stops) = (heard.lock().unwrap().clone(), lost.load(SeqCst));
+    turns.for_ms(15 * timeout_ms);
+    let silent = lost.load(SeqCst);
+    puts(KEPT + live);
+    turns.for_ms(200);
+    let came = (heard, [stops, silent, lost.load(SeqCst)], gives.len());
     drop(subscriber);
     for member in &members {
         SessionDrive::close(&**member);
@@ -2046,9 +2050,9 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
         let (heard, counted, times) = hears_a_slow_cache(scene);
         let least = if asked == Asked::Late { 2 } else { 1 };
         assert!(times > least, "CONTROL: {scene:?}: asked again");
-        if heard != (0..KEPT + 12).collect::<Vec<u32>>() || counted != 0 {
+        if heard != (0..KEPT + 12).collect::<Vec<u32>>() || counted != [0; 3] {
             short.push(format!(
-                "{scene:?}: asked {times}, counted {counted}: {heard:?}"
+                "{scene:?}: asked {times}, counted {counted:?}: {heard:?}"
             ));
         }
     }
@@ -2058,11 +2062,14 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
 /// A cache that answers its newest question alone, from the first value on, gives all of its history,
 /// however far apart its values are within a get's time, and so does one that gives the same values over
 /// and over and never ends, the subscriber's process on time or late: each is heard, and what is live.
-/// Nothing is counted where the answer ends, and where it does not the history alone may be. The CONTROL is
-/// in [`a_history_whose_end_was_lost_is_asked_for_again_within_its_time`], of a get as short. Turned red by
+/// Nothing is counted where the answer ends, nor where it does not and the numbers of the values heard tell
+/// that none is missing; where nothing numbers them the history counts one. The CONTROL is in
+/// [`a_history_whose_end_was_lost_is_asked_for_again_within_its_time`], of a get as short. Turned red by
 /// an answer taken for silent before a second (`State::note_asking`), or for silent again though it
 /// was heard slower than that (`Silence::of_word`), each of which asks such a cache for its first value
-/// again and again, and by a get over while the answer asked again last has its time (`speaks_until`).
+/// again and again, by a get over while the answer asked again last has its time (`speaks_until`), by a
+/// history counted of a node that owes it nothing (`FaceHeard::Untold`), and by one counted until the
+/// next live value though those before it told all (`State::count_owed`).
 #[cfg(all(
     feature = "std",
     feature = "push",
@@ -2113,9 +2120,11 @@ fn a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time() {
             };
             let (heard, counted, times) = hears_a_slow_cache(scene);
             let whole = heard == (0..KEPT + live).collect::<Vec<u32>>();
-            if !whole || counted != 0 && !scene.endless {
+            // Nothing tells the values of a publisher that numbers none to be all there are.
+            let short_by = u64::from(scene.endless && !scene.numbered);
+            if !whole || counted != [0, short_by, short_by] {
                 short.push(format!(
-                    "{scene:?}: asked {times}, counted {counted}: {heard:?}"
+                    "{scene:?}: asked {times}, counted {counted:?}: {heard:?}"
                 ));
             }
         }

@@ -172,7 +172,7 @@ fn a_put_on_a_datagram_socket_that_takes_nothing_ends_with_its_own_wait() {
 
 /// Whether a put of the build counts itself the links that refused it past its wait.
 #[cfg(feature = "session-counts")]
-const PUTS_COUNT_THEIR_REFUSALS: bool = cfg!(all(wz_face_places, wz_send_waits, wz_counts_refused));
+const PUTS_COUNT_THEIR_REFUSALS: bool = cfg!(all(wz_send_waits, wz_counts_refused));
 
 /// A put whose datagram the socket had no room for is sent within its wait, and counted by none, or is
 /// given up as that ends: a droppable one is counted once, and one that may not be dropped is its

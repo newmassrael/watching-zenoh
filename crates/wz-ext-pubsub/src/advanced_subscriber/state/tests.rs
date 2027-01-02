@@ -232,6 +232,48 @@ fn a_node_owes_a_history_for_each_source_of_it() {
     }
 }
 
+/// A history whose end is not heard is no loss where the numbers told already that none is missing: those of
+/// a live sample that came since it was asked for first, however often it was asked for since, its source
+/// known from its first sample on. The CONTROLS are a live sample before it was asked for, and a source
+/// whose first was live, which are counted until the next number. Turned red by a count that waits for a
+/// number heard already (`State::count_owed`), or by one of another history taken for this one's.
+#[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+#[test]
+fn a_history_the_live_numbers_told_whole_is_no_loss() {
+    // What comes before the count: an ask for the history, one again as it fell silent, a live sample.
+    let asks: fn(&mut State, &mut u32) = |state, _| {
+        state.note_asking(None, 11_000, 0, (NOW, 0));
+    };
+    let again: fn(&mut State, &mut u32) = |state, _| {
+        state.every.attempt.again();
+        state.note_asking(None, 11_000, 0, (NOW, 0));
+    };
+    let hears: fn(&mut State, &mut u32) = |state, sn| {
+        live(state, &put_at(*sn, 1_000 + u64::from(*sn), 0));
+        *sn += 1;
+    };
+    for (told, first, steps, counted) in [
+        ("since it was asked", 0, &[asks, hears][..], 0),
+        ("and asked again after", 0, &[asks, hears, again][..], 0),
+        ("before it was asked", 0, &[hears, asks][..], 1),
+        ("of the one before", 0, &[asks, hears, asks][..], 1),
+        ("from a live first on", 5, &[asks, hears, hears][..], 1),
+    ] {
+        let mut state = silent(false);
+        let mut sn = first;
+        for step in steps {
+            step(&mut state, &mut sn);
+        }
+        state.count_unheard();
+        assert_eq!(state.take_unattributed_losses(), counted, "{told}");
+        if first == 0 {
+            hears(&mut state, &mut sn);
+            let stands = counted - u64::from(state.takes_back());
+            assert_eq!(stands, 0, "{told}: the next number tells");
+        }
+    }
+}
+
 /// Whether `machine` has a row for the sequenced source `key`.
 #[cfg(feature = "advanced-recovery")]
 fn has(machine: &State, key: &EntityGlobalId) -> bool {
