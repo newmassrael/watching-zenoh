@@ -63,7 +63,17 @@ fn committed() -> Vec<usize> {
     ASKED.with_borrow_mut(|asked| core::mem::take(&mut asked.commits))
 }
 
-/// The bytes of the pages committed since the last reading, a page asked for again counted once.
+/// The bytes of the pages committed since the last reading, a page asked for again counted once. Read
+/// by the test of what a member keeps of its group alone, and compiled where that is.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "push",
+    any(
+        feature = "threads",
+        all(feature = "liveliness", feature = "multicast-beside-unicast")
+    )
+))]
 fn freshly_committed() -> usize {
     ASKED.with_borrow_mut(|asked| core::mem::take(&mut asked.fresh))
 }

@@ -582,8 +582,8 @@ enum Command {
     PushAlias(wz_session_core::wire_id::ExprId, &'static [u8]),
     /// Push `.2` naming id `.0` of the router's space with `.1` after it, where there is one. Sent
     /// only by the tests of keys named by number, and compiled where the least of them is
-    /// (`tests::dropped`).
-    #[cfg(all(feature = "push", feature = "query"))]
+    /// (`tests::dropped`, and the router's `tests::router_role`).
+    #[cfg(all(feature = "push", any(feature = "query", feature = "router")))]
     PushById(
         wz_session_core::wire_id::ExprId,
         Option<&'static str>,
@@ -644,7 +644,7 @@ enum Command {
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event",
-        all(feature = "push", feature = "query")
+        all(feature = "push", any(feature = "query", feature = "router"))
     ))]
     SkipReliable,
     /// [`Command::SkipReliable`] of the best-effort channel. Sent only by the tests of what a get
@@ -3185,7 +3185,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     false,
                 );
             }
-            #[cfg(all(feature = "push", feature = "query"))]
+            #[cfg(all(feature = "push", any(feature = "query", feature = "router")))]
             Command::PushById(id, rest, value) => {
                 let push = wz_session_core::push_build::build_push_aliased(id, rest, value)
                     .expect("a Push naming an id");
@@ -3278,7 +3278,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             #[cfg(any(
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event",
-                all(feature = "push", feature = "query")
+                all(feature = "push", any(feature = "query", feature = "router"))
             ))]
             Command::SkipReliable => {
                 let _ = self.actions.next_outbound_frame_sn(
