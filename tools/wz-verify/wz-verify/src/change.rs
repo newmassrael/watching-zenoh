@@ -9,13 +9,18 @@
 //! after the landing; asked here, a finding is named to the one who makes it, before it lands.
 //! A path is moved when its content is that of no parent, so a merge is asked only what it
 //! combined, and a finding a parent already has is that parent's and no refusal of this change.
+//! A gate whose verdict compares two trees ([`Gate::change_from`]) is asked of each parent, and
+//! what it finds against every one of them is the change's.
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
+use wz_corpus::readings::Readings;
 use wz_corpus::{Corpus, Error, Tracer};
 
+use crate::counts::{OfFiles, Parts};
 use crate::gate::{Found, Gate, Moved, Report};
 
 /// The tree `id` names (a commit or a tree object), its reads recorded by `tracer`.
@@ -92,9 +97,45 @@ fn new_in(
     Some(Ok(found))
 }
 
+/// What the comparing rule of `gate` finds in the change against every parent; None when the gate
+/// compares no trees or no moved path is its subject.
+fn compared(
+    gate: &dyn Gate,
+    tree: &Corpus,
+    parents: &[Corpus],
+    moved: &Moved,
+    parts: &Parts<'_>,
+) -> Option<Result<Vec<Found>, String>> {
+    let merge = parents.len() > 1;
+    let mut found: Option<Vec<Found>> = None;
+    for parent in parents {
+        let against = match gate.change_from(tree, parent, moved, merge, parts)? {
+            Ok(against) => against,
+            Err(why) => return Some(Err(why)),
+        };
+        match &mut found {
+            None => found = Some(against),
+            Some(held) => {
+                let keys: BTreeSet<String> = against.into_iter().map(|f| f.key).collect();
+                held.retain(|f| keys.contains(&f.key));
+            }
+        }
+        if found.as_ref().is_some_and(Vec::is_empty) {
+            break;
+        }
+    }
+    found.map(Ok)
+}
+
 /// The gates of `gates` asked of the change `args` names: its tree, then each parent. Exit 1 on a
 /// finding no parent has, on a gate that cannot judge and on a read a gate does not declare.
-pub fn command(root: &Path, gates: &[&'static dyn Gate], args: &[String]) -> Report {
+pub fn command(
+    root: &Path,
+    gates: &[&'static dyn Gate],
+    args: &[String],
+    kept: Option<&OfFiles>,
+    readings: Option<&Arc<Readings>>,
+) -> Report {
     let mut report = Report::default();
     let [tree, parents @ ..] = args else {
         report.err("wz-verify change: error: name the tree of the change and its parents");
@@ -107,10 +148,11 @@ pub fn command(root: &Path, gates: &[&'static dyn Gate], args: &[String]) -> Rep
         return report;
     }
     let tracer = Tracer::default();
-    let trees = read(root, tree, &tracer).and_then(|tree| {
+    let told = |id: &String| read(root, id, &tracer).map(|c| c.reading(readings.cloned()));
+    let trees = told(tree).and_then(|tree| {
         let parents = parents
             .iter()
-            .map(|parent| read(root, parent, &tracer))
+            .map(told)
             .collect::<Result<Vec<Corpus>, Error>>()?;
         let moved = moved(&tree, &parents)?;
         Ok((tree, parents, moved))
@@ -123,7 +165,9 @@ pub fn command(root: &Path, gates: &[&'static dyn Gate], args: &[String]) -> Rep
     for gate in gates {
         let start = Instant::now();
         tracer.begin();
-        let answer = asked(*gate, &tree, &parents, &moved);
+        let parts = kept.map_or_else(Parts::none, |kept| kept.parts(gate.name()));
+        let answer = compared(*gate, &tree, &parents, &moved, &parts)
+            .or_else(|| asked(*gate, &tree, &parents, &moved));
         let reads = tracer.end();
         let Some(answer) = answer else {
             continue;
@@ -255,7 +299,7 @@ mod tests {
             .chain(parents.iter().copied())
             .map(str::to_string)
             .collect();
-        command(fx.root(), &[gate], &args)
+        command(fx.root(), &[gate], &args, None, None)
     }
 
     /// The lock file cargo writes for the workspace of `fx`, so a run with `--locked` takes it as
@@ -314,6 +358,82 @@ mod tests {
         assert!(report.stderr.is_empty());
     }
 
+    const CRATE: &str = "[package]\nname = \"wz-capi-demo\"\n";
+    const NEAR: &str = "crates/wz-capi-demo/tests/near.rs";
+    const FAR: &str = "crates/wz-capi-demo/tests/far.rs";
+    const QUIET: &str = "#[test]\nfn t() {}\n";
+    const NAPS: &str = "#[test]\nfn t() {\n    std::thread::sleep(D);\n}\n";
+    const SPAWNS: &str =
+        "#[test]\nfn t() {\n    std::process::Command::new(\"true\").status().unwrap();\n}\n";
+
+    /// A crate with two quiet test modules, as a commit.
+    fn quiet_crate() -> (Fixture, String) {
+        let fx = Fixture::new();
+        let first = fx.commit(
+            &[
+                (
+                    "Cargo.toml",
+                    Some("[workspace]\nmembers = [\"crates/wz-capi-demo\"]\n"),
+                ),
+                ("crates/wz-capi-demo/Cargo.toml", Some(CRATE)),
+                ("crates/wz-capi-demo/src/lib.rs", Some("pub fn run() {}\n")),
+                (NEAR, Some(QUIET)),
+                (FAR, Some(QUIET)),
+            ],
+            &[],
+        );
+        (fx, first)
+    }
+
+    #[test]
+    fn change_refuses_a_host_test_a_change_adds_and_passes_a_clean_one() {
+        use crate::gates::{deterministic_test_layer_gate, host_test_rule_gate};
+        for (gate, red) in [
+            (deterministic_test_layer_gate::GATE, SPAWNS),
+            (host_test_rule_gate::GATE, NAPS),
+        ] {
+            let (fx, first) = quiet_crate();
+            let clean = fx.commit(
+                &[(NEAR, Some("#[test]\nfn t() {}\n#[test]\nfn u() {}\n"))],
+                &[],
+            );
+            let report = judged(gate, &fx, &clean, &[&first]);
+            assert_eq!(report.code, 0, "{}", report.stderr);
+            let added = fx.commit(&[(NEAR, Some(red))], &[]);
+            let report = judged(gate, &fx, &added, &[&clean]);
+            assert_eq!(report.code, 1, "{}", report.stdout);
+            assert!(
+                report.stderr.contains("crates/wz-capi-demo"),
+                "{}",
+                report.stderr
+            );
+            // Red when a finding the parent has is laid on a change that leaves it alone.
+            let other = fx.commit(&[(FAR, Some("#[test]\nfn t() {}\nfn u() {}\n"))], &[]);
+            let report = judged(gate, &fx, &other, &[&added]);
+            assert_eq!(report.code, 0, "{}", report.stderr);
+        }
+    }
+
+    #[test]
+    fn change_charges_a_merge_only_with_what_it_combined() {
+        use crate::gates::{deterministic_test_layer_gate, host_test_rule_gate};
+        for (gate, red) in [
+            (deterministic_test_layer_gate::GATE, SPAWNS),
+            (host_test_rule_gate::GATE, NAPS),
+        ] {
+            let (fx, _) = quiet_crate();
+            let one = fx.commit(&[(NEAR, Some(red))], &[]);
+            let two = fx.commit(&[(NEAR, Some(QUIET)), (FAR, Some(red))], &[]);
+            let merged = fx.commit(&[(NEAR, Some(red))], &[]);
+            let report = judged(gate, &fx, &merged, &[&one, &two]);
+            assert_eq!(report.code, 0, "{}", report.stderr);
+            // Red when a site the merge itself writes passes as a side's.
+            let written = fx.commit(&[("crates/wz-capi-demo/tests/mine.rs", Some(red))], &[]);
+            let report = judged(gate, &fx, &written, &[&one, &two]);
+            assert_eq!(report.code, 1, "{}", report.stdout);
+        }
+    }
+
     /// What holds of each gate that answers a change, whichever they are.
     #[test]
     fn change_is_judged_by_every_gate_from_what_it_declares_it_reads() {
@@ -341,7 +461,7 @@ mod tests {
     fn change_names_what_it_cannot_judge() {
         let (fx, first) = repository();
         assert_eq!(judged(GATE, &fx, &first, &[]).code, 2);
-        assert_eq!(command(fx.root(), &[GATE], &[]).code, 2);
+        assert_eq!(command(fx.root(), &[GATE], &[], None, None).code, 2);
         assert_eq!(judged(GATE, &fx, "no-such-tree", &[&first]).code, 1);
         let gone = fx.commit(&[(TABLE, None), ("scripts/lib/new.py", Some(HOST))], &[]);
         let report = judged(GATE, &fx, &gone, &[&first]);

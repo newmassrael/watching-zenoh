@@ -909,16 +909,15 @@ impl StreamSocket for PosixTcpSocket {
         let mut held: c_int = 0;
         // SAFETY: `held` is a live, writable `c_int`, which the request writes.
         let rc = unsafe { libc::ioctl(self.fd, libc::TIOCOUTQ, &mut held as *mut c_int) };
+        if rc != 0 {
+            return None;
+        }
         let [state, ..] = info[0].to_ne_bytes();
         let end = u32::from(END_UNACKNOWLEDGED.contains(&state) || (state == RESET && held == 1));
         Some(wz_runtime_coop::session_drive::PeerCounts {
             acked: info[15] as u32,
             came: info[16] as u32,
-            held: if rc == 0 {
-                u32::try_from(held).unwrap_or(0).saturating_sub(end)
-            } else {
-                0
-            },
+            held: u32::try_from(held).unwrap_or(0).saturating_sub(end),
         })
     }
 

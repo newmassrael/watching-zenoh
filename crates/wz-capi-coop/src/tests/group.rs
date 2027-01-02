@@ -2373,12 +2373,17 @@ fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
     let network = Arc::new(Network::default());
     // The member's beacon is due every 100 ms (`member_config`).
     let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
-    SessionDrive::start_read_task(&*member).expect("the read task starts");
-    until("the beacon of the open", || network.beacons_of(1) >= 1);
+    assert!(
+        network.beacons_of(1) >= 1,
+        "CONTROL: the open's beacon left"
+    );
     let held_at = member
         .holding_the_group_place(|| {
             let beacons = network.beacons_of(1);
             let waits = member.takes.group_step_waits.load(Ordering::Relaxed);
+            // Begun here, as a step is counted ahead of its wait for the place: one that came
+            // between the hold and the count above would wait there counted already.
+            SessionDrive::start_read_task(&*member).expect("the read task starts");
             // The witness that a beacon fell due: the read's step at the due waits for the place.
             until("the read to wait for the group's place at its due", || {
                 member.takes.group_step_waits.load(Ordering::Relaxed) > waits
@@ -2395,6 +2400,70 @@ fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
         network.beacons_of(1) > held_at
     });
     SessionDrive::close(&*member);
+}
+
+/// The ask a session makes of its group for what a node it heard declares, due while another send holds
+/// the group's place, is left to that send and made as the place is free, in a build that keeps no
+/// member's Interest as in one that does. The CONTROLs are that it leaves with no hold, and not under
+/// one. Turned red by a read that waits for the place to make it (`PlaceTake::Read`), and by an ask
+/// left that nothing takes again (`answer_awaited`). Run under each seed of `SEEDS`.
+#[cfg(all(wz_read_leaves, feature = "push", feature = "std"))]
+#[test]
+fn an_ask_left_to_the_holder_of_the_groups_place_is_made_once_it_lets_go() {
+    use super::group_wire::{hand_in, walk_datagram};
+    use wz_session_core::frame_encode::encode_frame_with_push;
+    use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core::push_build::build_push_literal;
+
+    const NODE: u8 = 9;
+
+    each_seed(|seed| {
+        for held in [false, true] {
+            let case = format!("held {held} (seed {seed:#x})");
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            turns.for_ms(3_000);
+            let since = network.datagrams.lock().unwrap().len();
+            let asks = || {
+                let mut asks = 0;
+                for (from, datagram) in &network.datagrams.lock().unwrap()[since..] {
+                    if *from == 1 {
+                        walk_datagram(datagram, |message| {
+                            asks +=
+                                usize::from(matches!(message, Some(NetworkMessage::Interest(_))));
+                        });
+                    }
+                }
+                asks
+            };
+            let meets = || {
+                // Of no member yet, so what it declared is asked for.
+                let put = build_push_literal("demo/unmet", b"v").expect("a put");
+                let frame = encode_frame_with_push(0, put, true);
+                for _ in 0..120 {
+                    hand_in(&network, 1, NODE, &frame);
+                    turns.for_ms(100);
+                }
+            };
+            if held {
+                let under = session.holding_the_group_place(|| {
+                    // A turn that waited for the place would wait for this thread: the bar tells it so.
+                    let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
+                    meets();
+                    asks()
+                });
+                assert_eq!(under, Some(0), "CONTROL: none under the hold, {case}");
+                turns.for_ms(1);
+            } else {
+                meets();
+            }
+            assert_ne!(asks(), 0, "{case}");
+            SessionDrive::close(&*session);
+        }
+    });
 }
 
 /// A run of a group's step's reads lets the session's lock go while it waits in the group's
@@ -2509,7 +2578,18 @@ fn closes_of(network: &Network, member: u8) -> usize {
 /// of its own owes a send.
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 fn quiet_member(network: &Arc<Network>) -> EngineHold<Engine> {
-    let mut config = member_config(1, GROUP);
+    quiet_member_under(network, member_config(1, GROUP))
+}
+
+/// [`quiet_member`] of `config`.
+#[cfg(any(
+    all(feature = "threads", feature = "std", not(wz_one_lock)),
+    all(feature = "multicast-send-hold", feature = "tx-fragment-credit")
+))]
+fn quiet_member_under(
+    network: &Arc<Network>,
+    mut config: crate::tests::Stated,
+) -> EngineHold<Engine> {
     config.groups[0].profile.lease_ms = 180_000;
     config.groups[0].profile.join_interval_ms = 60_000;
     let member = open_member(network, 1, config).expect("the member joins");
@@ -2805,18 +2885,16 @@ fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
 #[test]
 fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_place() {
     let network = Arc::new(Network::default());
-    // No beacon falls due while the test runs: the step that finds the link lost waits for
-    // nothing before it reads.
-    let mut config = member_config(1, GROUP);
-    config.groups[0].profile.lease_ms = 180_000;
-    config.groups[0].profile.join_interval_ms = 60_000;
-    let member = open_member(&network, 1, config).expect("the member joins");
-    SessionDrive::start_read_task(&*member).expect("the read task starts");
-    until("the beacon of the open", || network.beacons_of(1) == 1);
+    // No JOIN falls due while the test runs: the step that finds the link lost waits for the
+    // place at its look alone, where a step that owes the group a send waits for it ahead of that.
+    let member = quiet_member(&network);
     member
         .holding_the_group_place(|| {
             let looks = member.takes.group_looks.load(Ordering::Relaxed);
             network.cut(1);
+            // Begun here, as a look is counted ahead of its wait for the place: one that came
+            // between the hold and the count above would wait there counted already.
+            SessionDrive::start_read_task(&*member).expect("the read task starts");
             until("the read to wait for the group's place at the end", || {
                 member.takes.group_looks.load(Ordering::Relaxed) > looks
             });
@@ -11213,7 +11291,7 @@ mod cut {
 
     /// A JOIN asked from a thread that is not the reader, while the read task holds the reader's
     /// seat, leaves at once: the call sends it through the group's row's send place, and not at
-    /// the next beacon a minute away. CONTROL: the open's JOIN alone has left once the reader
+    /// the next beacon a minute away. CONTROL: the opening's JOINs alone have left once the reader
     /// waits. Turned red by a call that leaves the JOIN to a step of the group's session
     /// (`Session::send_join_on_groups` asking the session's cells, or `GroupTx::join_or_owe` with
     /// no `join_at_once`), the reader then asleep until the beacon.
@@ -11221,20 +11299,19 @@ mod cut {
     fn a_join_asked_while_the_read_task_waits_leaves_at_once() {
         let network = Arc::new(Network::default());
         let mut config = member_config(1, GROUP);
-        config.groups[0].profile.lease_ms = 180_000;
-        config.groups[0].profile.join_interval_ms = 60_000;
         // The reader's wait is bounded by what is due alone.
         config.idle_wait_ms = u32::MAX;
-        let member = open_member(&network, 1, config).expect("the member joins");
+        let member = quiet_member_under(&network, config);
+        let polls = member.takes.polls.load(Ordering::SeqCst);
         SessionDrive::start_read_task(&*member).expect("the member's read task starts");
         // Nothing is due before the beacon a minute away.
         until("the reader to wait on its inputs", || {
-            member.takes.polls.load(Ordering::SeqCst) > 0
+            member.takes.polls.load(Ordering::SeqCst) > polls
         });
         assert_eq!(
             network.beacons_of(1),
-            1,
-            "CONTROL: the open's JOIN alone has left"
+            OPENING_JOINS,
+            "CONTROL: the opening's JOINs alone have left"
         );
         assert_eq!(
             member.send_join_on_groups(),
@@ -11243,7 +11320,7 @@ mod cut {
         );
         assert_eq!(
             network.beacons_of(1),
-            2,
+            OPENING_JOINS + 1,
             "the JOIN left inside the call, not at the next beacon"
         );
         SessionDrive::close(&*member);

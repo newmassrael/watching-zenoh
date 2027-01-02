@@ -2221,23 +2221,24 @@ pub trait BoxedLinkDriver {
 }
 
 /// What a frame handed to its link carries of the session's, for the link to count where it answered
-/// the frame sent and drops it unwritten all the same ([`BoxedLinkDriver::take_unwritten`]).
-/// Nothing in a build that counts no loss (`link-loss-count`).
+/// the frame sent and drops it unwritten all the same ([`BoxedLinkDriver::take_unwritten`]), and for
+/// its session to charge as a drop where the link refused it. Nothing in a build that counts
+/// neither (`link-loss-count`, `transport-stats`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Carried {
     /// How many messages, and how many of them are data where the build tells them apart.
     // One array and not a field each: a call takes it in one register, and it is handed down every
     // send to the link.
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     counts: [u16; Self::COUNTS],
 }
 
 impl Carried {
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     const COUNTS: usize = 1 + cfg!(feature = "link-loss-detail") as usize;
 
     /// The counts of a frame of `messages`, none of them data.
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     const fn counted(messages: u16) -> Self {
         let mut counts = [0; Self::COUNTS];
         counts[0] = messages;
@@ -2247,7 +2248,7 @@ impl Carried {
     /// Nothing of a message: a KeepAlive's, a Close's, a handshake message's, which no count of what
     /// the session lost holds.
     pub const NONE: Self = Self {
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(wz_place_loss)]
         counts: [0; Self::COUNTS],
     };
 
@@ -2258,19 +2259,19 @@ impl Carried {
 
     /// No message the link counts, in a frame that is one of the session's all the same: the stop of a
     /// chain's.
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     const NO_MESSAGE: u16 = u16::MAX - 1;
 
     /// The first count that says a place in a chain and its priority ([`Self::of_chain`]) and not a
     /// number of messages.
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     const CHAIN: u16 = Self::NO_MESSAGE - 3 * Self::PRIORITIES;
 
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     const PRIORITIES: u16 = crate::qos::Priority::NUM as u16;
 
     /// `messages` network messages whole: no batch holds as many as bound the count.
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     pub const fn messages(messages: u32) -> Self {
         const MOST: u32 = Carried::CHAIN as u32 - 1;
         Self::counted(match messages {
@@ -2280,9 +2281,16 @@ impl Carried {
         })
     }
 
+    /// Whether the frame is the stop of a chain: one that carries no message, whose refusal by its
+    /// link is no message dropped.
+    #[cfg(all(feature = "transport-stats", any(wz_emits_bytes, wz_ring_place)))]
+    pub(crate) const fn is_stop(self) -> bool {
+        self.counts[0] == Self::NO_MESSAGE
+    }
+
     /// The fragment at `place` of a chain sent at `priority`, which a send place cuts.
     #[cfg(all(
-        feature = "link-loss-count",
+        wz_place_loss,
         any(
             test,
             all(
@@ -2342,7 +2350,7 @@ impl Carried {
 }
 
 /// Where a fragment stands in its chain ([`Carried::fragment`]).
-#[cfg(feature = "link-loss-count")]
+#[cfg(wz_place_loss)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChainPlace {
     /// It begins the chain, and more follow it.
@@ -2419,7 +2427,7 @@ impl LostFrames {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct NeverLeft {
     /// How many messages, counted for each link one was for.
-    pub messages: u64,
+    pub messages: u32,
     /// Their bytes on the wire: with their frames where they were framed, else the messages' own.
     pub bytes: u64,
     /// What did leave, of the links that closed before their peers' hosts acknowledged it
@@ -2440,26 +2448,68 @@ impl NeverLeft {
 /// What the streams of closed links took and their peers' hosts had not acknowledged as each link closed:
 /// at the close's limit, where the peer lived then, or as the peer ended the stream or fell silent first,
 /// which is told of where the stack counts it. An acknowledgement is the host's: what its program read of it only
-/// the end of its stream tells, and what it did not acknowledge may reach it yet.
+/// the end of its stream tells, and what it did not acknowledge may reach it yet. One word: the bytes, and
+/// two marks above them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Unacknowledged {
-    /// How many bytes, of the links whose stack counts them.
-    pub bytes: u32,
-    /// Whether a link's stack holds some, or may, and counts none.
-    pub untold: bool,
-}
+pub struct Unacknowledged(u32);
 
 impl Unacknowledged {
     /// Each peer's host has every byte it was sent.
-    pub const NONE: Self = Self {
-        bytes: 0,
-        untold: false,
-    };
+    pub const NONE: Self = Self(0);
+
+    /// A link's stack holds some, or may, and counts none.
+    pub const UNCOUNTED: Self = Self(1 << 30);
+
+    /// [`Self::UNCOUNTED`] of a link whose peer lived as it closed, of which alone it is said that nothing
+    /// tells: a stack that counts none would have it said of every link.
+    pub const UNTOLD: Self = Self(3 << 30);
+
+    /// The most bytes it says: any more are said as these.
+    const MOST: u32 = Self::UNCOUNTED.0 - 1;
+
+    /// `bytes` a link's stack counts.
+    pub const fn of(bytes: u32) -> Self {
+        Self(if bytes > Self::MOST {
+            Self::MOST
+        } else {
+            bytes
+        })
+    }
+
+    /// How many bytes, of the links whose stack counts them.
+    pub const fn bytes(self) -> u32 {
+        self.0 & Self::MOST
+    }
+
+    /// Whether the stack of one of the links counts none ([`Self::UNCOUNTED`]).
+    pub const fn uncounted(self) -> bool {
+        self.0 & Self::UNCOUNTED.0 != 0
+    }
+
+    /// Whether the stack of a link whose peer lived counts none ([`Self::UNTOLD`]).
+    pub const fn untold(self) -> bool {
+        self.0 >= Self::UNTOLD.0
+    }
+
+    /// Whether there is nothing of it to say: no byte counted, and no peer that lived of which nothing tells.
+    pub const fn is_unsaid(self) -> bool {
+        self.bytes() == 0 && !self.untold()
+    }
+
+    /// The word of it, which [`Self::from_word`] reads back.
+    pub const fn to_word(self) -> u32 {
+        self.0
+    }
+
+    /// What `word` keeps of it ([`Self::to_word`]).
+    pub const fn from_word(word: u32) -> Self {
+        Self(word)
+    }
 
     /// `more` beside it.
     pub fn add(&mut self, more: Self) {
-        self.bytes = self.bytes.saturating_add(more.bytes);
-        self.untold |= more.untold;
+        let bytes = Self::of(self.bytes().saturating_add(more.bytes()));
+        *self = Self(bytes.0 | (self.0 | more.0) & Self::UNTOLD.0);
     }
 }
 
@@ -2485,7 +2535,7 @@ impl CloseLeft {
     /// Whether there is nothing to say: all that was sent left, and no peer's host is known to lack any of
     /// it.
     pub fn is_none(&self) -> bool {
-        self.never_left == 0 && self.unacknowledged == Unacknowledged::NONE
+        self.never_left == 0 && self.unacknowledged.is_unsaid()
     }
 }
 
@@ -2514,21 +2564,21 @@ impl core::fmt::Display for CloseLeft {
                 }
             )?;
         }
-        if unacknowledged == Unacknowledged::NONE {
+        if unacknowledged.is_unsaid() {
             return Ok(());
         }
         if never_left != 0 {
             f.write_str("; ")?;
         }
-        if unacknowledged.bytes != 0 {
+        if unacknowledged.bytes() != 0 {
             write!(
                 f,
                 "{} bytes the stream took were not acknowledged by the peer's host before the link \
                  closed: whether they reach it is not known; ",
-                unacknowledged.bytes
+                unacknowledged.bytes()
             )?;
         }
-        if unacknowledged.untold {
+        if unacknowledged.untold() {
             f.write_str(
                 "nothing tells what the peer's host had acknowledged before the link closed; ",
             )?;
@@ -2617,7 +2667,7 @@ impl RingRecord {
     }
 
     /// The frame written in the record carries `carried`.
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     pub const fn carry(&mut self, carried: Carried) {
         self.carried = carried;
     }
@@ -4679,12 +4729,20 @@ mod tests {
     #[cfg(feature = "alloc")]
     #[test]
     fn the_line_of_a_close_names_apart_what_this_end_can_tell() {
-        let left = |never_left, bytes, untold| CloseLeft {
-            never_left,
-            of: "messages",
-            bytes: 40,
-            session_closed: false,
-            unacknowledged: Unacknowledged { bytes, untold },
+        let left = |never_left, bytes, untold| {
+            let mut unacknowledged = Unacknowledged::of(bytes);
+            // Of a link whose peer ended it first nothing is said, whatever the others' line says.
+            unacknowledged.add(Unacknowledged::UNCOUNTED);
+            if untold {
+                unacknowledged.add(Unacknowledged::UNTOLD);
+            }
+            CloseLeft {
+                never_left,
+                of: "messages",
+                bytes: 40,
+                session_closed: false,
+                unacknowledged,
+            }
         };
         assert!(left(0, 0, false).is_none());
         let never = "2 messages of 40 bytes, taken to be sent, never left: their link ended first";
@@ -4702,6 +4760,31 @@ mod tests {
             assert!(!left.is_none(), "{left:?}");
             assert_eq!(alloc::format!("{left}"), parts.join("; "));
         }
+    }
+
+    /// The bytes of several links are one sum, which stays at the most it says rather than read as a mark,
+    /// and a link whose stack counts none keeps that told whatever comes beside it, apart from whether its
+    /// peer lived. Its word reads back as it was. Turned red by a sum that reaches the marks, or by a mark
+    /// taken for a byte or for the other.
+    #[test]
+    fn unacknowledged_bytes_add_up_apart_from_what_no_stack_counts() {
+        use Unacknowledged as Held;
+        let read = |parts: &[Held]| {
+            let mut sum = Held::NONE;
+            parts.iter().for_each(|&part| sum.add(part));
+            assert_eq!(Held::from_word(sum.to_word()), sum);
+            (sum.bytes(), sum.uncounted(), sum.untold())
+        };
+        let of = Held::of;
+        let most = u32::MAX >> 2;
+        assert_eq!(read(&[of(3), of(4)]), (7, false, false));
+        assert_eq!(read(&[of(3), Held::UNCOUNTED, of(4)]), (7, true, false));
+        assert_eq!(read(&[Held::UNTOLD, of(4)]), (4, true, true));
+        assert_eq!(read(&[Held::UNTOLD, Held::UNCOUNTED]), (0, true, true));
+        assert_eq!(read(&[of(u32::MAX)]), (most, false, false));
+        assert_eq!(read(&[of(most), of(most)]), (most, false, false));
+        let whole = [of(most), Held::UNTOLD, of(1)];
+        assert_eq!(read(&whole), (most, true, true));
     }
 
     /// What stayed behind in its session's close is not said to have lost its link, and messages whose

@@ -1164,10 +1164,15 @@ const fn part_bits(patience_ms: u32) -> u32 {
     (31 - (patience_ms | 1).leading_zeros()).saturating_sub(3)
 }
 
-/// The part `now_ms` is in, by its low bits, and never the zero that names none.
+/// How many names there are for a part, one after another and from the first again: what a byte has but
+/// for the zero that names none.
+#[cfg(feature = "engine-host")]
+const PART_MARKS: u8 = u8::MAX;
+
+/// The name of the part `now_ms` is in, of [`PART_MARKS`].
 #[cfg(feature = "engine-host")]
 fn part_mark(now_ms: u64, patience_ms: u32) -> u8 {
-    ((now_ms >> part_bits(patience_ms)) as u8).max(1)
+    1 + ((now_ms >> part_bits(patience_ms)) % u64::from(PART_MARKS)) as u8
 }
 
 /// How many parts a live sample waits at the most: [`WAITS_GETS`], and what the first and the last
@@ -1177,10 +1182,23 @@ const fn waits_parts(patience_ms: u32) -> u8 {
     ((WAITS_GETS as u64 * patience_ms as u64) >> part_bits(patience_ms)) as u8 + 2
 }
 
-/// The low bits of the millisecond `parts` parts of a get's time past `now_ms`.
+/// How many of its parts a live sample that waits from the one marked `from` waits yet at `now_ms`, zero
+/// once it waited as long as it may.
+#[cfg(feature = "engine-host")]
+fn parts_left(from: u8, now_ms: u64, patience_ms: u32) -> u8 {
+    let now = part_mark(now_ms, patience_ms);
+    let waited = match now.checked_sub(from) {
+        Some(waited) => waited,
+        None => PART_MARKS - from + now,
+    };
+    waits_parts(patience_ms).saturating_sub(waited)
+}
+
+/// The low bits of the millisecond the part begins at that is so many past the one `now_ms` is in.
 #[cfg(feature = "engine-host")]
 fn after_parts(now_ms: u64, parts: u8, patience_ms: u32) -> u32 {
-    (now_ms as u32).wrapping_add(u32::from(parts) << part_bits(patience_ms))
+    let bits = part_bits(patience_ms);
+    (((now_ms >> bits) as u32).wrapping_add(parts.into())) << bits
 }
 
 /// What is so and what is not of one holder, a bit for each, so a holder of many says all of them in
@@ -2283,11 +2301,8 @@ impl SourceState {
     /// once it waited as long as it may. `None` where none waits.
     #[cfg(feature = "engine-host")]
     fn waits_yet(&self, now_ms: u64, patience_ms: u32) -> Option<u8> {
-        if self.waits_from == 0 || self.held.len() == 0 {
-            return None;
-        }
-        let waited = part_mark(now_ms, patience_ms).wrapping_sub(self.waits_from);
-        Some(waits_parts(patience_ms).saturating_sub(waited))
+        (self.waits_from != 0 && self.held.len() != 0)
+            .then(|| parts_left(self.waits_from, now_ms, patience_ms))
     }
 
     /// The history of `source`, this one, is asked for at `now_ms`, or `again` for the same: where it is ordered by time and the answers
@@ -4236,8 +4251,19 @@ impl State {
             return None;
         }
         let let_go = state.went.take(SourceState::LET_GO);
+        // Nothing of it went on, and its own get is over while every publisher's history is asked still,
+        // which asks again by itself and ever more seldom: one more of its own at each live sample would
+        // have a cache that goes on with the newest question alone begin again each time.
+        #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+        let asked = !state.delivers()
+            && state.marks.has(SourceState::ASKED_FIRST)
+            && !state.went.has(SourceState::WAITED)
+            && self.every.out != 0
+            && self.every.owes() == Owes::ANSWER;
+        #[cfg(not(all(feature = "engine-host", feature = "advanced-history")))]
+        let asked = false;
         let asks = if state.held.len() != 0 {
-            recovers || let_go
+            recovers && !asked || let_go
         } else {
             // Asked in vain from here before, it is told by the number of the next that comes.
             let next = state.last_sn().map(|last| last.wrapping_add(1));

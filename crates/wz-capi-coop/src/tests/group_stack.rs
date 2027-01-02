@@ -624,11 +624,13 @@ impl Turns {
         any(
             feature = "group-host",
             all(
-                feature = "interest-answer",
-                feature = "link-facts",
                 feature = "query",
                 feature = "queryable",
-                wz_owes_answers
+                wz_owes_answers,
+                any(
+                    wz_group_tokens_first,
+                    all(feature = "interest-answer", feature = "link-facts")
+                )
             )
         )
     ))]
@@ -672,7 +674,11 @@ impl Turns {
         ),
         all(feature = "push", feature = "session-counts"),
         all(feature = "shared-key-ids", feature = "threads", feature = "push"),
-        all(feature = "group-key-form", feature = "multicast-beside-unicast")
+        all(
+            feature = "group-key-form",
+            feature = "liveliness",
+            feature = "multicast-beside-unicast"
+        )
     ))]
     pub(super) fn open_links_begun(
         &self,
@@ -763,7 +769,11 @@ impl Turns {
     #[cfg(any(
         all(feature = "push", feature = "session-counts"),
         all(feature = "shared-key-ids", feature = "threads", feature = "push"),
-        all(feature = "group-key-form", feature = "multicast-beside-unicast")
+        all(
+            feature = "group-key-form",
+            feature = "liveliness",
+            feature = "multicast-beside-unicast"
+        )
     ))]
     pub(super) fn open_holding_under(
         &self,

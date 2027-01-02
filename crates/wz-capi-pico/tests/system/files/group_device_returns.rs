@@ -914,12 +914,10 @@ fn keeps_its_members(endpoint: &CStr, address: &str, goes: impl Fn(), comes: imp
 #[test]
 #[ignore = "builds a network of its own (Layer M runs it)"]
 fn each_value_put_as_a_device_goes_and_comes_back_is_heard_refused_or_counted() {
-    use std::time::Duration;
-
     use wz_capi_pico::session_counts::{zext_session_counts_t, zext_session_get_counts};
 
-    /// Between two puts.
-    const EVERY: Duration = Duration::from_millis(20);
+    /// Fewer puts than this may all be made before the member meets the device's absence.
+    const MEETS_IT: usize = 100;
 
     let _program = crate::programs::admit();
     if enter_network(
@@ -946,8 +944,9 @@ fn each_value_put_as_a_device_goes_and_comes_back_is_heard_refused_or_counted() 
     };
     let endpoint = c"udp/239.255.77.92:7447#iface=wzmove0";
     let address = "10.251.45.1/24";
-    for away in [50, 300, 1_300].map(Duration::from_millis) {
-        let case = format!("away for {away:?}");
+    // One put at each look of the guard, which makes one a millisecond at most.
+    for away in [50, 300, 1_300] {
+        let case = format!("away for {away} puts");
         device("wzmove0", &[address]);
         let pair = [Member::of(endpoint), Member::of(endpoint)];
         let [putter, other] = &pair;
@@ -956,38 +955,44 @@ fn each_value_put_as_a_device_goes_and_comes_back_is_heard_refused_or_counted() 
             other.puts(c"first");
             pair.iter().all(|member| member.heard(c"first"))
         });
-        stall::until("the last of those to be heard", || {
-            let before = counts(other);
-            std::thread::sleep(EVERY);
-            before == counts(other)
-        });
+        // What one member puts is heard in its order, so each put before this one was heard or is counted.
+        assert_eq!(putter.puts(c"settled"), Z_OK, "CONTROL: {case}");
+        stall::until("the last of those to be heard", || other.heard(c"settled"));
         let unread_before = unread(other);
         let mut accepted: Vec<std::ffi::CString> = Vec::new();
-        let (mut puts, mut refused) = (0_u32, 0_u32);
-        let mut puts_for = |how_long: Duration| {
-            for _ in 0..how_long.as_millis().div_ceil(EVERY.as_millis()) {
-                let says = std::ffi::CString::new(format!("value-{puts}")).expect("no zero in it");
-                puts += 1;
-                if putter.puts(&says) == Z_OK {
-                    accepted.push(says);
-                } else {
-                    refused += 1;
-                }
-                std::thread::sleep(EVERY);
+        let (mut puts, mut refused) = (0_usize, 0_usize);
+        let mut put_next = |accepted: &mut Vec<std::ffi::CString>| {
+            let says = std::ffi::CString::new(format!("value-{puts}")).expect("no zero in it");
+            puts += 1;
+            if putter.puts(&says) == Z_OK {
+                accepted.push(says);
+            } else {
+                refused += 1;
             }
+            refused
         };
-        puts_for(Duration::from_millis(200));
+        stall::until("a value to be heard before the device goes", || {
+            put_next(&mut accepted);
+            other.heard(c"value-0")
+        });
         ip("link del wzmove0");
-        puts_for(away);
+        let mut made = 0;
+        stall::until("the puts made while the device is away", || {
+            let refused = put_next(&mut accepted);
+            made += 1;
+            made >= away && (away < MEETS_IT || refused > 0)
+        });
         device("wzmove0", &[address]);
-        puts_for(Duration::from_secs(1));
+        let back_at = accepted.len();
+        stall::until("a value put since the device is back to be heard", || {
+            put_next(&mut accepted);
+            accepted[back_at..].iter().any(|says| other.heard(says))
+        });
+        // Each value before the last was heard ahead of it, or is counted as it is.
+        let refused = put_next(&mut accepted);
         stall::until("the last value to be heard", || {
             accepted.last().is_some_and(|last| other.heard(last))
         });
-        assert!(
-            other.heard(c"value-0") && (away < EVERY * 4 || refused > 0),
-            "CONTROL: {refused} refused, {case}"
-        );
         let unheard = accepted.iter().filter(|says| !other.heard(says));
         let unheard = unheard.collect::<Vec<_>>();
         let counted = unread(other) - unread_before;

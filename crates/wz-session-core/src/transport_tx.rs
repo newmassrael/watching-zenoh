@@ -341,8 +341,8 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// and leaves `bytes` and `t_msgs` alone, and upstream's registry has no family for a
     /// driver's refusal. One write is one transport message in this tree (the `crate::stats`
     /// module docs on `t_msgs`); the bytes travel with a drop because `StatDrop` takes both. A
-    /// group's frame let go for want of room is not charged here but by its sender
-    /// (`Self::told`), so one message is one drop.
+    /// frame let go for want of room is not charged here but by its sender, and a chain's stop its
+    /// link refused is not at all (`Self::told`), so one message is one drop.
     #[cfg(feature = "transport-stats")]
     #[inline]
     pub(crate) fn count_wire(
@@ -453,8 +453,10 @@ impl<R: SessionRuntime> TransportTx<R> {
                     crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::WriterGone)
                 }
             };
-            let took = self.told(link, wrapped.len(), outcome, reliability, priority, group);
-            return Some(link.lost_unless(took, hand.carried()));
+            let carried = hand.carried();
+            let sent = (wrapped.len(), carried);
+            let took = self.told(link, sent, outcome, reliability, priority, group);
+            return Some(link.lost_unless(took, carried));
         }
         let wire_len = lent.as_ref().map_or(bytes.len(), |slot| slot.wire_len());
         let outcome = match lent {
@@ -474,22 +476,25 @@ impl<R: SessionRuntime> TransportTx<R> {
                 }
             },
         };
-        let took = self.told(link, wire_len, outcome, reliability, priority, group);
-        Some(link.lost_unless(took, hand.carried()))
+        let carried = hand.carried();
+        let sent = (wire_len, carried);
+        let took = self.told(link, sent, outcome, reliability, priority, group);
+        Some(link.lost_unless(took, carried))
     }
 
-    /// What the link made of a frame of `wire_len` bytes handed to it: charged on the side the
+    /// What the link made of a frame of `wire_len` bytes that holds `carried`, handed to it: charged on the side the
     /// outcome puts it, a frame it took marked as the line's speech for the keepalive's tick, and a
     /// link whose writer went closed to the sends behind. What the sender's place makes of it: sent, lost to the
     /// link, or, let go for a cause its route reads as want of room
     /// ([`RouteGroup::gives_up`]), given up as one the place found no room for, which is charged
     /// message by message, by the sender its push answers congested and by the place for the rest,
-    /// so one message is one drop.
+    /// so one message is one drop. The stop of a chain that was cut holds no message: refused, it is
+    /// charged as none, its chain's message being charged where the chain was cut.
     #[cfg(any(wz_emits_bytes, wz_ring_place))]
     fn told(
         &self,
         link: &LinkTx<R>,
-        wire_len: usize,
+        (wire_len, carried): (usize, crate::link::Carried),
         outcome: crate::link::LinkSendOutcome,
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
@@ -505,11 +510,11 @@ impl<R: SessionRuntime> TransportTx<R> {
         #[cfg(not(any(feature = "transport-stats", wz_room_let_go)))]
         let _ = given_up;
         #[cfg(feature = "transport-stats")]
-        if !given_up {
+        if !given_up && (outcome == crate::link::LinkSendOutcome::Sent || !carried.is_stop()) {
             self.count_wire(link, wire_len, outcome);
         }
         #[cfg(not(feature = "transport-stats"))]
-        let _ = wire_len;
+        let _ = (wire_len, carried);
         // R2423 (open-debt item 688) — a REFUSED write also has a LIVENESS
         // meaning, and until this round nothing read it. `WriterGone` is
         // produced by SEVEN production drivers — five tokio pipelines
@@ -1420,7 +1425,7 @@ impl<R: SessionRuntime> LinkTx<R> {
             counted
         });
         crate::link::NeverLeft {
-            messages,
+            messages: u32::try_from(messages).unwrap_or(u32::MAX),
             bytes,
             unacknowledged,
         }
@@ -3141,7 +3146,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             );
             (outcome, carried)
         };
-        let took = (self.tx).told(link, len, outcome, reliability, priority, self.group);
+        let sent = (len, carried);
+        let took = (self.tx).told(link, sent, outcome, reliability, priority, self.group);
         let took = Some(link.lost_unless(took, carried));
         #[cfg(feature = "carries-keep-alive-after-send")]
         Self::stamp_taken(link, took, leaves);

@@ -14518,6 +14518,9 @@ the multicast-transport capability joins no group and has only at-once.
 [policy.original_default]
 zenoh-pico = "at-once"
 
+[policy.basis]
+at-lease-end = "use: A program that watches the nodes of its group is told that one went where that node is heard no more, and not where its own link to the group went and came back within the node's lease."
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and

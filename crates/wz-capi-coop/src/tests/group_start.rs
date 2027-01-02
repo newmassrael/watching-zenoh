@@ -2866,9 +2866,7 @@ fn a_value_a_callback_puts_as_a_group_returns_goes_behind_the_tokens_its_node_ho
             {
                 let node: &WorldMember = &sessions[1];
                 let laid = node.holding_the_group_place_as_its_read(|| {
-                    std::thread::scope(|threads| {
-                        threads.spawn(|| put(node, VALUE, 0));
-                    });
+                    let _ = super::sim::as_another_thread(|| put(node, VALUE, 0));
                 });
                 assert!(laid.is_some(), "{case}");
             }

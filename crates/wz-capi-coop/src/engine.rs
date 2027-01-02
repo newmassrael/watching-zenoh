@@ -8903,7 +8903,7 @@ struct Fan<'s> {
     /// Where each face whose link refused the put past its wait is put ([`LegFate::Refused`]), for its
     /// passes to settle once they are over (`Session::lost_on`).
     #[cfg(all(feature = "push", wz_send_waits, wz_counts_refused))]
-    refused: Option<&'s mut DroppedOn>,
+    refused: Option<&'s mut room_wait::Unsettled>,
     /// The name each face's send is made under (`Session::chain_sender`), zero for none.
     #[cfg(wz_send_waits)]
     sender: u64,
@@ -19459,7 +19459,7 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 #[inline(never)]
 fn say_left_behind(left: wz_session_core::link::NeverLeft, closed: bool) {
     let left = wz_session_core::link::CloseLeft {
-        never_left: left.messages,
+        never_left: left.messages.into(),
         of: "messages",
         bytes: left.bytes,
         session_closed: closed,
@@ -26593,7 +26593,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut held = Some(held);
         let mut outcome = Ok(0);
         #[cfg(all(feature = "push", wz_send_waits, wz_counts_refused))]
-        let mut refused = DroppedOn::none(to.as_of());
+        let mut refused = room_wait::Unsettled::none(to.as_of());
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let _send = match held.take() {
                 Some(send) => send,
@@ -26653,7 +26653,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         );
         #[cfg(all(feature = "push", wz_send_waits, wz_counts_refused))]
-        self.lost_on(wait, &refused);
+        self.lost_on(wait, refused.faces());
         sent
     }
 
@@ -37152,6 +37152,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             unread_key_dropped: engine.unread_key_dropped,
             frames_missed: engine.frames_missed,
             frames_refused: engine.frames_refused,
+            bytes_unacknowledged: engine.transport.links.bytes_unacknowledged(),
             ..wz_capi_port::SessionCounts::NONE_KEPT
         };
         #[cfg(feature = "transport-stats")]

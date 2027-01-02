@@ -386,10 +386,10 @@ impl ReplyMarshal {
                 String::new(),
                 sample_payload,
                 sample_kind,
-                // R311y568 — [`SampleMeta`] rather than eight positional
+                // R311y568 — [`SampleOptionals`] rather than eight positional
                 // arguments. A reply is not a sample, so each field of its record
                 // is named here.
-                crate::sample::SampleMeta::default()
+                crate::sample::SampleOptionals::default()
                     // The reply's attachment rides its sample: it is carried on
                     // the Put reply's inner body, and dropping it here would
                     // make a foreign queryable's metadata invisible.
@@ -475,7 +475,7 @@ impl ReplyMarshal {
 /// R311y568 — a [`ReplyRef`]'s wire encoding pair as an [`EncodingHint`].
 ///
 /// `ReplyRef` holds `(id, schema)` because that is what the codec read;
-/// [`SampleMeta`](crate::sample::SampleMeta) and [`crate::encoding`] both speak
+/// [`SampleOptionals`](crate::sample::SampleOptionals) and [`crate::encoding`] both speak
 /// [`EncodingHint`]. One conversion, used by both the Put and the Err arm, so the
 /// two cannot decode the same wire pair differently.
 fn encoding_hint_from_wire(
