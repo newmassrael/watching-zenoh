@@ -7376,6 +7376,16 @@
 "wz-capi-coop:tests::world_group:::9b8776dc multicast-beside-unicast" = ""
 "wz-capi-coop:tests::world_group:::9b8776dc query" = ""
 "wz-capi-coop:tests::world_group:::9b8776dc ticker" = ""
+"wz-capi-coop:tests::world_group:::caa03af3" = "wz-capi-coop|hook|tests::world_group::|"
+"wz-capi-coop:tests::world_group:::caa03af3 -default" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 app-transport" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 group-key-form" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 push" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 query" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 queryable" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 std" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 threads" = ""
 
 # A group of a session whose driven read has owners (`read-team`, `driven-reader`), given to one that
 # is woken for it.
