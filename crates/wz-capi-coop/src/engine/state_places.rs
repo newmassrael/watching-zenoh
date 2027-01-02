@@ -4,17 +4,33 @@
 //! The values a session whose shape the build fixes owns in its state and its tasks reach by
 //! handles that count nothing, laid out as fields of the session's region
 //! (`crate::region::StateRegion`) instead of placed in its arena: the planes of its queryables and
-//! of its faces' watchers, the program's declaration watches, the places of its faces' waits for
-//! room and the rows of its plain tables. Each
+//! of its faces' watchers, the program's declaration watches, the place of its one face's waits for
+//! room (those of faces that come and go are a row of the arena, `ArenaPlan::lay_face_rows`) and the
+//! rows of its plain tables. Each
 //! lies in a `MaybeUninit` field, which the region's drop does not drop: the
 //! `Placed` owner written there does, wherever the session holds it, so each value is let go in
 //! the order the session lets its owner go, as one the arena held was.
 
 use core::marker::PhantomData;
+#[cfg(any(
+    not(wz_face_spans),
+    feature = "queryable",
+    feature = "connectivity",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 use core::mem::MaybeUninit;
+#[cfg(any(
+    not(wz_face_spans),
+    feature = "queryable",
+    feature = "connectivity",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 use core::ptr::{addr_of_mut, NonNull};
 use wz_capi_port::EngineCallbacks;
 
+#[cfg(not(wz_face_spans))]
 use wz_session_core::bounded::BoundedVec;
 use wz_session_core::bounded::ZeroEmpty;
 #[cfg(wz_state_planes)]
@@ -27,11 +43,13 @@ use wz_session_core::placed::Placed;
 use super::decl_watch::DeclWatches;
 #[cfg(feature = "queryable")]
 use super::query;
+#[cfg(not(wz_face_spans))]
 use super::registry::FACE_SETS;
 #[cfg(feature = "connectivity")]
 use super::FacePlane;
 #[cfg(feature = "queryable")]
 use super::QueryPlane;
+#[cfg(not(wz_face_spans))]
 use super::{RoomPlace, RoomPlaces};
 #[cfg(feature = "queryable")]
 use crate::StatePolicy;
@@ -55,9 +73,9 @@ pub(super) struct PlacedTables {
 
 /// The places of a session's region its state's own values are written in: see the module
 /// documentation. `Rec` is the engine's record of each face. Laid out as declared (`repr(C)`), what
-/// the open writes whole first, then what it leaves unwritten and the build's limits size: the places
-/// of the faces' rooms and the plain tables' rows. A field the open writes after one of those would lie
-/// on a page of its own.
+/// the open writes whole first, then what it leaves unwritten: the place of the face's room and the
+/// plain tables' rows, which the build's limits size. A field the open writes after those would lie on a
+/// page of its own.
 #[repr(C)]
 pub(crate) struct StatePlaces<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> {
     /// A form that lends no link the registry keeps nothing of the record.
@@ -74,8 +92,9 @@ pub(crate) struct StatePlaces<Rec: wz_session_core::peer_row::PeerParts, Abi: En
     ))]
     decl_watches: MaybeUninit<DeclWatches<Abi::DeclWatch>>,
     /// What the face holding each set names for a wait for its room, a place for each set the
-    /// region holds (`crate::engine::RoomPlaces`): as many as the build's faces, which the open
-    /// leaves unwritten, so past every field it writes.
+    /// region holds (`crate::engine::RoomPlaces`), which the open leaves unwritten, so past every
+    /// field it writes.
+    #[cfg(not(wz_face_spans))]
     room_places: [MaybeUninit<Option<RoomPlace>>; FACE_SETS],
     /// The rows of the session's plain tables, each table's at the build's bound: the queries the
     /// queryables' plane answers and the replies refused of them. Where the engine's own tables' rows
@@ -113,7 +132,13 @@ unsafe fn value_at<T>(field: *mut MaybeUninit<T>) -> NonNull<T> {
 impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StatePlaces<Rec, Abi> {
     /// The bytes of the places the open writes, ahead of those it leaves unwritten.
     #[cfg(all(test, feature = "std", wz_rows_apart))]
-    pub(super) const WRITTEN: usize = core::mem::offset_of!(Self, room_places);
+    pub(super) const WRITTEN: usize = {
+        #[cfg(not(wz_face_spans))]
+        let bytes = core::mem::offset_of!(Self, room_places);
+        #[cfg(wz_face_spans)]
+        let bytes = core::mem::size_of::<Self>();
+        bytes
+    };
 
     /// The session's plain tables over the rows of their fields of the places at `at`, the queries
     /// held of `held_queries` rows, at most the region's.
@@ -146,6 +171,7 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StatePlace
     /// `at` points at the places of a region that nothing else reaches the rooms' field of, called
     /// once for it; the region neither moves nor is given back while what is placed there lives:
     /// the field is reached by the one table placed over it here.
+    #[cfg(not(wz_face_spans))]
     pub(super) unsafe fn rooms(at: NonNull<Self>, sets: usize) -> RoomPlaces {
         // SAFETY: the caller's contract; the field holds no value, and a field of a value at a
         // pointer that is not null is not null either.
@@ -228,15 +254,22 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StatePlace
     }
 }
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(
+    test,
+    feature = "std",
+    any(not(wz_face_spans), all(feature = "queryable", not(wz_rows_apart)))
+))]
 mod tests {
     use super::*;
+    #[cfg(not(wz_face_spans))]
     use crate::arena::{ArenaPlan, PlanShape};
+    #[cfg(not(wz_face_spans))]
     use wz_session_core::limits::SessionLimits;
 
     /// The table of the rooms' places placed over a region's places takes the sets asked, at most
     /// the sets the region holds, and lies in the places. Turned red by a field of fewer places
     /// than the sets the build's plan counts, or by a table placed anywhere but the places.
+    #[cfg(not(wz_face_spans))]
     #[test]
     fn the_rooms_places_take_the_regions_sets_at_most() {
         let plan = ArenaPlan::planned(

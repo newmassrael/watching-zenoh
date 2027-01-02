@@ -147,7 +147,14 @@ pub struct PskRef {
     pub identity_len: usize,
     #[cfg(feature = "psk-legacy-suite")]
     pub tls12: c_int,
+    /// What configures a session of the key ([`wz_tls_conf_psk`]), stated by what makes it.
+    pub configure: PskConfigure,
 }
+
+/// `struct wz_tls_psk`'s `configure`.
+#[cfg(feature = "psk")]
+pub type PskConfigure =
+    unsafe extern "C" fn(s: *mut Session, how: *const Opening, endpoint: c_int) -> c_int;
 
 /// `struct wz_tls_dtls_server`.
 #[cfg(feature = "dtls")]
@@ -284,4 +291,11 @@ locked_calls! {
         src: *const u8,
         slen: usize,
     ) -> c_int;
+}
+
+// Never called from Rust, so no lock of its own: a key holds its address for the C side, which
+// calls it while a session opens, under that call's lock.
+#[cfg(feature = "psk")]
+extern "C" {
+    pub fn wz_tls_conf_psk(s: *mut Session, how: *const Opening, endpoint: c_int) -> c_int;
 }

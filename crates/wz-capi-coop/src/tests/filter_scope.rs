@@ -1611,9 +1611,13 @@ mod groups {
     feature = "interest-answer"
 ))]
 mod declared_again {
+    use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{EntityRow, FilteredWrite, ListenerAsk, SubscriberSink};
+    use wz_session_core::limit_binding::Quota;
+    use wz_session_core::qos::Priority;
+    use wz_session_core::session_init_params::TxQueueConf;
     use wz_session_core::sink::SampleRef;
 
     use super::super::sim::HandedSession;
@@ -1630,6 +1634,17 @@ mod declared_again {
     /// Put once the publisher heard what the peer put behind the new declaration.
     const ONCE_TOLD: u8 = 3;
 
+    /// How many times the world is turned where it does not rest.
+    const TURNS: usize = 64;
+
+    /// The other subscriptions declared on a full link, whose declarations come to more than the
+    /// link's buffer holds, and the length of each one's key.
+    const FILLERS: usize = 4;
+    const FILLER_LEN: usize = 200;
+
+    /// The writes the full link is given one at a time.
+    const WRITES: usize = 8;
+
     /// Which of the two calls the program makes first.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum First {
@@ -1637,6 +1652,8 @@ mod declared_again {
         Retracts,
         /// The declaration, the retraction right behind it.
         Declares,
+        /// The declaration, then the retraction once the link took one more write.
+        DeclaresThenRoom,
     }
 
     fn host(last: u8) -> IpAddr {
@@ -1730,7 +1747,8 @@ mod declared_again {
                 sim.turns_to_rest();
                 subscribes(&one).1
             }
-            First::Declares => {
+            // No link is full here, so the room changes nothing.
+            First::Declares | First::DeclaresThenRoom => {
                 let again = subscribes(&one).1;
                 let _ = one.undeclare_entity(row);
                 again
@@ -1782,6 +1800,157 @@ mod declared_again {
                     heard,
                     "{scope:?}, the initial declarations ended: {ends}"
                 );
+            }
+        });
+    }
+
+    /// What the only subscriber of the key, or the one declared in its place, hears of the puts
+    /// made while its link takes what the program said one write at a time, and how many puts
+    /// were made, its two calls in the order `first` says. The link is full as the program
+    /// declares other keys and then replaces the subscriber, so its queue of one refuses what the
+    /// two calls say, which is owed. The publisher holds `quota` declarations of a peer where one
+    /// is stated.
+    fn heard_across_a_full_link(
+        seed: u64,
+        scope: WriteFilterScope,
+        ends: bool,
+        first: First,
+        quota: Option<usize>,
+    ) -> (Vec<u8>, u8) {
+        let sim = Sim::new(seed);
+        let policy = under(scope);
+        let client = super::super::client_config;
+        let listens = client().listen(vec![format!("tcp/{}:0", host(2))]);
+        let listens = match quota {
+            Some(quota) => listens.under(super::super::entity_tables::lowered(|limits| {
+                limits.select_max_remote_decls(Quota::at_most(quota))
+            })),
+            None => listens,
+        };
+        let publisher = peer(&sim, 2, listens, policy, ends);
+        let to = crate::tests::listened(&publisher)
+            .pop()
+            .expect("one port is bound");
+        let at: SocketAddr = to
+            .strip_prefix("tcp/")
+            .and_then(|at| at.parse().ok())
+            .expect("a tcp address");
+        // The subscriber's link queues one message and no more, and a message its link has no
+        // room for is given up on at once, the session kept.
+        let narrow = client().dial(vec![to]).with(|config| CoopConfig {
+            tx_queue: TxQueueConf {
+                sizes: [1; Priority::NUM],
+                batching: false,
+                wait_before_close_us: 1_000,
+                expiry_keeps_session: true,
+                ..config.tx_queue
+            },
+            ..config
+        });
+        let one = peer(&sim, 3, narrow, policy, ends);
+        sim.turns_until("the peer to be up", || publisher.faces_up() == 1);
+        let (row, old) = subscribes(&one);
+        let filter = publisher_filter(&publisher);
+        sim.turns_to_rest();
+        let mut puts = 0;
+        let mut put = || {
+            puts += 1;
+            let sent = publisher.publish_filtered(
+                filter,
+                &[puts],
+                FilteredWrite::Options(&PublishOptions::put()),
+            );
+            assert!(
+                matches!(sent, FilteredPut::Sent(Ok(_)) | FilteredPut::Suppressed),
+                "{sent:?}"
+            );
+            // The world does not rest while a link is full, so it is turned a fixed many times,
+            // more than carry everything the link has room for.
+            for _ in 0..TURNS {
+                sim.turn();
+            }
+        };
+        sim.withhold_room(at);
+        for filler in 0..FILLERS {
+            let key = format!("demo/filler/{filler}/{}", "f".repeat(FILLER_LEN));
+            let _ = one
+                .declare_entity_on_wire(
+                    &key,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                    ),
+                )
+                .expect("the subscriber is declared");
+        }
+        let again = match first {
+            First::Declares => {
+                let again = subscribes(&one).1;
+                let _ = one.undeclare_entity(row);
+                again
+            }
+            First::DeclaresThenRoom => {
+                let again = subscribes(&one).1;
+                super::super::sim::room_for_one_write(at);
+                for _ in 0..TURNS {
+                    sim.turn();
+                }
+                let _ = one.undeclare_entity(row);
+                again
+            }
+            First::Retracts => {
+                let _ = one.undeclare_entity(row);
+                subscribes(&one).1
+            }
+        };
+        put();
+        for _ in 0..WRITES {
+            super::super::sim::room_for_one_write(at);
+            put();
+        }
+        sim.give_room(at);
+        sim.turns_to_rest();
+        put();
+        let mut heard = old.lock().unwrap().clone();
+        heard.extend_from_slice(&again.lock().unwrap());
+        heard.sort_unstable();
+        heard.dedup();
+        (heard, puts)
+    }
+
+    /// A program that replaces its only subscriber while its link is full misses nothing made once
+    /// both calls returned, whichever it made first: the retraction does not reach the peer ahead
+    /// of the declaration that stands in its place. Nor at a peer that has room for no more
+    /// declarations than it holds, which misses the one told ahead and holds nothing back.
+    #[test]
+    fn a_retraction_does_not_overtake_the_declaration_that_replaces_it() {
+        // A build whose domain is one value states no lower quota.
+        let full = FILLERS + 1;
+        let lowers = wz_session_core::limits::SessionLimits::defaults()
+            .select_max_remote_decls(Quota::at_most(full))
+            .is_ok();
+        each_seed(|seed| {
+            for scope in [
+                WriteFilterScope::Link,
+                WriteFilterScope::PeerTold,
+                WriteFilterScope::Session,
+            ] {
+                for (ends, first, quota) in [true, false].into_iter().flat_map(|ends| {
+                    [First::Retracts, First::Declares, First::DeclaresThenRoom]
+                        .into_iter()
+                        .flat_map(move |first| {
+                            [None, lowers.then_some(full)].map(|quota| (ends, first, quota))
+                        })
+                }) {
+                    let (heard, puts) = heard_across_a_full_link(seed, scope, ends, first, quota);
+                    assert_eq!(
+                        heard,
+                        (1..=puts).collect::<Vec<u8>>(),
+                        "{scope:?}, ends {ends}, {first:?}, quota {quota:?}"
+                    );
+                }
             }
         });
     }

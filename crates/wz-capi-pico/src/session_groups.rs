@@ -202,15 +202,38 @@ impl GroupRow {
 
 /// The rows a layer of a config states, in the order they were first stated: at most
 /// [`GROUP_ROWS`], a named row replaced in place by a later row of its name.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct StatedGroups {
     rows: Vec<GroupRow>,
+    /// What admits the rows at an open, none where no row was ever held. [`Self::state`] alone
+    /// writes it, so every door that states a row states it, and a program that calls no such door
+    /// refers to no body of the admission.
+    admit: Option<AdmitGroups>,
 }
+
+/// What judges the group rows a config states and hands them to the open ([`admit_rows`]).
+pub(crate) type AdmitGroups = fn(
+    &ConfigState,
+    Option<&str>,
+    &wz_session_core::limits::SessionLimits,
+) -> Result<Vec<SessionGroup>, ZResult>;
+
+// The rows alone: the pointer follows from them.
+impl PartialEq for StatedGroups {
+    fn eq(&self, other: &Self) -> bool {
+        self.rows == other.rows
+    }
+}
+
+impl Eq for StatedGroups {}
 
 impl StatedGroups {
     /// No row.
     #[cfg(feature = "config-document")]
-    pub(crate) const NONE: Self = Self { rows: Vec::new() };
+    pub(crate) const NONE: Self = Self {
+        rows: Vec::new(),
+        admit: None,
+    };
 
     /// These rows again, or `None` where the heap has no room for them.
     pub(crate) fn try_copy(&self) -> Option<Self> {
@@ -223,7 +246,10 @@ impl StatedGroups {
                 options: row.options,
             });
         }
-        Some(Self { rows })
+        Some(Self {
+            rows,
+            admit: self.admit,
+        })
     }
 
     /// Hold `row`: in place of the row of its name, keeping that row's place, or after the rows
@@ -243,6 +269,7 @@ impl StatedGroups {
             .try_reserve(1)
             .map_err(|_| Z_ERR_CONFIG_FAILED_INSERT)?;
         self.rows.push(row);
+        self.admit = Some(admit_rows);
         Ok(())
     }
 
@@ -418,13 +445,45 @@ fn composed<'c>(
         )
 }
 
-/// Whether `cfg` has a row for [`admit_at_open`] to judge: a config whose tables state something else
-/// joins no group of a row, and its open asks nothing more of them.
+/// What admits the rows of `cfg` ([`admit_rows`]), none where it states no row: a config whose
+/// tables state something else joins no group of a row, and its open asks nothing more of them.
 #[inline(always)]
-pub(crate) fn states_a_row(cfg: &ConfigState) -> bool {
-    !(door_rows(cfg).is_empty()
-        && cfg.policies.document_groups().is_empty()
-        && listed_rows(cfg).is_empty())
+pub(crate) fn admission(cfg: &ConfigState) -> Option<AdmitGroups> {
+    cfg.beside()
+        .and_then(|beside| beside.groups.admit)
+        .or_else(|| cfg.policies.document_groups_admission())
+        .or_else(|| listed_admission(cfg))
+}
+
+/// The admission the groups of the listen list state.
+#[cfg(feature = "config-document")]
+fn listed_admission(cfg: &ConfigState) -> Option<AdmitGroups> {
+    cfg.beside().and_then(|beside| beside.listed_groups.admit)
+}
+
+/// None: only a document lists several.
+#[cfg(not(feature = "config-document"))]
+fn listed_admission(_cfg: &ConfigState) -> Option<AdmitGroups> {
+    None
+}
+
+impl StatedGroups {
+    /// What admits these rows, none where none is held.
+    #[cfg(feature = "config-document")]
+    pub(crate) fn admission(&self) -> Option<AdmitGroups> {
+        self.admit
+    }
+}
+
+/// [`admit_at_open`] of the rows of `cfg`, each over the carrier its statement names.
+fn admit_rows(
+    cfg: &ConfigState,
+    listened: Option<&str>,
+    limits: &wz_session_core::limits::SessionLimits,
+) -> Result<Vec<SessionGroup>, ZResult> {
+    admit_at_open(cfg, listened, limits, |endpoint| {
+        rides_program(cfg, endpoint)
+    })
 }
 
 /// The groups a session opened from `cfg` joins beyond `listened`, the group its listen key names,
@@ -579,7 +638,7 @@ mod tests {
         limits: &SessionLimits,
     ) -> Result<Vec<String>, ZResult> {
         let admitted = admit_at_open(cfg, key, limits, |_| false);
-        if !states_a_row(cfg) {
+        if admission(cfg).is_none() {
             assert_eq!(admitted.as_ref().map(Vec::len).ok(), Some(0), "no row");
         }
         admitted.map(|groups| groups.into_iter().map(|group| group.endpoint).collect())
@@ -953,6 +1012,37 @@ mod tests {
                 Err(Z_ERR_CONFIG_INVALID_VALUE)
             );
         }
+    }
+
+    /// Every way a row enters a config states what admits it, and a config with no row states
+    /// none: the door of one group, a copy of the config, and the rows of a replaced name. A
+    /// document's and a table's rows enter through [`StatedGroups::state`] too, which the tests
+    /// of the table read. Turned red by a row held with no admission, or an admission stated where
+    /// no row is.
+    #[test]
+    fn a_row_states_what_admits_it() {
+        let mut stated = ConfigState::default();
+        assert!(admission(&stated).is_none());
+        assert_eq!(group(&mut stated, Some(c"one"), &group_at(1), None), Z_OK);
+        assert!(admission(&stated).is_some());
+        assert_eq!(group(&mut stated, Some(c"one"), &group_at(2), None), Z_OK);
+        let mut held = StatedGroups::default();
+        assert!(held.admit.is_none());
+        let endpoint = group_at(3);
+        let row = GroupRow::judged(
+            None,
+            endpoint.to_str().expect("ASCII"),
+            GroupOptions::default(),
+        )
+        .expect("a group");
+        held.state(row).expect("room");
+        assert!(held.try_copy().expect("room").admit.is_some());
+        let mut refused = ConfigState::default();
+        assert_eq!(
+            group(&mut refused, None, c"tcp/192.0.2.1:7447", None),
+            Z_EINVAL
+        );
+        assert!(admission(&refused).is_none());
     }
 
     /// A loopback stated for a group that rides the program's transport is refused with

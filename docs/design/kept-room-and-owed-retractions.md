@@ -30,9 +30,16 @@ What a face is owed is read off this state, not kept as copies of messages: a de
 stands and was not told to the face, and a retraction of a row that went while the face was told
 it, the told set less what stands. One reading gives the order
 (`SessionTables::next_owed`): the retractions first, in the order the rows went, then the
-declarations in the tables' order. So a key declared again after a retraction is told under its
-new id after the old id's retraction, and an entity's retraction goes before that of the key
+declarations in the tables' order, and an entity's retraction goes before that of the key
 expression its going let go of.
+
+One declaration goes ahead of a retraction (`replacement_owed`): that of a subscriber or a
+queryable, whichever the gone one is, which stands on a key meeting its, is not yet told to the
+face, and that of its key expression. A peer told the retraction alone holds none while the
+declaration is on its way, and its write filter drops what it puts meanwhile, whichever of the two
+calls the program made first. A peer with no room for both misses the one told ahead, and a table
+that misses a declaration holds nothing back. A token's table that misses one tells no one of it,
+so a token's retraction goes first.
 
 ## 2. A change marks; one writer writes
 

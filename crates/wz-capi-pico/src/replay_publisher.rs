@@ -186,8 +186,9 @@ pub struct zext_replay_publisher_counts_t {
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// Frames recorded.
     pub recorded: u64,
-    /// Event frames held for a link and given up, once for each such link, and once for one held for every
-    /// link: the storage had no place for one more, or the link was gone or refused it.
+    /// Event frames held for a link and given up, once for each such link: the storage had no place for one
+    /// more, or the link was gone or refused it. One held for every link counts for each link it was to go
+    /// to as it was put that is owed it behind no answer of its own.
     pub deferred_overwritten: u64,
     /// Periodic frames held for a link that did not go there, counted as an event's: replaced by a later
     /// one, or as those.
@@ -961,6 +962,19 @@ impl Shared {
             }) => Err(refused(error, Some(Cut { transfer, sent }))),
             Err(SplitError::Refused(_)) => Err(refused(Z_EINVAL, None)),
         }
+    }
+
+    /// To how many links a put of the publisher would go, the links a lane passes over from the number
+    /// `as_of` on not among them: none once its session is gone.
+    fn reaches(&self, as_of: u32) -> u32 {
+        // SAFETY: the program keeps its publisher declared while the cache lives (the module doc).
+        let handle = unsafe { crate::write_filter::filtered_at(addr_of!(self.publisher).cast()) };
+        let Some((engine, handle)) = handle.and_then(|handle| Some((handle.engine()?, handle)))
+        else {
+            return 0;
+        };
+        let left_by = wz_capi_port::LeftPut::of(addr_of!(self.publisher).cast(), as_of);
+        wz_capi_port::SessionApi::links_a_put_reaches(&*engine, handle.entity().id(), left_by)
     }
 
     /// Whether a send can go out in the shape the cache answers in: always under
@@ -2036,7 +2050,9 @@ pub unsafe extern "C" fn zext_replay_publisher_put(
         }
         let frame = bytes_arg(frame, len);
         let sent = match locked(&shared.cache).as_mut() {
-            Some(cache) => cache.send(instance, time_ms, frame, kind),
+            Some(cache) => cache.send(instance, time_ms, frame, kind, |as_of| {
+                shared.reaches(as_of)
+            }),
             None => return Z_ERR_NULL,
         };
         let sent = match sent {
@@ -3546,6 +3562,105 @@ mod tests {
             *ends.told.lock().expect("no test failed in it") =
                 Some(zext_interface_after_answer(query, ends.one_more.get()));
             ends.by.ends();
+        }
+
+        /// An event held for every link, because answers whose links cannot be told apart are under
+        /// way, is counted given up once for each link that has no answer of its own and will not get
+        /// it, as an event a link is owed by its own answer is.
+        #[test]
+        fn an_event_held_for_every_link_is_counted_once_for_each_link_that_missed_it() {
+            const LINKS: usize = 8;
+            const EVENTS: u8 = 6;
+            // SAFETY: handles of this frame, over sessions of the world's, let go of below.
+            unsafe {
+                let world = World::new();
+                Served::holds_sends(&world, ReplayReplyShape::FramePerSample);
+                let session = world.listening();
+                let peer = world.dialling();
+                let others: [Node; LINKS - 1] = core::array::from_fn(|_| world.dialling());
+                let served = Served::over(
+                    Arc::clone(&world),
+                    session,
+                    peer,
+                    ReplayReplyShape::FramePerSample,
+                    2,
+                    1,
+                );
+                let heards: [Box<Heard>; LINKS - 1] = core::array::from_fn(|_| Box::default());
+                let key = view(KEY);
+                let mut subscribers = Vec::new();
+                for (node, heard) in others.iter().zip(&heards) {
+                    let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+                    let context = core::ptr::from_ref(&**heard).cast_mut().cast();
+                    assert_eq!(
+                        z_closure_sample(&mut closure, Some(on_sample), None, context),
+                        Z_OK
+                    );
+                    let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+                    assert_eq!(
+                        z_declare_subscriber(
+                            z_session_loan(node.place()),
+                            &mut subscriber,
+                            z_view_keyexpr_loan(&key),
+                            z_closure_sample_move(&mut closure),
+                            core::ptr::null(),
+                        ),
+                        Z_OK
+                    );
+                    subscribers.push(subscriber);
+                }
+                world.turns_to_rest();
+                let nodes: Vec<&Node> = core::iter::once(&served.peer).chain(&others).collect();
+                // Each link asks and stops reading, so no answer ends while the events are put.
+                let gets: Vec<Arc<Get>> = nodes
+                    .iter()
+                    .map(|node| served.asks_from(node, ASKED))
+                    .collect();
+                for node in &nodes {
+                    world.stop_reading(node, 0);
+                }
+                for _ in 0..200 {
+                    world.turn();
+                }
+                for event in 0..EVENTS {
+                    let frame = [b'e', event];
+                    assert_eq!(
+                        zext_replay_publisher_put(
+                            served.loan(),
+                            0,
+                            world.now_ms(),
+                            frame.as_ptr(),
+                            frame.len(),
+                            ZEXT_REPLAY_SEND_EVENT,
+                            core::ptr::null_mut(),
+                        ),
+                        Z_OK
+                    );
+                }
+                world.read_again();
+                world.turns_until("the answers to end", || {
+                    served.ended.load(Ordering::Relaxed) == gets.len()
+                });
+                world.turns_to_rest();
+                let missed: Vec<usize> = core::iter::once(&served.heard)
+                    .chain(&heards)
+                    .map(|heard| {
+                        let heard = heard.lock().expect("no test failed in it");
+                        (0..EVENTS)
+                            .filter(|&event| !heard.iter().any(|of| of[..] == [b'e', event]))
+                            .count()
+                    })
+                    .collect();
+                assert_eq!(
+                    served.given_up(),
+                    [missed.iter().sum::<usize>() as u64, 0],
+                    "missed by each link: {missed:?}"
+                );
+                for mut subscriber in subscribers {
+                    z_subscriber_drop(z_subscriber_move(&mut subscriber));
+                }
+                served.end();
+            }
         }
 
         /// What was held for every link while a query was answered reaches a link with no room, though the

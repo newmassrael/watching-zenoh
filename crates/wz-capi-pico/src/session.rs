@@ -1552,6 +1552,20 @@ pub unsafe extern "C" fn z_open(
     config: *mut z_moved_config_t,
     options: *const z_open_options_t,
 ) -> ZResult {
+    // Every behaviour: pico's open names none of them.
+    crate::config::ConfigState::state_every(config);
+    open_stated(zs, config, options)
+}
+
+/// [`z_open`] of a config that already states what its open carries (`crate::carried`).
+///
+/// # Safety
+/// As [`z_open`]'s.
+pub(crate) unsafe fn open_stated(
+    zs: *mut z_owned_session_t,
+    config: *mut z_moved_config_t,
+    options: *const z_open_options_t,
+) -> ZResult {
     guarded(|| {
         let _told = crate::ffi::HandsOn;
         match taken_config(zs, config) {
@@ -1897,6 +1911,9 @@ pub(crate) struct JudgedOpen<'t, 'cfg> {
     /// The behaviours the session is opened without (`crate::behaviours`).
     #[cfg(feature = "open-named")]
     unnamed: u32,
+    /// What carries out the behaviours the open states (`crate::carried`).
+    #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+    carried: crate::carried::Carried,
     /// The share of each listen address stated, whether the open kept it or not.
     #[cfg(feature = "listen-set")]
     listen_shares: &'t wz_session_core::listen_shares::ListenShares,
@@ -1975,6 +1992,8 @@ impl<'t, 'cfg> JudgedOpen<'t, 'cfg> {
             peer_slots: cfg.peer_slots,
             #[cfg(feature = "open-named")]
             unnamed: cfg.unnamed,
+            #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+            carried: cfg.carried,
             #[cfg(feature = "listen-set")]
             listen_shares: &cfg.listen_shares,
             #[cfg(feature = "link-settings")]
@@ -2635,17 +2654,11 @@ fn read_asked<'cfg>(
     // The groups the config's rows join beside the group the keys name, judged against it and the
     // session's limits (`crate::session_groups`).
     #[cfg(feature = "session-groups")]
-    if let Some(tables) = reading
-        .tables
-        .as_mut()
-        .filter(|_| crate::session_groups::states_a_row(cfg))
-    {
-        tables.groups = or_refuse!(
-            crate::session_groups::admit_at_open(cfg, reading.group, limits, |endpoint| {
-                crate::session_groups::rides_program(cfg, endpoint)
-            }),
-            OpenRefused::Groups
-        );
+    if let (Some(tables), Some(admit)) = (
+        reading.tables.as_mut(),
+        crate::session_groups::admission(cfg),
+    ) {
+        tables.groups = or_refuse!(admit(cfg, reading.group, limits), OpenRefused::Groups);
         // The rows' groups, as the keys' group above.
         #[cfg(all(feature = "os-host", feature = "multicast-transport"))]
         if let Some(code) = tables
@@ -8956,6 +8969,8 @@ unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
                 feature = "link-dtls"
             ))]
             tls: &reading.tls,
+            #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+            carried: judged.carried,
             #[cfg(feature = "transport-link-quic")]
             quic,
             policy,
@@ -9294,6 +9309,10 @@ struct LinkSources<'a> {
         feature = "link-dtls"
     ))]
     tls: &'a wz_platform::tls_material::SessionTls,
+    /// What carries out the behaviours the open states (`crate::carried`), which the secure
+    /// channels are made with.
+    #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+    carried: crate::carried::Carried,
     /// The TLS the `quic/` links run under.
     // Behind a pointer: rustls' configs of the two roles are longer than all else the parts hold, which
     // lie in the open's room (`OpenRoom::MOST`).
@@ -9460,6 +9479,7 @@ impl LinkSources<'_> {
         wz_capi_coop::tls::HostTls::<crate::coop_host::TcpDial, SessionClockOf>::from_session_in(
             crate::coop_host::tcp_dial(self.policy),
             self.tls,
+            self.carried.pre_shared_keys,
             self.limits.pico_accept_timeout_ms() as u64,
             clock,
             // SAFETY: a field of the caller's place, which nothing else reaches.
@@ -9471,7 +9491,8 @@ impl LinkSources<'_> {
         // is let go of where it lies.
         #[cfg(feature = "link-dtls")]
         {
-            let dtls = crate::coop_host::dtls(self.tls, clock).map_err(|refused| {
+            let calls = self.carried.dtls;
+            let dtls = crate::coop_host::dtls(self.tls, clock, calls).map_err(|refused| {
                 // SAFETY: written whole above, reached by nothing else, and read by nothing after.
                 unsafe { (*core::ptr::addr_of_mut!((*at).tls)).assume_init_drop() };
                 material_refused(refused.is_out_of_memory(), refused)
@@ -9621,6 +9642,8 @@ fn session_links(
             feature = "link-dtls"
         ))]
             tls: _,
+        #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+            carried: _,
         #[cfg(feature = "transport-link-quic")]
         quic,
         policy,
@@ -10097,6 +10120,8 @@ mod host_channel_tests {
         let sources = LinkSources {
             limits: &limits,
             tls,
+            #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+            carried: crate::carried::Carried::every(),
             #[cfg(feature = "transport-link-quic")]
             quic: Box::new(
                 wz_capi_coop::quic::quic_tls(&CapiTlsConfig::default())

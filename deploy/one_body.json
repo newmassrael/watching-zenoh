@@ -26,7 +26,7 @@
           "why": "the session's lock released in its hold's out-of-line drop, a build of threads with a listener or a group (de3e25d85d)"
         },
         {
-          "helper": "<wz_session_core::periodic_jobs::PeriodicJobs>::next_due_ms",
+          "helper": "<wz_session_core::periodic_jobs::JobTable>::next_due_ms",
           "count": 1,
           "why": "the periodic jobs' next due weighed in one body (644fdd8fee), the job table held by the session core (cf23bb3e6a)"
         },

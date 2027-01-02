@@ -1,0 +1,15 @@
+title = "an open states what it runs: a dtls/ session and port are made through pointers (part)"
+design = "docs/design/stated-behaviours.md"
+section = "3"
+status = "branch"
+branch = "size-d6-stated-secure"
+change = "I0f2319bada5e4fe2f2cafb6c27e4b5c95bfbe3fa"
+families = ["open-close"]
+cases = ["*"]
+owner = "size-030"
+# Only a static program that takes zext_open_named without dial-dtls and listen-dtls links less;
+# every other open states both. No image of the gate takes the named open, so no cell moves.
+# The socket types, the placing of a dial's link and the listener stay linked. Closed here: taking
+# them out needs a socket type that calls through a table, which grows every z_open program and
+# costs an indirect call a datagram on dtls/ links, and no cell of the gate moves for it.
+deletes = ["HostDtls::dial making a session directly", "HostDtls::listen making a port directly"]

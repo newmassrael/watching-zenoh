@@ -41,12 +41,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &PutOn<'_>,
         reached: &mut DroppedOn,
     ) -> bool {
-        put.restates() && self.beat_goes_to(core, reached)
+        put.restates() && self.goes_by_job(core, reached)
+    }
+
+    /// [`Self::beat_goes_to`], by the table of the session's jobs: nothing is left out where no job
+    /// started.
+    #[inline(always)]
+    fn goes_by_job(&self, core: &EngineState<L, C, Abi>, reached: &mut DroppedOn) -> bool {
+        self.jobs_stated()
+            .is_some_and(|jobs| (jobs.goes_to)(self, core, reached))
     }
 
     #[cold]
     #[inline(never)]
-    fn beat_goes_to(&self, core: &EngineState<L, C, Abi>, reached: &mut DroppedOn) -> bool {
+    pub(in crate::engine) fn beat_goes_to(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        reached: &mut DroppedOn,
+    ) -> bool {
         let jobs = &core.engine.tickers;
         let me = seat::this_thread();
         if !jobs.runs_on(me) {
@@ -91,9 +103,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// owes each its word, so what it is told is what the links took. Those of `short` it owes none, a
     /// group among them, whose put goes on as any other does. With nothing of the session held.
     #[cfg(not(wz_one_link))]
+    #[inline(always)]
+    pub(in crate::engine) fn beat_fell_short(&self, short: &DroppedOn) -> DroppedOn {
+        match self.jobs_stated() {
+            Some(jobs) => (jobs.fell_short)(self, short),
+            // A session that started no job owes none of them a word.
+            None => *short,
+        }
+    }
+
+    /// [`Self::beat_fell_short`] of a session that started a job.
+    #[cfg(not(wz_one_link))]
     #[cold]
     #[inline(never)]
-    pub(in crate::engine) fn beat_fell_short(&self, short: &DroppedOn) -> DroppedOn {
+    pub(in crate::engine) fn owe_the_short(&self, short: &DroppedOn) -> DroppedOn {
         let mut left = DroppedOn::none(short.as_of());
         let Some(core) = self.live() else {
             return left;
@@ -130,7 +153,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut reached = DroppedOn::none(0);
         reached.insert(0);
         self.live()
-            .is_some_and(|core| self.beat_goes_to(&core.0, &mut reached))
+            .is_some_and(|core| self.goes_by_job(&core.0, &mut reached))
     }
 
     /// The faces up that `put` goes to where a periodic job's run makes it and passes any over, asked
@@ -142,7 +165,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let mut faces = self.linked_faces();
         self.live()
-            .is_some_and(|core| self.beat_goes_to(&core.0, &mut faces))
+            .is_some_and(|core| self.goes_by_job(&core.0, &mut faces))
             .then_some(faces)
     }
 
@@ -155,7 +178,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut made: FilteredPut,
     ) -> FilteredPut {
         if self.owes_beats() {
-            self.tell_a_pass(put, &mut made);
+            if let Some(jobs) = self.jobs_stated() {
+                (jobs.tell)(self, put, &mut made);
+            }
         }
         made
     }
@@ -164,7 +189,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line: no put of a session that owes none carries it in its door.
     #[cold]
     #[inline(never)]
-    fn tell_a_pass(&self, put: &PutOn<'_>, made: &mut FilteredPut) {
+    pub(in crate::engine) fn tell_a_pass(&self, put: &PutOn<'_>, made: &mut FilteredPut) {
         if put.restates() && matches!(made, FilteredPut::Sent(Ok(_))) && self.passed_over_here() {
             *made = FilteredPut::Sent(Err(FanoutError::NoRoom));
         }
@@ -211,9 +236,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What the look at `face`, whose mark the reader took, comes to for the jobs that owe it: the one
     /// whose turn it is comes due where its link owes its stack nothing now, and none owes a link that
     /// went (`Self::look_for_beats`). One that owes still is looked at again once it has room.
+    #[inline(always)]
+    pub(super) fn look_at_owed_beat(&self, at: usize, face: &DirectFace<L, C, Abi>) {
+        if let Some(jobs) = self.jobs_stated() {
+            (jobs.look_owed)(self, at, face);
+        }
+    }
+
+    /// [`Self::look_at_owed_beat`] of a session that started a job.
     #[cold]
     #[inline(never)]
-    pub(super) fn look_at_owed_beat(&self, at: usize, face: &DirectFace<L, C, Abi>) {
+    pub(in crate::engine) fn pay_owed_beat(&self, at: usize, face: &DirectFace<L, C, Abi>) {
         let facts = face.site.facts();
         if !facts.read().established {
             self.look_for_beats(at, None);
