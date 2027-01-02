@@ -319,6 +319,9 @@ fn a_subscriber_on_a_verbatim_key_no_ask_was_for_stays_known() {
 /// answer, and where the session holds one on a verbatim key, which the answer leaves out, all of them
 /// unasked too. The CONTROL is a session that holds none, which says nothing unasked. Turned red by a node
 /// held to have asked for all whatever the session holds, or for nothing (`replay::tells_a_verbatim`).
+///
+/// A build without `interest-answer` tells a member met nothing unasked, as zenoh-pico pushes none to a
+/// peer of a group: the ask is answered, and no more is said.
 #[test]
 fn a_node_that_asks_as_it_joins_is_told_the_verbatim_keys_too() {
     use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
@@ -370,9 +373,10 @@ fn a_node_that_asks_as_it_joins_is_told_the_verbatim_keys_too() {
             unasked.sort_unstable();
             unasked.dedup();
             let own = unasked.iter().any(|key| key == "lab/@own/one");
+            let told_unasked = cfg!(feature = "interest-answer") && verbatim;
             assert_eq!(
                 (own, unasked.is_empty()),
-                (verbatim, !verbatim),
+                (told_unasked, !told_unasked),
                 "{unasked:?}, {case}"
             );
             close(&[&session]);
