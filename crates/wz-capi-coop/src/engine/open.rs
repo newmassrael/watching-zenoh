@@ -96,9 +96,9 @@ pub(in crate::engine) struct KeepAsks<'a> {
     /// The policy the faces' and the dial role's Routers are made under.
     #[cfg(all(not(feature = "grow-with-peers"), feature = "reassembly-router"))]
     pub(in crate::engine) policy: &'a SessionPolicy,
-    /// The keys the groups' members hash under.
+    /// What the open drew for the groups.
     #[cfg(feature = "group")]
-    pub(in crate::engine) member_keys: group::MemberKeys,
+    pub(in crate::engine) groups_drawn: group::GroupsDrawn,
     /// The statements of the links, each group's read beside its endpoint.
     #[cfg(all(feature = "group", feature = "link-settings"))]
     pub(in crate::engine) statements: &'a wz_session_core::link_settings::RowStatements,

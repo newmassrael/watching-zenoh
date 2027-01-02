@@ -9295,6 +9295,14 @@ mod group_start;
     feature = "multicast-beside-unicast"
 ))]
 mod group_word;
+// The one ask a session makes about the first token of a node.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast"
+))]
+mod group_first_token;
 // A node that starts again as the lease of its address of before ends.
 #[cfg(all(
     feature = "group",
@@ -9507,13 +9515,23 @@ mod atomic_tx;
 ))]
 #[cfg(feature = "push")]
 mod put_targets;
-// A droppable put beside a send of another thread on the same link, on forms whose sends wait for
-// room with no place and no send lock held, their orders searched by the model checker.
+// A droppable put beside a send of another thread on the same link, their orders searched by the
+// model checker: on forms whose sends wait for room with no place and no send lock held, and, where
+// a put waits behind such a wait (`tx-held-wait`), on those whose sends wait with that lock, or the
+// session's one lock, held.
 #[cfg(all(
     debug_assertions,
-    any(all(wz_place_turns, not(wz_put_marks), wz_face_places), wz_lock_turns),
-    wz_drops_whole,
-    wz_behind_waiters,
+    any(
+        all(
+            any(all(wz_place_turns, wz_face_places), wz_lock_turns),
+            wz_drops_whole,
+            wz_behind_waiters
+        ),
+        all(
+            wz_held_waits,
+            any(all(wz_lock_held_in_room_wait, wz_in_place), wz_one_lock)
+        )
+    ),
     feature = "listen",
     feature = "local-queryable",
     feature = "model",

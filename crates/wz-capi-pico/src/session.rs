@@ -130,7 +130,7 @@ pub(crate) fn is_group_endpoint(endpoint: &str) -> bool {
 // Out of line: it reads the endpoint and its config span into values of its own, which the open that
 // asks ([`open_config`]) would hold room for under every step after.
 #[inline(never)]
-fn listened_link(endpoint: &str) -> Option<UdpLink> {
+pub(crate) fn listened_link(endpoint: &str) -> Option<UdpLink> {
     #[cfg(all(feature = "raweth-transport", target_os = "linux"))]
     if endpoint.starts_with("reth/") {
         return Some(UdpLink::Group);
@@ -1423,28 +1423,32 @@ unsafe fn release_handle(val: *mut c_void) {
     };
     // The handle is dropped where it lies, in the engine's arena, so the engine is held past it.
     let engine = engine_held(handle).clone();
+    let time = handle.ext.time;
     SessionPlace::let_go(val as *mut SessionPlace);
-    let_go_at_close(&engine);
+    let_go_at_close(&engine, time);
     drop(engine);
 }
 
 /// Let go of the closures of the program's that end with the session of `engine`, closed or about to
 /// go: its connectivity listeners', which pico clears in `z_close` as a closed session delivers
 /// nothing, and its history clock, as it stamps no sample more. Each `drop(context)` runs here, or in
-/// the last call of its closure where one runs still.
+/// the last call of its closure where one runs still. The clock is reached through `time`, as the
+/// session's handle holds it, and not through the session's places: their lock may be in the hands of
+/// a thread that is stopped, which the engine's close did not wait for.
 // Out of line: the frame of a close, which lies under all the close sends, holds none of this.
 #[cfg_attr(any(feature = "connectivity", feature = "advanced"), inline(never))]
 #[cfg_attr(
     not(any(feature = "connectivity", feature = "advanced")),
     inline(always)
 )]
-fn let_go_at_close(#[allow(unused_variables)] engine: &EngineHold) {
+fn let_go_at_close(
+    #[allow(unused_variables)] engine: &EngineHold,
+    #[allow(unused_variables)] time: crate::session_value::TimeHold,
+) {
     #[cfg(feature = "connectivity")]
     EngineHold::as_ref(engine).close_face_watchers();
     #[cfg(feature = "advanced")]
-    if let Ok(value) = crate::session_value::SessionValue::of(engine) {
-        value.time().let_go_of_history_clock();
-    }
+    time.let_go_of_history_clock();
 }
 
 crate::abi::impl_type_facts!(
@@ -1854,6 +1858,9 @@ pub(crate) struct JudgedOpen<'t, 'cfg> {
     link_sets: core::cell::Cell<crate::link_table::LinkSets>,
     #[cfg(feature = "peer-slots")]
     peer_slots: &'static [wz_session_core::link_restriction::PeerSlotRow],
+    /// The behaviours the session is opened without (`crate::behaviours`).
+    #[cfg(feature = "open-named")]
+    unnamed: u32,
     /// The share of each listen address stated, whether the open kept it or not.
     #[cfg(feature = "listen-set")]
     listen_shares: &'t wz_session_core::listen_shares::ListenShares,
@@ -1930,6 +1937,8 @@ impl<'t, 'cfg> JudgedOpen<'t, 'cfg> {
             link_sets: core::cell::Cell::new(link_sets),
             #[cfg(feature = "peer-slots")]
             peer_slots: cfg.peer_slots,
+            #[cfg(feature = "open-named")]
+            unnamed: cfg.unnamed,
             #[cfg(feature = "listen-set")]
             listen_shares: &cfg.listen_shares,
             #[cfg(feature = "link-settings")]
@@ -3358,7 +3367,7 @@ impl SessionFlags {
 /// A flag of the open as pico reads it: none stated is `default`, and a stated one is `true` or
 /// `false` exactly (`vendor/zenoh-pico/src/utils/string.c` @
 /// `bool _z_str_parse_bool(const char *s, bool *out) {`).
-fn open_flag(stated: Option<&str>, default: bool) -> Result<bool, ZResult> {
+pub(crate) fn open_flag(stated: Option<&str>, default: bool) -> Result<bool, ZResult> {
     match stated {
         None => Ok(default),
         Some("true") => Ok(true),
@@ -8640,6 +8649,20 @@ unsafe fn prepare_stated<'a>(
 #[inline(never)]
 unsafe fn build_assembled(prepared: ValueWritten<'_, PreparedSession>, handle: &PicoSessionHandle) {
     ValueWritten::into_value(prepared).build_held(engine_held(handle));
+    // Before any link is opened, so no call of the program's is made of a session that has not
+    // been told.
+    #[cfg(all(
+        feature = "open-named",
+        any(
+            feature = "transfer-sender",
+            feature = "segment-sender",
+            feature = "publication-fallback"
+        )
+    ))]
+    // A session just made has no link that calls into the program, so its value is read.
+    if let Ok(value) = crate::session_value::SessionValue::of(engine_held(handle)) {
+        value.withhold(handle.ext.unnamed);
+    }
 }
 
 /// What the statement of an open ([`state_open`]) is made from, each value where the open keeps it,
@@ -9061,6 +9084,8 @@ unsafe fn assemble_stated<'a>(
                         reading.endpoints.listens.first().map(RowText::written),
                     ),
                     value: own.value,
+                    #[cfg(feature = "open-named")]
+                    unnamed: judged.unnamed,
                 },
                 #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
                 drive_thread.take(),
@@ -10763,7 +10788,7 @@ unsafe fn close_by(zs: *mut z_loaned_session_t, close: impl FnOnce(&HeldDrive) -
         if !close(&handle.drive) {
             return crate::result::ZEXT_ERR_CLOSE_PENDING;
         }
-        let_go_at_close(engine_held(handle));
+        let_go_at_close(engine_held(handle), handle.ext.time);
         Z_OK
     })
 }

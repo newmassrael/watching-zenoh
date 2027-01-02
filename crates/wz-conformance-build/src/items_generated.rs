@@ -86,6 +86,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("transmit-hold", &["core", "pico"]),
     ("open-declared", &["core", "pico"]),
     ("open-table", &["core", "pico"]),
+    ("open-named", &["core", "pico"]),
     ("close-keep-closing", &["core", "pico"]),
     ("link-peer", &["core", "pico"]),
     ("query-request-id", &["core", "pico"]),
@@ -1507,6 +1508,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["off", "on"],
         "on",
     ),
+    (
+        "token-end-on-link-loss",
+        "WZ_POLICY_TOKEN_END_ON_LINK_LOSS",
+        &["at-once", "at-lease-end"],
+        "at-lease-end",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
@@ -1587,6 +1594,7 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_INITIAL_PUSH_REMOTE", "zenoh-session-rules"),
     ("WZ_POLICY_KEEP_ALIVE_PACE", "keep-alive-after-send"),
     ("WZ_POLICY_LEASE_BESIDE_READ", "lease-beside-read"),
+    ("WZ_POLICY_TOKEN_END_ON_LINK_LOSS", "multicast-transport"),
 ];
 
 /// Each ABI and the original it stands in for, whose own value of a policy its sessions

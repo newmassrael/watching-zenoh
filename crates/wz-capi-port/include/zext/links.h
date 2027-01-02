@@ -797,18 +797,23 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * that dials or listens joins its rows beside those links, and does not
  * forward between its groups.
  *
- * A session that sends to a group from a port its endpoint names (#bind=), or
- * over a link of the program, begins there with one Close and its first Join in
- * one datagram, which ends what the members hold of a session before it at the
- * same address, so a node that starts again there is heard at once. A zenoh node
- * the Close does not reach drops what the session sends until its frames
- * outnumber those of the session before. A member that reads the Close late may
+ * A session that sends to a group from a port its endpoint names (#bind=, which
+ * a build with multicast-locator-keys reads), or over a link of the program,
+ * begins there with one Close and its first Join in one datagram, which ends
+ * what the members hold of a session before it at the same address, so a node
+ * that starts again there is heard at once. A zenoh node the Close does not
+ * reach drops what the session sends until its frames outnumber those of the
+ * session before. A member that reads the Close late may
  * hold it for the end of this session: it hears the session again within about as
  * long as the Close was late, up to 800 ms, by Joins said close together in the
- * first 1,550 ms, and its tokens are told gone and there again. A session whose
- * sending port the host chose, as of every other endpoint, sends neither: where
- * the host gives it the port of a session before by chance, a zenoh node drops
- * its first frames as if no Close had reached it.
+ * first 1,550 ms, and its tokens are told gone and there again. A node whose
+ * endpoint names no port needs neither and sends neither: it sends from a new
+ * port each time it starts, at which no member holds a session before. Where the
+ * host gives it the port of one by chance, a zenoh node drops its first frames
+ * as if no Close had reached it. A build without multicast-locator-keys reads
+ * none of #ttl=, #bind= and #dscp=: one that reads endpoints as zenoh-pico does
+ * passes each over, its z_open names it in the log, and its sessions send from a
+ * port of the host's.
  *
  * With the policy group-link-once on (config.h), a value a node says both on a
  * link and to a group is handed on once. A value that came while a callback of
@@ -832,15 +837,32 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * listens is stated by its zid in the config's document (zext/key-ids/holders,
  * zext_config_set_key_ids).
  *
+ * The policy token-end-on-link-loss (config.h) says when the liveliness
+ * subscribers of a session that lost its own link to a group are told that the
+ * group's nodes went. at-lease-end, the default: of each node as that node's
+ * lease is over, and of none that is heard again by then, once the session has
+ * joined the group again. at-once, zenoh-pico's: of every node as the link
+ * ends, and that it is there again as it is heard. That the link itself ended is
+ * told as it ends under both, by the transport and link events of each node
+ * that stood there, which a program that acts on the loss listens to. The
+ * tokens of a unicast link go as it ends whatever the policy says.
+ *
+ * A liveliness token of a group's node whose end was lost on the way is told gone
+ * once the node ends an answer without it, or with the node. A liveliness
+ * subscriber declared with history before the node's next message or JOIN,
+ * which shows the loss, is told that token as one that stands. A node that never
+ * named a token in an answer, as one made to a fixed list of ids may not, is not
+ * known to leave one out: such a token of it is told gone with the node alone.
+ *
  * A session keeps the tokens the members of its group declare. A member whose
  * first JOIN heard says that it sent nothing yet is read as one that has said
  * nothing and holds no token: the session makes no ask of its own for those that
  * stand there, and hears each as the member declares it. A node that begins again
  * is such a member.
  *
- * What a member may have said unheard the session asks the group for. Where
- * several members have the same to ask at one time, one that hears another's ask
- * takes it as its own and does not ask again: an answer goes to the whole group.
+ * What a member may have said unheard the session asks the group for, each session
+ * for itself: the end of an answer to another's ask ends nothing of what this one
+ * waits for.
  *
  * An ask for the tokens that stand declares its key under a number of the
  * session's that no list of keys holds, 65535 where that is free, names it by

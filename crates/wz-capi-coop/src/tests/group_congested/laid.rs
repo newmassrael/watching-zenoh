@@ -622,7 +622,7 @@ fn close_beside_a_put_that_stands(
         let came_to = scope(|threads| {
             let first = threads.spawn(|| {
                 warnings::keep();
-                stand_back_after(at, 2_000 * CLOSE_US);
+                stand_back_after(at, 1_000 * STANDS_US);
                 let answered = sends(0xb, congestion);
                 (answered, warnings::never_left(1, false), stood_back())
             });
@@ -650,11 +650,16 @@ fn close_beside_a_put_that_stands(
 /// All a close waits for, in microseconds.
 const CLOSE_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 
+/// How long a thread stands still inside its put, in microseconds.
+const STANDS_US: u64 = 2 * CLOSE_US;
+
 /// A close ends within its one time wherever a thread stands still inside a put on its group: with the
 /// group's place in its hands, a lock of the session's, or none. Each put answered as sent, that one and
 /// one made meanwhile by another thread, is heard or said in the log to have never left, once. Turned red
 /// by a wait of the close that reads no time of its own, and by a close that goes with what another thread
-/// holds left to nobody.
+/// holds left to nobody. Off the forms that leave the rest of a close to the thread it waits for
+/// (`wz_close_hands_on`), as `task-deadlines` says of a build without it ("wait as long as the task's
+/// threads take, as zenoh-pico's"), the close waits for that thread and no longer.
 #[test]
 fn a_close_ends_within_its_time_wherever_a_put_on_its_group_stands() {
     let (mut late, mut untold) = (Vec::new(), Vec::new());
@@ -671,7 +676,12 @@ fn a_close_ends_within_its_time_wherever_a_put_on_its_group_stands() {
                     heard,
                     said,
                 } = came_to;
-                if took_us > CLOSE_US {
+                // Past the thread's stand the close has its own time again.
+                let within_us = match cfg!(wz_close_hands_on) {
+                    true => CLOSE_US,
+                    false => STANDS_US + CLOSE_US,
+                };
+                if took_us > within_us {
                     late.push(format!("{case} {stood}: {took_us}"));
                 }
                 let heard_of = answered.iter().filter(|mark| heard.contains(mark)).count();
@@ -698,11 +708,7 @@ fn a_close_ends_within_its_time_wherever_a_put_on_its_group_stands() {
 fn a_wait_for_what_was_sent_waits_for_a_put_laid_for_the_group() {
     drawn_schedules(|sim| {
         let member = filling_member_of(sim, |_| {}, |_| {});
-        let waited = |given_ms| {
-            member.send_wait(given_ms, &|| {
-                let _ = SessionDrive::step_once(&*member, 0);
-            })
-        };
+        let waited = |given_ms| member.send_wait(given_ms, &|step| member.step_to_send(step));
         assert_eq!(waited(0), Some(0), "CONTROL");
         laid_beside_a_holder(sim, &member, &[1]);
         assert_eq!(waited(0), Some(1), "laid");

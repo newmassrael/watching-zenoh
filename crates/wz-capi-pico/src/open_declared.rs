@@ -1233,8 +1233,11 @@ unsafe fn close_as(
         if way.on_failure == OnFailure::StayClosing {
             crate::session::begin_closing(session);
         }
+        // Each step waits for the session as its entity's own undeclaration does, which the close's time
+        // does not bound: a close with no step makes none of those takes.
+        let steps = elements.count != 0;
         // Read before the first step too, so a refusal in the common case undoes nothing.
-        if way.refuse_pending && !crate::session::is_settled(session) {
+        if steps && way.refuse_pending && !crate::session::is_settled(session) {
             return crate::result::ZEXT_ERR_CLOSE_PENDING;
         }
         // The steps are the close's: each entity's retraction goes, and no key's. Neither upstream
@@ -1243,7 +1246,9 @@ unsafe fn close_as(
         // zenoh's close takes the table out with the primitives the one sender of a key's
         // retraction needs (`zenoh/src/api/session.rs` @
         // `let _local_resources = std::mem::take(&mut state.local_resources);`).
-        crate::session::begin_close_undeclarations(session, true);
+        if steps {
+            crate::session::begin_close_undeclarations(session, true);
+        }
         let mut first = Z_OK;
         for at in (0..elements.count).rev() {
             let Ok(element) = Parts::of(&elements.at(at)) else {
@@ -1269,7 +1274,7 @@ unsafe fn close_as(
             crate::ffi::step(|| z_close(session, options.cast()))
         };
         // Only a close that refused what is owed leaves the session standing.
-        if way.refuse_pending && closed != Z_OK {
+        if steps && way.refuse_pending && closed != Z_OK {
             close_stopped(session, way.on_failure);
         }
         if first == Z_OK {

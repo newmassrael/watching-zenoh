@@ -284,7 +284,9 @@ fn told_as_the_peer_leaves(
     let (told, heard) = (0..FILL)
         .map(|_| call.make(&engine))
         .find(|_| left_at.get().is_some())
-        .expect("CONTROL: a call waits for room");
+        .unwrap_or_else(|| {
+            panic!("CONTROL: a {call:?} waits for room ({session:?} {unsent:?} {leaves:?})")
+        });
     let after_us = since(&sim, &left_at);
     // A session its program reads finds its link's end by the next read, or in the call by the
     // write that failed, and tells a get's callback of it by a read of the program either way; one

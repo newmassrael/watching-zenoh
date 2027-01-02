@@ -905,6 +905,103 @@ fn keeps_its_members(endpoint: &CStr, address: &str, goes: impl Fn(), comes: imp
     }
 }
 
+/// Each value put as its device goes, is away for a while and is made again is heard by the other member,
+/// refused to the program, or counted among the frames the other missed or refused: one the host took as
+/// the device went or came, and told nobody of, too. The CONTROLs are values heard before the device goes and once it is back, and some
+/// refused while it is away. Turned red by a count of what a member lost that is kept to the address it
+/// lost it at (`MulticastDispatcher::frames_missed_by`).
+#[cfg(feature = "session-counts")]
+#[test]
+#[ignore = "builds a network of its own (Layer M runs it)"]
+fn each_value_put_as_a_device_goes_and_comes_back_is_heard_refused_or_counted() {
+    use std::time::Duration;
+
+    use wz_capi_pico::session_counts::{zext_session_counts_t, zext_session_get_counts};
+
+    /// Between two puts.
+    const EVERY: Duration = Duration::from_millis(20);
+
+    let _program = crate::programs::admit();
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(each_value_put_as_a_device_goes_and_comes_back_is_heard_refused_or_counted),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let counts = |member: &Member| {
+        // SAFETY: a struct of this build's size, written by the call, of a session that stands.
+        unsafe {
+            let mut out: zext_session_counts_t = std::mem::zeroed();
+            out.struct_size = std::mem::size_of::<zext_session_counts_t>();
+            let read = zext_session_get_counts(z_session_loan(&member.session), &mut out);
+            assert_eq!(read, Z_OK, "the counts of an open session");
+            out.counts
+        }
+    };
+    let unread = |member: &Member| {
+        let counts = counts(member);
+        counts.frames_missed + counts.frames_refused
+    };
+    let endpoint = c"udp/239.255.77.92:7447#iface=wzmove0";
+    let address = "10.251.45.1/24";
+    for away in [50, 300, 1_300].map(Duration::from_millis) {
+        let case = format!("away for {away:?}");
+        device("wzmove0", &[address]);
+        let pair = [Member::of(endpoint), Member::of(endpoint)];
+        let [putter, other] = &pair;
+        stall::until("the members to hear each other", || {
+            putter.puts(c"first");
+            other.puts(c"first");
+            pair.iter().all(|member| member.heard(c"first"))
+        });
+        stall::until("the last of those to be heard", || {
+            let before = counts(other);
+            std::thread::sleep(EVERY);
+            before == counts(other)
+        });
+        let unread_before = unread(other);
+        let mut accepted: Vec<std::ffi::CString> = Vec::new();
+        let (mut puts, mut refused) = (0_u32, 0_u32);
+        let mut puts_for = |how_long: Duration| {
+            for _ in 0..how_long.as_millis().div_ceil(EVERY.as_millis()) {
+                let says = std::ffi::CString::new(format!("value-{puts}")).expect("no zero in it");
+                puts += 1;
+                if putter.puts(&says) == Z_OK {
+                    accepted.push(says);
+                } else {
+                    refused += 1;
+                }
+                std::thread::sleep(EVERY);
+            }
+        };
+        puts_for(Duration::from_millis(200));
+        ip("link del wzmove0");
+        puts_for(away);
+        device("wzmove0", &[address]);
+        puts_for(Duration::from_secs(1));
+        stall::until("the last value to be heard", || {
+            accepted.last().is_some_and(|last| other.heard(last))
+        });
+        assert!(
+            other.heard(c"value-0") && (away < EVERY * 4 || refused > 0),
+            "CONTROL: {refused} refused, {case}"
+        );
+        let unheard = accepted.iter().filter(|says| !other.heard(says));
+        let unheard = unheard.collect::<Vec<_>>();
+        let counted = unread(other) - unread_before;
+        assert!(
+            u64::try_from(unheard.len()).is_ok_and(|unheard| unheard <= counted),
+            "{unheard:?} accepted and unheard, {counted} counted, {refused} refused, {case}: {:?} {:?}",
+            counts(putter),
+            counts(other),
+        );
+        drop(pair);
+        ip("link del wzmove0");
+    }
+}
+
 /// A device deleted and made again under its name, with the address it had or another, takes no
 /// member from its group either: the group's link is laid on it beneath the session, which knows
 /// its peer and the peer's tokens all along. Turned red by a link that ends where another device

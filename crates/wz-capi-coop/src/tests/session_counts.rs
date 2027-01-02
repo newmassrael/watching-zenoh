@@ -207,6 +207,9 @@ fn a_sessions_counts_keep_what_its_lost_links_counted() {
     feature = "push"
 ))]
 mod of_a_group {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
     use wz_capi_port::PeerLists;
     use wz_runtime_coop::udp_link::DatagramSocket;
     use wz_session_core::frame_encode::{build_fragment_wire, encode_frame_with_push};
@@ -233,10 +236,22 @@ mod of_a_group {
 
     impl Node {
         fn new(zid: u8) -> Self {
+            Self::on(zid, 7_500)
+        }
+
+        /// A node of the id `zid` on `port` of its host.
+        fn on(zid: u8, port: u16) -> Self {
             let host = IpAddr::V4(Ipv4Addr::new(10, 0, 1, zid));
-            let socket = SimUdpSocket::bind(SocketAddr::new(host, 7_500)).expect("a free port");
+            let socket = SimUdpSocket::bind(SocketAddr::new(host, port)).expect("a free port");
             socket.send_to_group_of(GROUP_AT);
             Self { socket, zid }
+        }
+
+        /// The node's socket is closed, and opened anew on `port`.
+        fn moves_to(&mut self, port: u16) {
+            if self.socket.local().port() != port {
+                *self = Self::on(self.zid, port);
+            }
         }
 
         /// The node's datagram, read by `member`.
@@ -298,6 +313,28 @@ mod of_a_group {
             "{counts:?}"
         );
         (counts.frames_missed, counts.frames_refused)
+    }
+
+    /// How many values a subscriber of `member`, declared here, is handed.
+    fn heard_by(member: &EngineHold<MemberEngine>) -> Arc<AtomicUsize> {
+        let heard = Arc::new(AtomicUsize::new(0));
+        let into = heard.clone();
+        member
+            .declare_entity_on_wire(
+                "demo/**",
+                wz_capi_port::WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    wz_session_core::locality::Locality::Any,
+                    wz_capi_port::SubscriberSink::shared(
+                        move |_: &wz_session_core::sink::SampleRef<'_>| {
+                            into.fetch_add(1, Ordering::SeqCst);
+                        },
+                    ),
+                ),
+            )
+            .expect("the member declares the subscriber");
+        heard
     }
 
     /// The rules the build carries.
@@ -395,6 +432,231 @@ mod of_a_group {
                 }
                 SessionDrive::close(&*member);
             }
+        });
+    }
+
+    /// What a node sent and the group lost as its socket moved to another address is counted, by the first
+    /// JOIN it says there: the numbers go on, and no frame after that JOIN shows the gap. So is what it lost
+    /// as it moves once more. The CONTROLs are a move that lost nothing, and a node that began again at the
+    /// other address, which lost nothing either. Turned red by a count that asks the address of the JOIN
+    /// alone (`MulticastDispatcher::frames_missed_by`).
+    #[test]
+    fn what_a_member_lost_as_its_address_moved_is_counted() {
+        each_seed(|seed| {
+            for (rule, lost) in rules().flat_map(|rule| [0, 1, 3].map(|lost| (rule, lost))) {
+                let sim = Sim::new(seed);
+                let member = member(&sim, rule, 8);
+                let mut node = Node::new(7);
+                let (mut next, mut missed) = (1, 0);
+                let join = node.join(0, 0);
+                node.sends(&sim, &member, &join);
+                node.sends(&sim, &member, &frame(0, true));
+                let first = node.socket.local().port();
+                for moves in 1..=2 {
+                    let case = format!("{lost} lost, move {moves}, {rule:?} (seed {seed:#x})");
+                    node.moves_to(first + moves);
+                    let join = node.join(next + lost, 0);
+                    node.sends(&sim, &member, &join);
+                    missed += lost;
+                    assert_eq!(unread(&member), (missed, 0), "the JOIN there, {case}");
+                    next += lost;
+                    for _ in 0..2 {
+                        node.sends(&sim, &member, &frame(next, true));
+                        next += 1;
+                    }
+                    let join = node.join(next, 0);
+                    node.sends(&sim, &member, &join);
+                    assert_eq!(unread(&member), (missed, 0), "counted once, {case}");
+                }
+                node.moves_to(first + 3);
+                let join = node.join(0, 0);
+                node.sends(&sim, &member, &join);
+                node.sends(&sim, &member, &frame(0, true));
+                let case = format!("{lost} lost, {rule:?} (seed {seed:#x})");
+                assert_eq!(unread(&member), (missed, 0), "CONTROL: begun again, {case}");
+                SessionDrive::close(&*member);
+            }
+        });
+    }
+
+    /// The frames of a member that came from another address before its JOIN there were refused, and are
+    /// none of those it lost: each number it sent is read, refused or missed. The CONTROLs are a move with
+    /// none refused behind one with some, and a node no member was met by before. Turned red by frames of an
+    /// address no row knows that are noted nowhere, or by a note that outlives the JOIN it was for
+    /// (`MulticastDispatcher::turned_away_head`).
+    #[test]
+    fn what_came_from_a_new_address_ahead_of_its_join_is_refused_and_not_missed() {
+        each_seed(|seed| {
+            for rule in rules() {
+                let case = format!("{rule:?} (seed {seed:#x})");
+                let sim = Sim::new(seed);
+                let member = member(&sim, rule, 8);
+                let mut node = Node::new(7);
+                let first = node.socket.local().port();
+                let join = node.join(0, 0);
+                node.sends(&sim, &member, &join);
+                node.sends(&sim, &member, &frame(0, true));
+                let mut stranger = Node::new(9);
+                stranger.sends(&sim, &member, &frame(4, true));
+                assert_eq!(unread(&member), (0, 1), "one not met yet, {case}");
+                node.moves_to(first + 1);
+                for sn in [1, 3] {
+                    node.sends(&sim, &member, &frame(sn, true));
+                }
+                assert_eq!(unread(&member), (0, 3), "ahead of its JOIN, {case}");
+                let join = node.join(5, 0);
+                node.sends(&sim, &member, &join);
+                assert_eq!(unread(&member), (2, 3), "two lost beside them, {case}");
+                node.sends(&sim, &member, &frame(5, true));
+                let join = stranger.join(5, 0);
+                stranger.sends(&sim, &member, &join);
+                assert_eq!(unread(&member), (2, 3), "CONTROL: met first, {case}");
+                for (port, next) in [(first + 2, 8), (first + 1, 11)] {
+                    node.moves_to(port);
+                    let join = node.join(next, 0);
+                    node.sends(&sim, &member, &join);
+                    node.sends(&sim, &member, &frame(next, true));
+                }
+                assert_eq!(unread(&member), (6, 3), "CONTROL: none refused, {case}");
+                SessionDrive::close(&*member);
+            }
+        });
+    }
+
+    /// A node that is back at an address it stood at lost none of what was heard of it at another: its JOIN
+    /// counts what none of its addresses heard, and no more. Turned red by a JOIN judged by what was heard
+    /// at its own address alone (`MulticastDispatcher::frames_missed_by`).
+    #[test]
+    fn what_was_heard_of_a_member_at_another_address_is_not_missed() {
+        each_seed(|seed| {
+            for (rule, lost) in rules().flat_map(|rule| [0, 2].map(|lost| (rule, lost))) {
+                let case = format!("{lost} lost, {rule:?} (seed {seed:#x})");
+                let sim = Sim::new(seed);
+                let member = member(&sim, rule, 8);
+                let mut node = Node::new(7);
+                let first = node.socket.local().port();
+                let mut next = 0;
+                for port in [first, first + 1, first] {
+                    node.moves_to(port);
+                    if next != 0 {
+                        next += lost;
+                    }
+                    let join = node.join(next, 0);
+                    node.sends(&sim, &member, &join);
+                    for _ in 0..3 {
+                        node.sends(&sim, &member, &frame(next, true));
+                        next += 1;
+                    }
+                }
+                assert_eq!(unread(&member), (2 * lost, 0), "{case}");
+                SessionDrive::close(&*member);
+            }
+        });
+    }
+
+    /// What a node lost once it began again at another address is counted, though what was heard of it at the
+    /// one before lies further on: numbers go on in one life alone. Turned red by a row of a life before
+    /// taken for one of this (`MulticastDispatcher::goes_former`).
+    #[test]
+    fn what_a_node_lost_since_it_began_again_elsewhere_is_counted() {
+        each_seed(|seed| {
+            for rule in rules() {
+                let sim = Sim::new(seed);
+                let member = member(&sim, rule, 8);
+                let mut node = Node::new(7);
+                let first = node.socket.local().port();
+                for (port, frames) in [(first, 10), (first + 1, 2)] {
+                    node.moves_to(port);
+                    let join = node.join(0, 0);
+                    node.sends(&sim, &member, &join);
+                    for sn in 0..frames {
+                        node.sends(&sim, &member, &frame(sn, true));
+                    }
+                }
+                let case = format!("{rule:?} (seed {seed:#x})");
+                assert_eq!(unread(&member), (0, 0), "CONTROL: none yet, {case}");
+                let join = node.join(4, 0);
+                node.sends(&sim, &member, &join);
+                node.sends(&sim, &member, &frame(4, true));
+                assert_eq!(unread(&member), (2, 0), "two lost, {case}");
+                SessionDrive::close(&*member);
+            }
+        });
+    }
+
+    /// A node that counts apart at each of two addresses, its JOINs from both by turns, lost at each what its
+    /// own count there says, and no frame that came ahead of a JOIN and is read behind it is refused under
+    /// zenoh's rule, by which a JOIN seeds nothing. Turned red by one count held against the other
+    /// (`MulticastDispatcher::missed_by_all`), or by a JOIN that seeds a member heard at another address
+    /// whatever was heard there (`MulticastDispatcher::heard_beside`).
+    #[test]
+    fn what_a_node_that_counts_apart_at_two_addresses_lost_is_counted_at_each() {
+        each_seed(|seed| {
+            for rule in rules() {
+                let case = format!("{rule:?} (seed {seed:#x})");
+                let sim = Sim::new(seed);
+                let member = member(&sim, rule, 8);
+                let mut node = Node::new(7);
+                let first = node.socket.local().port();
+                let mut at = [(first, 0), (first + 1, 200_000)];
+                let mut missed = 0;
+                for turn in 0..4 {
+                    for (port, next) in &mut at {
+                        node.moves_to(*port);
+                        if turn != 0 {
+                            *next += 2;
+                            missed += 2;
+                        }
+                        let join = node.join(*next, 0);
+                        node.sends(&sim, &member, &join);
+                        node.sends(&sim, &member, &frame(*next, true));
+                        *next += 1;
+                    }
+                    assert_eq!(unread(&member), (missed, 0), "turn {turn}, {case}");
+                }
+                if rule == GroupJoinRule::Zenoh {
+                    let heard = heard_by(&member);
+                    let (port, next) = at[0];
+                    node.moves_to(port);
+                    let join = node.join(next + 1, 0);
+                    node.sends(&sim, &member, &join);
+                    node.sends(&sim, &member, &frame(next, true));
+                    assert_eq!(heard.load(Ordering::SeqCst), 1, "behind its JOIN, {case}");
+                }
+                SessionDrive::close(&*member);
+            }
+        });
+    }
+
+    /// The frames of several members refused at their new addresses ahead of their JOINs there are noted
+    /// apart, and none is counted missed. Turned red by a note of the last address alone
+    /// (`MulticastDispatcher::notes_stranger`).
+    #[test]
+    fn members_that_move_at_once_are_told_apart_until_their_joins() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let member = member(&sim, GroupJoinRule::Pico, 8);
+            // At addresses that fall to one row, in a table of any small number of them.
+            let mut nodes =
+                [0, 1, 2, 3].map(|nth| (Node::new(7 + nth), 7_600 + 119 * u16::from(nth)));
+            for (node, _) in &mut nodes {
+                let join = node.join(0, 0);
+                node.sends(&sim, &member, &join);
+                node.sends(&sim, &member, &frame(0, true));
+            }
+            for sn in [1, 2] {
+                for (node, port) in &mut nodes {
+                    node.moves_to(*port);
+                    node.sends(&sim, &member, &frame(sn, true));
+                }
+            }
+            for (node, _) in &mut nodes {
+                let join = node.join(3, 0);
+                node.sends(&sim, &member, &join);
+                node.sends(&sim, &member, &frame(3, true));
+            }
+            assert_eq!(unread(&member), (0, 8), "seed {seed:#x}");
+            SessionDrive::close(&*member);
         });
     }
 
@@ -604,8 +866,6 @@ mod of_a_group {
     /// or a group ended for it, or by a record passed over in silence.
     #[test]
     fn a_record_of_neither_space_ends_a_members_frame_and_not_the_group() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
         each_seed(|seed| {
             for (record, handed, dropped) in [
                 (&[][..], 2, 0),
@@ -615,23 +875,7 @@ mod of_a_group {
                 let what = format!("{record:02x?} (seed {seed:#x})");
                 let sim = Sim::new(seed);
                 let member = open_member_under(&sim, SESSION_HOST, 0xa1, |_| {}, |_| {});
-                let heard = Arc::new(AtomicUsize::new(0));
-                let into = heard.clone();
-                member
-                    .declare_entity_on_wire(
-                        "demo/**",
-                        wz_capi_port::WireKey::literal(),
-                        None,
-                        wz_capi_port::ListenerAsk::subscriber(
-                            wz_session_core::locality::Locality::Any,
-                            wz_capi_port::SubscriberSink::shared(
-                                move |_: &wz_session_core::sink::SampleRef<'_>| {
-                                    into.fetch_add(1, Ordering::SeqCst);
-                                },
-                            ),
-                        ),
-                    )
-                    .expect("the member declares the subscriber");
+                let heard = heard_by(&member);
                 let mut node = Node::new(7);
                 let join = node.join(0, 0);
                 node.sends(&sim, &member, &join);
@@ -668,8 +912,7 @@ mod of_a_group {
     /// (`Session::met_none`).
     #[test]
     fn a_members_put_on_a_text_that_is_no_key_is_counted() {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        use std::sync::Arc;
+        use std::sync::atomic::AtomicU64;
         each_seed(|seed| {
             for (pattern, key, handed, dropped) in [
                 ("**", "demo/counted", 1, 0),
@@ -718,7 +961,7 @@ mod of_a_group {
     #[cfg(feature = "queryable")]
     #[test]
     fn a_put_and_a_query_of_a_member_on_a_long_key_are_handed_whole() {
-        use std::sync::{Arc, Mutex};
+        use std::sync::Mutex;
         use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_request};
         use wz_session_core::push_build::build_push_aliased;
         use wz_session_core::request_build::build_request_query;
@@ -773,12 +1016,14 @@ mod of_a_group {
         });
     }
 
-    /// Each frame and each fragment of a node the session let go of as its lease ran out is counted
-    /// until its next JOIN, whichever node came meanwhile, as is that of a node not met yet. Turned red
-    /// by frames counted of a node the table turned away alone
+    /// Each frame of a node not met yet is counted until its first JOIN, whichever node came meanwhile. The
+    /// next reliable one of a node let go of as its lease ran out is read, as is what follows it: the node is
+    /// back by it, and a best-effort one, which brings none back, is counted. Turned red by a frame counted
+    /// of a node that goes on, or by a node back by a best-effort one (`MulticastDispatcher::judge_head`), by
+    /// frames counted of a node the table turned away alone, or by one counted that is missed too
     /// (`MulticastDispatcher::turned_away_head`).
     #[test]
-    fn each_frame_of_a_node_let_go_of_by_its_lease_is_counted_until_its_join() {
+    fn a_frame_of_a_node_let_go_of_by_its_lease_is_read_and_one_of_a_node_not_met_is_counted() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let member = member(&sim, GroupJoinRule::Pico, 2);
@@ -787,39 +1032,45 @@ mod of_a_group {
                 node.sends(&sim, &member, datagram);
                 assert_eq!(unread(&member), (0, refused), "{what} (seed {seed:#x})");
             };
+            let goes = || {
+                sim.advance_ms(params(7).lease_ms + 1_000);
+                sim.rest(&member);
+                assert_eq!(
+                    member.group_member_zids().len(),
+                    0,
+                    "CONTROL: each is let go of"
+                );
+            };
             let part = build_fragment_wire(2, b"a part", true, true, true, false, None);
             let join = silent.join(0, 0);
             says(&mut silent, &join, 0, "a node with a row");
             says(&mut silent, &frame(0, true), 0, "its frame");
-            sim.advance_ms(params(7).lease_ms + 1_000);
-            sim.rest(&member);
-            assert_eq!(
-                member.group_member_zids().len(),
-                0,
-                "CONTROL: it is let go of"
-            );
-            says(&mut silent, &frame(1, true), 1, "its frame");
-            says(&mut silent, &part, 2, "its fragment");
-            says(&mut other, &frame(0, true), 3, "one not met yet");
-            let join = other.join(0, 0);
-            says(&mut other, &join, 3, "another node takes a row");
-            says(&mut silent, &frame(3, true), 4, "one more of its frames");
-            let join = silent.join(4, 0);
-            says(&mut silent, &join, 4, "it is back");
-            says(&mut silent, &frame(4, true), 4, "its frame is read");
+            goes();
+            says(&mut silent, &frame(1, true), 0, "its frame, back by it");
+            assert_eq!(member.group_member_zids().len(), 1, "back");
+            says(&mut silent, &part, 0, "its fragment");
+            goes();
+            says(&mut silent, &frame(0, false), 1, "its best-effort frame");
+            assert_eq!(member.group_member_zids().len(), 0, "not back by that");
+            says(&mut other, &frame(0, true), 2, "one not met yet");
+            let join = other.join(1, 0);
+            says(&mut other, &join, 2, "another node takes a row");
+            says(&mut silent, &frame(1, false), 3, "one more of those");
+            says(&mut silent, &frame(3, true), 3, "its reliable one is read");
+            says(&mut silent, &frame(2, false), 3, "as is a best-effort one");
+            assert_eq!(member.group_member_zids().len(), 2, "both there");
             SessionDrive::close(&*member);
         });
     }
 
-    /// The frames of a node that its lease ran out for, lost while it was let go of, are counted once by
-    /// the JOIN it is back by, under either rule, and those that arrived meanwhile are none of them:
-    /// each number it sent is read, refused or missed. The CONTROLs are one back that lost nothing, and
-    /// one that began again. Turned red by numbers that go with the member let go of
-    /// (`PeerCommon::remember`), by frames refused that are counted missed too
-    /// (`PeerCommon::turn_away`), or by numbers of a former life
+    /// The frames of a node that its lease ran out for, lost while it was let go of, are counted once, by
+    /// the frame it is back by or the JOIN, under either rule. The CONTROLs are one back that lost
+    /// nothing, and one that began again. Turned red by numbers that go with the member let go of
+    /// (`PeerCommon::clear`), by frames the node is back by that count none before them
+    /// (`MulticastDispatcher::judge_head`), or by numbers of a former life
     /// (`MulticastDispatcher::frames_missed_by`).
     #[test]
-    fn each_frame_lost_of_a_node_let_go_of_by_its_lease_is_counted_by_its_join() {
+    fn each_frame_lost_of_a_node_let_go_of_by_its_lease_is_counted_as_it_is_back() {
         each_seed(|seed| {
             for rule in rules() {
                 let sim = Sim::new(seed);
@@ -828,36 +1079,34 @@ mod of_a_group {
                 let left_out = build_fragment_wire(4, &[], true, false, false, true, None);
                 let lives = [
                     vec![
-                        ("its first JOIN", node.join(0, 0), (0, 0)),
-                        ("its frame", frame(0, true), (0, 0)),
+                        ("its first JOIN", node.join(0, 0), 0),
+                        ("its frame", frame(0, true), 0),
                     ],
                     vec![
-                        ("one, behind one lost", frame(2, true), (0, 1)),
-                        ("one that says one was left out", left_out, (0, 2)),
-                        (
-                            "a best-effort one, behind one lost",
-                            frame(1, false),
-                            (0, 3),
-                        ),
-                        ("one it sent before, come again", frame(0, true), (0, 4)),
-                        ("back, two and one lost since", node.join(7, 3), (5, 4)),
-                        ("its frame", frame(7, true), (5, 4)),
-                        ("a JOIN that shows none", node.join(8, 3), (5, 4)),
+                        ("back by a frame, behind one lost", frame(2, true), 1),
+                        ("one its sender left out", left_out, 1),
+                        ("a best-effort one, behind one lost", frame(1, false), 2),
+                        ("one it sent before, come again", frame(0, true), 2),
                     ],
                     vec![
-                        ("CONTROL: back, none lost", node.join(8, 3), (5, 4)),
-                        ("its frame", frame(8, true), (5, 4)),
+                        ("back by a JOIN, three lost", node.join(7, 3), 5),
+                        ("its frame", frame(7, true), 5),
+                        ("a JOIN that shows none", node.join(8, 3), 5),
                     ],
                     vec![
-                        ("CONTROL: one that began again", node.join(0, 0), (5, 4)),
-                        ("its first frame again", frame(0, true), (5, 4)),
+                        ("CONTROL: back, none lost", node.join(8, 3), 5),
+                        ("its frame", frame(8, true), 5),
+                    ],
+                    vec![
+                        ("CONTROL: one that began again", node.join(0, 0), 5),
+                        ("its first frame again", frame(0, true), 5),
                     ],
                 ];
                 for (life, steps) in lives.into_iter().enumerate() {
-                    for (what, datagram, counts) in steps {
+                    for (what, datagram, missed) in steps {
                         node.sends(&sim, &member, &datagram);
                         let what = format!("{what}, {rule:?}, life {life} (seed {seed:#x})");
-                        assert_eq!(unread(&member), counts, "{what}");
+                        assert_eq!(unread(&member), (missed, 0), "{what}");
                     }
                     sim.advance_ms(params(7).lease_ms + 1_000);
                     sim.rest(&member);
@@ -877,7 +1126,7 @@ mod of_a_group {
     /// the row that remembered it, and by itself, where the token of another takes its row past the
     /// session's quota of them. The CONTROLs are the node back in another life, whose tokens ended with
     /// the one before, and a node that takes no row of another. Turned red by a row taken with nothing
-    /// said (`MulticastDispatcher::took_over`), or by a token bound in the place of another as in an
+    /// said (`MulticastDispatcher::takes_row`), or by a token bound in the place of another as in an
     /// empty one (`DeclareCame::lost_a_row`).
     #[test]
     fn each_token_let_go_of_for_room_while_its_node_is_away_is_counted() {

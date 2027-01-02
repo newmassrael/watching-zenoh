@@ -14750,7 +14750,7 @@ layer_c1l_reassembly() {
 # Round A: session-multicast is off by default (a transport-tier
 # capability), so Layer C1's `cargo test --workspace` never builds the
 # wz-session-core multicast FSM modules (session_fsm_multicast +
-# multicast_peer) or the MulticastDispatcher Router. This lane runs the
+# group_member) or the MulticastDispatcher Router. This lane runs the
 # Router + per-peer-FSM unit tests under `--features session-multicast`
 # (std sce-rust-runtime — the AP profile). Multicast is handshake-free
 # (§3.3), a different shape from the unicast session FSM, so it is its own
@@ -21005,7 +21005,7 @@ _layer_g_target() {
     fi
     # G.12 (Round A) multicast session FSM + per-peer FSM + dispatcher
     # on the MCU profile. Proves the handshake-free multicast cluster
-    # (session_fsm_multicast.scxml + multicast_peer.scxml + the
+    # (session_fsm_multicast.scxml + group_member.scxml + the
     # multicast_dispatch Router) cross-compiles no_std + no-alloc on
     # every Phase W target via the `no_std` profile feature
     # (`sce-rust-runtime?/no_std` + portable-atomic, same as G.8
@@ -23096,11 +23096,12 @@ PY
     # the test makes in a network of its own. With `connectivity`, whose links say which address
     # each member is known by, and `config-policy` and `listen-in-background`, by which a session
     # opens before its group has a device, and `group-interface-auto`, by which one is left to the
-    # host, and `log-sink`, by which a host that gives no notices is seen to be said so once.
+    # host, and `log-sink`, by which a host that gives no notices is seen to be said so once, and
+    # `session-counts`, by which each value put meanwhile is accounted for.
     # Serial, for the devices' names.
     wz_test_args wz-capi-pico group_device_returns
     _runci_leg a-pico-c-abi-session-follows-its-group-s-device -- _runci_guarded_test "M a pico C ABI session follows its group's device" \
-        cargo test -p wz-capi-pico --features connectivity,config-policy,group-interface-auto,link-settings,listen-in-background,log-sink "${WZ_TEST_ARGS[@]}" \
+        cargo test -p wz-capi-pico --features connectivity,config-policy,group-interface-auto,link-settings,listen-in-background,log-sink,session-counts "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
     # A scout by a device the host has not, has down, or gives no descriptor to ask by: a link that
     # did not open, its cause in the thread's record (`call-cause`), and not a wrong locator; and one

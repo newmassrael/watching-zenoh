@@ -172,7 +172,7 @@ fn a_put_on_a_datagram_socket_that_takes_nothing_ends_with_its_own_wait() {
 
 /// Whether a put of the build counts itself the links that refused it past its wait.
 #[cfg(feature = "session-counts")]
-const PUTS_COUNT_THEIR_REFUSALS: bool = cfg!(all(wz_face_places, wz_send_waits, wz_counts_refused));
+const PUTS_COUNT_THEIR_REFUSALS: bool = cfg!(all(wz_send_waits, wz_counts_refused));
 
 /// A put whose datagram the socket had no room for is sent within its wait, and counted by none, or is
 /// given up as that ends: a droppable one is counted once, and one that may not be dropped is its
@@ -618,8 +618,9 @@ fn a_close_waits_for_the_room_of_what_its_window_holds() {
 #[cfg(all(wz_windows_wait, feature = "declare", feature = "send-wait"))]
 #[test]
 fn a_window_a_callback_finds_no_room_for_is_late_or_dropped_as_its_messages_are() {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use wz_capi_port::{BatchStep, ListenerAsk, SubscriberSink};
+    use wz_host_sync::Mutex;
     use wz_session_core::sink::SampleRef;
 
     /// How what the callback left goes.
@@ -654,7 +655,7 @@ fn a_window_a_callback_finds_no_room_for_is_late_or_dropped_as_its_messages_are(
                         let began_us = clock.now_us();
                         let written = client.batch_step(step).written;
                         let took_us = clock.now_us() - began_us;
-                        tells.lock().unwrap().push((written, took_us));
+                        tells.lock().push((written, took_us));
                     }),
                 ),
             )
@@ -669,7 +670,7 @@ fn a_window_a_callback_finds_no_room_for_is_late_or_dropped_as_its_messages_are(
         sim.turn();
         SessionDrive::step_once(&*client, 0).expect("the session is stepped");
         let late = congestion == CongestionControl::Block;
-        assert_eq!(*told.lock().unwrap(), [(late, 0)], "{case}");
+        assert_eq!(*told.lock(), [(late, 0)], "{case}");
         let dropped = lost.map(|lost| lost + u64::from(!late));
         assert_eq!(client.messages_lost(), dropped, "{case}");
         assert_eq!(heard(&router), [], "CONTROL: {case}");

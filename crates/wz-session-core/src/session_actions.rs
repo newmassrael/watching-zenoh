@@ -1095,9 +1095,8 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     pub clock: T,
     /// The sender a send of the caller's own under [`RoomAsk::Tries`] or [`RoomAsk::Spent`] names
     /// ([`SessionLinkActions::set_chain_sender`]), zero for none: written and read as `room_once`
-    /// is. In a session whose sends end in their call (`SessionRuntime::SENDS_END_IN_CALL`), which
-    /// names no sender, what the message being sent has left of its one wait for room, and one:
-    /// zero for its whole wait ([`SessionLinkActions::with_wait_left`]).
+    /// is. For a message that waits in its send, which names no sender, what it has left of its one
+    /// wait for room ([`SessionLinkActions::with_wait_left`]).
     #[cfg(wz_sender_word)]
     sender_word: R::Word,
     /// R239 — monotonic outbound `Request.request_id` allocator.
@@ -2110,7 +2109,7 @@ pub(crate) fn stamp_word(stamp: Option<u64>) -> u64 {
 }
 
 /// The word that holds a reading of the session's clock, which no reading of it makes `NO_STAMP`.
-fn clock_word(now_ms: u64) -> u64 {
+pub(crate) fn clock_word(now_ms: u64) -> u64 {
     debug_assert!(now_ms != NO_STAMP, "a clock does not reach its last count");
     now_ms
 }
@@ -2147,11 +2146,20 @@ pub(crate) fn keepalive_start(word: u64) -> Option<Option<u64>> {
     }
 }
 
+/// Whether `word` holds a stamp later than the one `than` holds, or holds one where that holds none:
+/// one above each is compared, where the word of no stamp is 0 and below every other.
+pub(crate) const fn is_later(word: u64, than: u64) -> bool {
+    word.wrapping_add(1) > than.wrapping_add(1)
+}
+
 /// The later of the stamps two words hold, as a word: the one that holds a stamp where the other
-/// holds none, and no stamp where neither does. One above each word is compared, where the word
-/// of no stamp is 0 and below every other.
+/// holds none, and no stamp where neither does.
 pub(crate) fn later_word(a: u64, b: u64) -> u64 {
-    a.wrapping_add(1).max(b.wrapping_add(1)).wrapping_sub(1)
+    if is_later(b, a) {
+        b
+    } else {
+        a
+    }
 }
 
 /// Where a link's session stands against its establishment, as the session machine moves it: the
@@ -3701,8 +3709,10 @@ pub fn write_kept_put<'o, B>(
 /// message its link's dispatch reads, made once of the head the take kept and the payload the put
 /// brings ([`Self::of`]) and handed down by address, so no leg writes a fact of it again.
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[repr(C)]
 pub struct KeptPut<'a, B = ()> {
-    /// What its sender reads beside it at each leg, and no link does.
+    /// What its sender reads beside it at each leg, and no link does. First, whatever it is, so a
+    /// sender may lay what it reads of every leg at one place.
     pub beside: B,
     message: crate::transport_tx::OutboundMessage<'a>,
     /// What a link that judges the Put or counts it reads beside the message.
@@ -4768,7 +4778,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::TokenReply {
             token_id,
             keyexpr,
-            interest_id: Some(interest_id),
+            interest_id,
         })
     }
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
@@ -8105,28 +8115,32 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Answer `send`, in which a message of the caller's that may be dropped waits for its link's room
     /// for `left_us` at most, what its sender has left of the one wait it makes over all of its
-    /// links, and for its own whole wait where `None`. Only a session whose sends end in the call
-    /// that makes them waits in them (`SessionRuntime::SENDS_END_IN_CALL`); any other is told
-    /// nothing. Called under the lock the sends of the session are made under.
+    /// links, and for its own whole wait where `None`. A session whose owner named the sender of its
+    /// messages is told nothing: that one waits elsewhere and comes back. Called under the lock the
+    /// sends of the session are made under.
     #[cfg(feature = "alloc")]
     #[inline(always)]
     pub fn with_wait_left<Sent>(&self, left_us: Option<u64>, send: impl FnOnce() -> Sent) -> Sent {
         #[cfg(wz_sender_word)]
-        if R::SENDS_END_IN_CALL {
-            let say = |word| {
-                crate::runtime_cell::WordCell::store(&self.sender_word, word, Ordering::Relaxed);
-            };
+        {
+            let word = &self.sender_word;
+            let left_us = left_us
+                .filter(|_| crate::runtime_cell::WordCell::load(word, Ordering::Relaxed) == 0);
+            let say = |said| crate::runtime_cell::WordCell::store(word, said, Ordering::Relaxed);
             if let Some(left_us) = left_us {
-                say(left_us.saturating_add(1));
+                say(crate::tx_deadline::time_left(left_us));
             }
             let sent = send();
             if left_us.is_some() {
                 say(0);
             }
-            return sent;
+            sent
         }
-        let _ = left_us;
-        send()
+        #[cfg(not(wz_sender_word))]
+        {
+            let _ = left_us;
+            send()
+        }
     }
 
     /// Have a message of this session that may be dropped be dropped where its link has no room,
@@ -8308,7 +8322,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if R::SENDS_END_IN_CALL {
             return 0;
         }
-        crate::runtime_cell::WordCell::load(&self.sender_word, Ordering::Relaxed)
+        let word = crate::runtime_cell::WordCell::load(&self.sender_word, Ordering::Relaxed);
+        match crate::tx_deadline::time_left_of(word) {
+            Some(_) => 0,
+            None => word,
+        }
     }
 
     /// The name a message sent at `stage` keeps a chain under: its session's sender
@@ -13974,17 +13992,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         // A message holds the link's KeepAlive behind its wait, whether it may be dropped or not: its
         // lease is read where it has a wait to make, so a probe reads none.
-        let deadline = deadline.within(!R::SENDS_END_IN_CALL, || {
-            let bound_us = self.lease_left_us();
-            // What the message's sender has left for it over its links: no bound wraps to the longest.
-            #[cfg(wz_sender_word)]
-            if R::SENDS_END_IN_CALL && droppable {
-                let word =
-                    crate::runtime_cell::WordCell::load(&self.sender_word, Ordering::Relaxed);
-                return bound_us.min(word.wrapping_sub(1));
+        let deadline = deadline.within(!R::SENDS_END_IN_CALL, || self.lease_left_us());
+        // What the message's sender has left for it over its links.
+        #[cfg(wz_sender_word)]
+        let deadline = {
+            let word = crate::runtime_cell::WordCell::load(&self.sender_word, Ordering::Relaxed);
+            match crate::tx_deadline::time_left_of(word).filter(|_| droppable) {
+                Some(left_us) => deadline.of_what_is_left(left_us),
+                None => deadline,
             }
-            bound_us
-        });
+        };
         #[cfg(feature = "tx-kept-chain")]
         let deadline = if R::SENDS_END_IN_CALL {
             deadline
@@ -14660,9 +14677,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// Announce the group this binding's link sends to with the JOIN that states `params` and the
-    /// number each conduit takes next, at once and behind what the batch windows hold: whether the
-    /// link took it. A link has no handshake with a group, so its first JOIN taken is what
+    /// Announce the group this binding's link sends to with the JOIN that states `params`, the
+    /// number each conduit takes next and `says`, at once and behind what the batch windows hold:
+    /// whether the link took it. A link has no handshake with a group, so its first JOIN taken is what
     /// establishes it ([`Self::enter_established`], its caller's to make).
     ///
     /// The JOIN a session begins with (`begins`) goes behind a Close in one datagram, which ends the member
@@ -14681,33 +14698,41 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn send_join(
         &self,
         params: &crate::multicast_params::MulticastParams,
+        says: &crate::multicast_join::JoinSays,
         begins: bool,
     ) -> bool {
-        self.join_group(
-            params,
-            begins,
-            #[cfg(feature = "group-key-form")]
-            None,
-        )
-    }
-
-    /// [`Self::send_join`] of the JOIN that says `list`, the digest of the list the session names the
-    /// group's keys by, where it names them so.
-    // A door of its own: a crate built without the feature links this one built with it.
-    #[cfg(all(
-        feature = "group-key-form",
-        feature = "codec-join",
-        feature = "storage-profile",
-        feature = "transport-keepalive",
-        wz_data_send
-    ))]
-    pub fn send_join_of_list(
-        &self,
-        params: &crate::multicast_params::MulticastParams,
-        list: Option<u64>,
-        begins: bool,
-    ) -> bool {
-        self.join_group(params, begins, list)
+        self.settle_group(params);
+        let route = self.route();
+        let mut next = crate::sn::MulticastTxConduits::new(self.negotiated_sn_mask());
+        route.advertise(self.negotiated_sn_mask(), &mut next);
+        let mut datagram =
+            [0u8; crate::close_reason::CLOSE_BYTES + crate::multicast_join::JOIN_WRITTEN_MAX_BYTES];
+        // A build that reads no Close sends none.
+        #[cfg(feature = "codec-close")]
+        let ahead: &[u8] = if begins {
+            &crate::handshake_encode::MULTICAST_FORMER_CLOSE
+        } else {
+            &[]
+        };
+        #[cfg(not(feature = "codec-close"))]
+        let ahead: &[u8] = {
+            let _ = begins;
+            &[]
+        };
+        let (close, beacon) = datagram.split_at_mut(ahead.len());
+        close.copy_from_slice(ahead);
+        let written = crate::multicast_join::encode_join_saying(params, &next, says, beacon);
+        written
+            .ok()
+            .and_then(|len| datagram.get(..ahead.len().saturating_add(len)))
+            .is_some_and(|join| {
+                route.send_unframed(
+                    join,
+                    crate::transport_tx::Unframed::KeepAlive(
+                        crate::reliability::Reliability::Reliable,
+                    ),
+                )
+            })
     }
 
     /// Read the form of the group's datagrams off its parameters, where nothing left on the link yet: no
@@ -14743,59 +14768,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = params;
     }
 
-    /// Both doors' one body ([`Self::send_join`], `Self::send_join_of_list`).
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "codec-join",
-        feature = "storage-profile",
-        feature = "transport-keepalive",
-        wz_data_send
-    ))]
-    #[inline(always)]
-    fn join_group(
-        &self,
-        params: &crate::multicast_params::MulticastParams,
-        begins: bool,
-        #[cfg(feature = "group-key-form")] list: Option<u64>,
-    ) -> bool {
-        self.settle_group(params);
-        let route = self.route();
-        let mut next = crate::sn::MulticastTxConduits::new(self.negotiated_sn_mask());
-        route.advertise(self.negotiated_sn_mask(), &mut next);
-        let mut datagram =
-            [0u8; crate::close_reason::CLOSE_BYTES + crate::multicast_join::JOIN_WRITTEN_MAX_BYTES];
-        // A build that reads no Close sends none.
-        #[cfg(feature = "codec-close")]
-        let ahead: &[u8] = if begins {
-            &crate::handshake_encode::MULTICAST_FORMER_CLOSE
-        } else {
-            &[]
-        };
-        #[cfg(not(feature = "codec-close"))]
-        let ahead: &[u8] = {
-            let _ = begins;
-            &[]
-        };
-        let (close, beacon) = datagram.split_at_mut(ahead.len());
-        close.copy_from_slice(ahead);
-        #[cfg(feature = "group-key-form")]
-        let written = crate::multicast_join::encode_join_of_list(params, &next, list, beacon);
-        #[cfg(not(feature = "group-key-form"))]
-        let written = crate::multicast_join::encode_join_into_slice(params, &next, beacon);
-        written
-            .ok()
-            .and_then(|len| datagram.get(..ahead.len().saturating_add(len)))
-            .is_some_and(|join| {
-                route.send_unframed(
-                    join,
-                    crate::transport_tx::Unframed::KeepAlive(
-                        crate::reliability::Reliability::Reliable,
-                    ),
-                )
-            })
+    /// The numbers the next frames of the group's link take, for the group's next join to go on from.
+    #[cfg(feature = "session-multicast")]
+    pub fn next_numbers(&self) -> crate::transport_tx::NextNumbers {
+        self.tx.conduits.next_numbers()
     }
 
-    /// Lay the group's JOIN, which says `list` as [`Self::send_join_of_list`]'s does, ahead of the
+    /// Number the frames of the group's link on from `numbers`: called before its first send, whose
+    /// JOIN states them.
+    #[cfg(feature = "session-multicast")]
+    pub fn go_on_from(&self, numbers: &crate::transport_tx::NextNumbers) {
+        self.tx.conduits.go_on_from(numbers);
+    }
+
+    /// Lay the group's JOIN, which says `says` as [`Self::send_join`]'s does, ahead of the
     /// message sent next on `conduit`, so the two leave in one datagram: whether it lies there, for the
     /// send of that message ([`Self::send_message`]) to go behind, and [`Self::take_back_join`] then.
     /// `begins` is whether the message is the first of a window told whole
@@ -14812,12 +14798,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(wz_lays_ahead)]
     #[cold]
     #[inline(never)]
-    pub fn lay_join_of_list(
+    pub fn lay_join_saying(
         &self,
         conduit: crate::transport_tx::Conduit,
         begins: bool,
         params: &crate::multicast_params::MulticastParams,
-        list: Option<u64>,
+        says: &crate::multicast_join::JoinSays,
     ) -> bool {
         let priority = self.conduit_priority(conduit.priority);
         let route = self.route();
@@ -14830,13 +14816,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let class = crate::transport_tx::FrameClass::of(
             crate::reliability::Reliability::from_reliable_bool(conduit.reliable),
         );
-        crate::multicast_join::encode_join_of_list(params, &next, list, &mut join)
+        crate::multicast_join::encode_join_saying(params, &next, says, &mut join)
             .ok()
             .and_then(|len| join.get(..len))
             .is_some_and(|join| route.lay_ahead(priority, class, join))
     }
 
-    /// Take back the JOIN [`Self::lay_join_of_list`] laid on `conduit`, where no message came to be
+    /// Take back the JOIN [`Self::lay_join_saying`] laid on `conduit`, where no message came to be
     /// written behind it: refused before its conduit, as by a link that ended.
     #[cfg(wz_lays_ahead)]
     pub fn take_back_join(&self, conduit: crate::transport_tx::Conduit) {
@@ -14891,6 +14877,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let named = false;
         let stage = DispatchStage::of_group(ask, named);
         let sent = self.dispatch_network_message_in(stage, message);
+        // What the wait of a message its window holds left of it is not the hand-over's of the batch,
+        // whose sender waits with the place let go of.
+        #[cfg(wz_batches_wait)]
+        if !R::LINKS_WAIT_FOR_ROOM && matches!(ask, RoomAsk::Waits) {
+            if let Some(link) = self.link.tx.hold() {
+                let _ = crate::link::BoxedLinkDriver::let_wait(&*link, 0);
+            }
+        }
         match sent {
             Ok(Dispatched::Sent) => return PushOutcome::Pushed,
             Err(SendWireError::Codec(refused)) => return PushOutcome::Refused(refused),
@@ -25391,7 +25385,7 @@ mod lent_declaration_tests {
     #[test]
     fn a_token_reply_is_written_as_the_declaration_of_its_kind() {
         let reply = LentDeclaration::TokenReply {
-            interest_id: Some(7),
+            interest_id: 7,
             token_id: 3,
             keyexpr: "lv/a",
         };
@@ -25441,6 +25435,25 @@ mod held_answer_tests {
         assert_eq!(holds_answer(ExtChainRole::OpenSyn), replays);
         assert!(!holds_answer(ExtChainRole::InitSyn));
         assert!(!holds_answer(ExtChainRole::OpenAck));
+    }
+}
+
+#[cfg(test)]
+mod stamp_word_tests {
+    use super::{is_later, later_word, word_stamp, NO_STAMP};
+
+    /// The words a link's stamps are compared by order as the stamps they hold do, none below the
+    /// clock's zero. Turned red by comparing the words themselves, of which none's is the greatest.
+    #[test]
+    fn a_stamp_is_later_than_an_earlier_one_and_than_none() {
+        let words = [NO_STAMP, 0, 1, 7, NO_STAMP - 1];
+        for a in words {
+            for b in words {
+                let (at, than) = (word_stamp(a), word_stamp(b));
+                assert_eq!(is_later(a, b), at > than, "{at:?} past {than:?}");
+                assert_eq!(word_stamp(later_word(a, b)), at.max(than));
+            }
+        }
     }
 }
 

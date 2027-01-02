@@ -1549,6 +1549,10 @@ pub(crate) struct ConfigState {
     /// property is: a key it does not hold is read as none, where a default config's is read as
     /// its default ([`default_value`]).
     pub(crate) made_of_null: bool,
+    /// The behaviours the session opened from this is without, a bit each
+    /// (`crate::behaviours`): none unless an open that names its behaviours judged the config.
+    #[cfg(feature = "open-named")]
+    pub(crate) unnamed: u32,
     pub(crate) entries: ConfigEntries,
 }
 
@@ -1607,6 +1611,8 @@ impl ConfigState {
             #[cfg(feature = "listen-set")]
                 listen_shares: _,
             made_of_null: _,
+            #[cfg(feature = "open-named")]
+                unnamed: _,
             entries: _,
         } = self;
         let asks = policies.document_asks_at_open(transport.is_some());
@@ -1783,6 +1789,8 @@ impl ConfigState {
             #[cfg(feature = "listen-set")]
             listen_shares,
             made_of_null,
+            #[cfg(feature = "open-named")]
+            unnamed,
         } = from;
         // The heap's refusals are answered before a slot is taken.
         let policies = policies.try_copy()?;
@@ -1800,6 +1808,8 @@ impl ConfigState {
             // one is written there.
             unsafe {
                 addr_of_mut!((*at).made_of_null).write(*made_of_null);
+                #[cfg(feature = "open-named")]
+                addr_of_mut!((*at).unnamed).write(*unnamed);
                 entries.write_copy(addr_of_mut!((*at).entries));
                 addr_of_mut!((*at).policies).write(policies);
                 #[cfg(feature = "app-transport")]
@@ -1864,6 +1874,8 @@ impl ConfigState {
         #[cfg(feature = "listen-set")]
         addr_of_mut!((*at).listen_shares).write(Default::default());
         addr_of_mut!((*at).made_of_null).write(false);
+        #[cfg(feature = "open-named")]
+        addr_of_mut!((*at).unnamed).write(0);
     }
 }
 

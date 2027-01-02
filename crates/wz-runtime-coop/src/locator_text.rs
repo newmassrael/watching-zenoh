@@ -672,6 +672,9 @@ pub fn link_config(endpoint: &str) -> Result<LinkConfigRow, DialRefused> {
 /// and a text learned from a node is read here first. A key that places a socket is read where the
 /// text is a link's to open (`opens`), and is [`DialRefused::Unsupported`] on an address read
 /// alone, as nothing binds a socket for it.
+// Out of line: most texts end with their address, and the reading of one lies under all an open reads
+// of it.
+#[inline(never)]
 fn take_parts(
     view: &mut EndpointView<'_>,
     row: &mut LinkConfigRow,

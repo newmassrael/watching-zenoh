@@ -319,27 +319,35 @@ impl GetParameters {
         max_age: Option<Duration>,
     ) -> Self {
         let mut parameters = Self::capped(contract, sample_depth);
+        parameters.within(contract, max_age);
+        parameters
+    }
+
+    /// Ask for none older than `max_age`, in the text of `contract`.
+    // Out of line: a history's get and that of what is before a source's first sample write it.
+    #[cfg(feature = "advanced-history")]
+    #[inline(never)]
+    pub(super) fn within(&mut self, contract: AdvancedContract, max_age: Option<Duration>) {
         match (contract.linked(), max_age) {
             (_, None) => {}
             // Upstream's `TimeExpr` Display writes a zero offset as `now()`, not `now(-0s)`
             // (zenoh-util/src/time_range.rs:333-339); both parse to the same instant, and the
             // selector is what a foreign peer logs and a diff compares.
             (AdvancedContract::Zenoh, Some(age)) if age.is_zero() => {
-                parameters.push(&["_time=[now()..]"]);
+                self.push(&["_time=[now()..]"]);
             }
             (AdvancedContract::Zenoh, Some(age)) => {
                 let seconds = seconds_text(age);
-                parameters.push(&["_time=[now(-", seconds.prefix(), "s)..]"]);
+                self.push(&["_time=[now(-", seconds.prefix(), "s)..]"]);
             }
             (AdvancedContract::ZenohPico, Some(age)) => {
                 let ms = u64::try_from(age.as_millis()).unwrap_or(u64::MAX);
                 if ms > 0 {
                     let seconds = crate::pico_time_range::age_seconds_text(ms);
-                    parameters.push(&["_time=[now(-", seconds.prefix(), "s)..]"]);
+                    self.push(&["_time=[now(-", seconds.prefix(), "s)..]"]);
                 }
             }
         }
-        parameters
     }
 
     /// A get of the rest of a history: at most `sample_depth` samples of each source, none put before

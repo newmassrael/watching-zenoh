@@ -27,7 +27,7 @@ use wz_session_core::bounded::{push_text, BoundedVec, Lent, SeqsGrow, Storage, Z
 #[cfg(feature = "listen")]
 use wz_session_core::bounded::{Arena, At, Laid};
 use wz_session_core::caps;
-#[cfg(any(test, feature = "listen", feature = "group"))]
+#[cfg(any(test, wz_closes_by_turns))]
 use wz_session_core::close_confirm::CloseAsks;
 use wz_session_core::close_confirm::{CloseAnswer, CloseQuestion};
 use wz_session_core::close_reason::CloseReason;
@@ -707,7 +707,7 @@ pub trait FaceWire: FaceSession {
     /// One turn that reads the link's peer out, by the thread that reads the session's links
     /// (`SessionDatagramLink::read_out_turn`): what [`LinkSupervisor::read_out_turn`] gives each. The
     /// provided form reads nothing.
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     fn read_out_turn(&self, now_us: u64) -> CloseTurn {
         let _ = now_us;
         CloseTurn::Held
@@ -899,7 +899,7 @@ impl<S: FaceSession> LentLink<'_, S> {
         if !self.session.established() {
             return CloseTurn::Ended;
         }
-        #[cfg(any(test, feature = "listen", feature = "group"))]
+        #[cfg(any(test, wz_closes_by_turns))]
         {
             self.session.tell_end();
             self.session.offer_kept();
@@ -908,9 +908,9 @@ impl<S: FaceSession> LentLink<'_, S> {
                 turn => turn,
             }
         }
-        // A build whose every table holds one face drains none beside another: the link's own end
-        // is its whole close (`FacePlaces::closes_side_by_side`).
-        #[cfg(not(any(test, feature = "listen", feature = "group")))]
+        // A build whose every table holds one face, closed by no turns: the link's own end is its
+        // whole close (`FacePlaces::closes_side_by_side`).
+        #[cfg(not(any(test, wz_closes_by_turns)))]
         {
             let _ = now_us;
             self.session.end();
@@ -919,7 +919,7 @@ impl<S: FaceSession> LentLink<'_, S> {
     }
 
     /// [`FaceWire::read_out_turn`].
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     fn read_out_turn(&self, now_us: u64) -> CloseTurn {
         if !self.session.established() {
             return CloseTurn::Ended;
@@ -932,7 +932,7 @@ impl<S: FaceSession> LentLink<'_, S> {
 
     /// The turn of [`Self::close_turn`] that writes what the session asked through the link.
     // Out of line, as the one below: no close of a session that only waits comes here.
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     #[cold]
     #[inline(never)]
     fn write_asked(&self, now_us: u64) -> CloseTurn {
@@ -945,7 +945,7 @@ impl<S: FaceSession> LentLink<'_, S> {
     }
 
     /// The turn of [`Self::read_out_turn`] that hears the answer to it.
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     #[cold]
     #[inline(never)]
     fn hear_asked(&self, now_us: u64) -> CloseTurn {
@@ -2539,9 +2539,17 @@ impl SiteFacts {
         let plain = plain && told & 1 == 0 && !self.keeps_timer();
         RowLook {
             established: word & READ_ESTABLISHED != 0,
-            holds: !plain && self.read().holds_input && self.placed_wait() != PlacedWait::None,
+            holds: !plain && self.holds_unread(),
             told: plain.then_some(told),
         }
+    }
+
+    /// Whether the row's link holds input its next step reads at once: none waited on for its input
+    /// alone does, and none with no link named.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    pub fn holds_unread(&self) -> bool {
+        self.read().holds_input && self.placed_wait() != PlacedWait::None
     }
 
     /// Whether the row, turned by the holder of the face's read with no look at its link's life,
@@ -3183,21 +3191,29 @@ pub fn hold_written<R: SiteRow>(row: &R, waits: bool) -> Lend<WrittenLink<'_, R:
 
 /// `f`, which may write on the link of `row`, on the parts its place lends ([`FaceSite::lend`]),
 /// the place of the face the link joined held before it as [`hold_written`] holds the two, each
-/// waited for. `None`, with `f` not run, while the row's place holds no parts.
+/// waited for where `waits` and tried elsewhere. [`Lend::Empty`], with `f` not run, while the row's
+/// place holds no parts, and [`Lend::Held`] where another thread holds a place that was tried.
 #[inline(always)]
-pub fn lend_written<R: SiteRow, U>(row: &R, mut f: impl FnMut(&mut R::Parts) -> U) -> Option<U> {
+pub fn lend_written<R: SiteRow, U>(
+    row: &R,
+    waits: bool,
+    mut f: impl FnMut(&mut R::Parts) -> U,
+) -> Lend<U> {
     if !R::JOINS {
-        return row.site().lend(f);
+        return row.site().lend_where(waits, f);
     }
-    let lent = after_face(row, true, |read| {
-        // No parts to lend is an answer too: nothing to run `f` on.
-        row.site()
-            .lend(|parts| read.stands().then(|| f(parts)))
-            .map_or(Some(None), |ran| ran.map(Some))
+    let lent = after_face(row, waits, |read| {
+        let ran = (row.site()).lend_where(waits, |parts| read.stands().then(|| f(parts)));
+        match ran {
+            Lend::Lent(ran) => ran.map(Lend::Lent),
+            // No parts to lend is an answer too: nothing to run `f` on.
+            Lend::Empty => Some(Lend::Empty),
+            Lend::Held => Some(Lend::Held),
+        }
     });
     match lent {
         Lend::Lent((ran, _face)) => ran,
-        Lend::Held | Lend::Empty => None,
+        Lend::Held | Lend::Empty => Lend::Held,
     }
 }
 
@@ -3699,7 +3715,7 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
         }
     }
 
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     fn read_out_turn(&self, now_us: u64) -> CloseTurn {
         match on_written_link(self.row(), |link| link.read_out_turn(now_us)) {
             Lend::Lent(turn) => turn,
@@ -4676,11 +4692,13 @@ pub trait FacePlaces<K: PeerLink<N>, N: CountKind = OneTask> {
     }
 
     /// Whether ending the faces tells each peer apart and drains the closes side by side
-    /// (`LinkSupervisor::end_faces`): never in a table of one face, whose link's own end tells
-    /// its peer and drains the close.
+    /// (`LinkSupervisor::end_faces`), by turns its caller waits between with nothing held: every
+    /// table of more than one face, and one face's in a build whose session is closed beside other
+    /// threads (`closes-by-turns`). Elsewhere one face's link tells its peer and drains the close
+    /// in its own end.
     #[inline(always)]
     fn closes_side_by_side() -> bool {
-        Self::TAKES
+        Self::TAKES || cfg!(feature = "closes-by-turns")
     }
 
     /// How many places the table has, held or free.
@@ -6978,9 +6996,9 @@ impl<
     /// deletes the transport (`io/zenoh-transport/src/unicast/universal/transport.rs` @
     /// `p.push_transport_message(msg, Priority::Background);`), and the links are drained side by
     /// side ([`drain_closes`], a turn of each at a time, [`Self::close_turn`]), so the end waits for its slowest link and not for the sum of
-    /// them. A table of one face has no link beside its own to drain: its link's own end tells
-    /// its peer and drains the close on the link's stream ([`FaceSession::end`]), the one path a
-    /// close takes there. Every link is ended here, so whatever its face's close does after waits
+    /// them. A table of one face that closes by no turns ([`FacePlaces::closes_side_by_side`]) has its
+    /// link's own end tell its peer and drain the close on the link's stream ([`FaceSession::end`]),
+    /// the one path a close takes there. Every link is ended here, so whatever its face's close does after waits
     /// for nothing and writes nothing. Each face's life is closed after, by its owner, which lets
     /// go of what the close asks ([`Self::put_link`]); the dial role's face stays, with no
     /// link and no redial, and the others go ([`FacePlaces::let_go_place`]).
@@ -7008,8 +7026,8 @@ impl<
     }
 
     /// End every link of `faces` told its end ([`Self::tell_end`]): what the last turn of the drain
-    /// of their closes does ([`Self::close_turn`]), or, in a table of the dial role's face alone,
-    /// whose link's own end drains its close, all there is to do. A link the drain ended is told
+    /// of their closes does ([`Self::close_turn`]), or, in a table of one face whose link's own end
+    /// drains its close, all there is to do. A link the drain ended is told
     /// nothing again.
     pub fn finish_end<P: FacePlaces<K, N>>(&self, faces: &P) {
         for face in faces.faces() {
@@ -7117,7 +7135,7 @@ impl<
     /// the links, inside a call that a read of one of them made, whose own row that read holds. The
     /// link whose unit that call was handed answers [`CloseTurn::Held`], its reader's to read on:
     /// whether none did.
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     #[inline(never)]
     pub fn read_out_turn<P: FacePlaces<K, N>>(&self, faces: &P, now: u64) -> bool {
         let mut each = true;
@@ -11214,6 +11232,37 @@ mod tests {
         assert_eq!(named(false, room, &mute), (vec![], true));
     }
 
+    /// The close of a session's one face is drained by turns in a build whose session is closed beside
+    /// other threads: its link writes on between two waits the caller makes, and is ended once it owes
+    /// nothing. Turned red by a table of one face whose link drains its close whole in one call
+    /// (`FacePlaces::closes_side_by_side`): no turn is made and no wait either.
+    #[cfg(feature = "closes-by-turns")]
+    #[test]
+    fn the_close_of_a_sessions_one_face_is_drained_by_turns() {
+        const { assert!(!<TestTable<DrainFace, 1> as FacePlaces<DrainFace>>::TAKES) };
+        let link = DrainWire::new(30_000, Some(WaitOn::Socket(3)));
+        let seen = link.seen();
+        let dial = DrainFace {
+            id: 100,
+            link: Link::Placed(link),
+            life: idle_life(),
+        };
+        let mut faces: Supervised<Net, DrainFace, 1> =
+            Supervised::new(Net, dial, 1, 1).expect("the heap holds a wait");
+        let stack = RoomAt::times(&[(3, 30_000)]);
+        faces.end(
+            CloseDrain {
+                waits: &stack,
+                sleep_us: SleepUs::new(&mut |_| panic!("the link names its room")),
+                clock: RestClock::begun_at(0, || None),
+            },
+            || stack.now_us(),
+        );
+        assert_eq!(seen.told.get(), 1, "told ahead of its turns");
+        assert_eq!(seen.ended_at_us.get(), Some(30_000));
+        assert!(stack.waits.load(Ordering::SeqCst) > 0);
+    }
+
     /// A link whose place another thread holds as the drain begins is looked at again while
     /// another link still owes, and drained beside it once the place comes free: the link held
     /// until 20 ms and done at 30 ms ends at 30 ms, inside the 50 ms the slower link takes. Turned
@@ -12010,15 +12059,25 @@ mod tests {
         }
         let own = row().joining(&face);
         let mut runs = 0;
-        let lent = lend_written(&own, |_| {
-            runs += 1;
-            face.try_hold_for_placing().is_none()
-        });
-        assert_eq!(
-            (lent, runs),
-            (Some(true), 1),
-            "a lend runs once, under the face's place too"
-        );
+        for waits in [false, true] {
+            let lent = lend_written(&own, waits, |_| {
+                runs += 1;
+                face.try_hold_for_placing().is_none()
+            });
+            assert!(
+                matches!(lent, Lend::Lent(true)),
+                "a lend runs under the face's place too"
+            );
+        }
+        assert_eq!(runs, 2, "each ran once");
+        for held in [&face, &site] {
+            let lent = held.lend(|_| lend_written(&own, false, |_| runs += 1));
+            assert!(
+                matches!(lent, Some(Lend::Held)),
+                "a place held is waited for by no lend that tries"
+            );
+        }
+        assert_eq!(runs, 2, "and nothing runs on it");
         let (tried, closing) = (row().joining(&face), row().joining(&face));
         // SAFETY: the row outlives every read of the link.
         let placed = unsafe { PlacedLink::new(&closing, None, None) };
@@ -14101,6 +14160,7 @@ mod tests {
             facts.tell(more);
             let look = facts.look_row();
             assert_eq!((look.told, look.holds), (None, more.holds_input));
+            assert_eq!(facts.holds_unread(), more.holds_input, "{more:?}");
             assert_eq!(walked(&facts), None, "{more:?}");
         }
         facts.tell(ReadFacts::default());
@@ -14118,6 +14178,7 @@ mod tests {
             ..ReadFacts::default()
         });
         assert!(!facts.look_row().holds, "nothing reads that input");
+        assert!(!facts.holds_unread(), "nor does a walk of the dues");
         facts.tell(ReadFacts::default());
         assert!(facts.look_row().told.is_some_and(|told| told > placed));
     }

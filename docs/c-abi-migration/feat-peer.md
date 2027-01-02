@@ -235,7 +235,7 @@ none. The off form is zenoh-pico's one transmit lock for all its peers
   `UnderHeldFaces`, `HeldOperation`, `hold_faces_from`, `on_face_legs`, `wait_leg`, `try_leg`,
   `on_publish_legs` and `on_groups_leg` with the groups' own legs (`publish_to_groups_on`,
   `put_plain_groups_leg`), `FaceTx`'s chain of holds and `DirectEnd::is_of`, and the answer to a
-  held face's place (`behind_held_place`, `dropped_on_face`, `LinkRooms::for_held_place`).
+  held face's place (`place_in_turn`, `dropped_on_face`).
 - With `threads`, argued here and not compiled in this step, which keeps each face's place in
   every `threads` build whatever is named, so the multi-threaded library is unchanged: one send
   lock of the session, `S`, in place of each face's place as what a send waits on. The read of

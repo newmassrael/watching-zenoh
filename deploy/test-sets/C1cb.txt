@@ -50,7 +50,7 @@
 "C1cb :: wz-session-core|tests/it/main.rs|files::handshake::session_fsm_driver_loop::r311y823_init_ack_patch_reject_closes_generic_on_the_wire" = ""
 "C1cb :: wz-session-core|tests/it/main.rs|files::handshake::session_fsm_driver_loop::r311y823_malformed_frame_still_closes_invalid_on_the_wire" = ""
 "C1cb :: wz-session-core|tests/it/main.rs|files::handshake::session_fsm_driver_loop::r74_rx_frame_malformed_request_payload_surfaces_parse_error" = ""
-"C1cb :: wz-session-core|tests/it/main.rs|files::handshake::session_fsm_driver_loop::r74_rx_frame_unknown_network_mid_absorbs_as_unknown" = ""
+"C1cb :: wz-session-core|tests/it/main.rs|files::handshake::session_fsm_driver_loop::r74_rx_frame_of_a_mid_of_no_message_surfaces_parse_error" = ""
 "C1cb :: wz-session-core|tests/it/main.rs|files::handshake::session_fsm_driver_loop::r74_rx_frame_with_empty_payload_surfaces_framepayload" = ""
 "C1cb :: wz-session-core|tests/it/main.rs|files::handshake::session_fsm_driver_loop::r76_link_lost_peer_closed_drives_toward_terminal" = ""
 "C1cb :: wz-session-core|tests/it/main.rs|files::handshake::session_fsm_driver_loop::r76_ready_maps_to_link_opened_event" = ""

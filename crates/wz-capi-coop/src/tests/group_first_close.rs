@@ -262,9 +262,9 @@ fn the_first_join_waits_for_the_close_which_goes_once() {
 }
 
 /// What the Close does to the wz members that hear it, whenever: the token of the new life is told once,
-/// and one of the life before under the same key stands, as the new life says it too. Turned red by a Close
-/// that ends what stands at the address without a look at whose life the JOIN behind it begins
-/// (`multicast_rx::group_control`).
+/// behind the end of one the life before said under the same key, and nothing is told of a Close that
+/// came late. Turned red by a Close that ends what stands at the address without a look at whose life the
+/// JOIN behind it begins (`multicast_rx::group_control`).
 #[test]
 fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -285,6 +285,11 @@ fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
         let ways = [Heard::InTurn, Heard::BehindJoin, Heard::BehindToken];
         for (starts_again, close) in ways.into_iter().flat_map(|way| [(false, way), (true, way)]) {
             let case = format!("again {starts_again}, {close:?}, seed {seed:#x}");
+            // The life that begins is known by the number its first JOIN heard says, behind a Close or not.
+            let expected: &[bool] = match starts_again {
+                true => &[true, false, true],
+                false => &[true],
+            };
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
             let watcher = turns.open(&network, WATCHER, member_config(WATCHER, GROUP));
@@ -329,13 +334,13 @@ fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
             says(&node);
             if close == Heard::BehindToken {
                 turns.for_ms(300);
-                assert_eq!(*told.lock().unwrap(), [true], "CONTROL: {case}");
+                assert_eq!(*told.lock().unwrap(), expected, "CONTROL: {case}");
                 let first = first.lock().unwrap().clone().expect("it began with one");
                 hand_in(&network, WATCHER, NODE, &first);
             }
             turns.for_ms(12_000);
             let heard = told.lock().unwrap().clone();
-            assert_eq!(heard, [true], "{case}");
+            assert_eq!(heard, expected, "{case}");
             SessionDrive::close(&*node);
             SessionDrive::close(&*watcher);
         }
@@ -347,9 +352,8 @@ fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
 /// datagram: behind the JOIN 50, 100, 200, 400 or 800 ms after the one before it, and then one an interval.
 /// Neither is told a token twice, however it read the Close, and a node that read it in its turn missed
 /// nothing. Turned red by the JOIN alone behind the first left out, by beacons an interval apart from the
-/// first (`GroupTx::beacon_near`), or by tokens said behind fewer JOINs (`GroupTx::say_tokens`), which a
-/// build that answers no Interest says behind none.
-#[cfg(feature = "interest-answer")]
+/// first (`GroupTx::beacon_near`), or by tokens said behind fewer JOINs (`GroupTx::say_tokens`).
+#[cfg(feature = "liveliness")]
 #[test]
 fn a_node_that_reads_the_first_close_late_hears_the_session_again_soon() {
     const EVERY_MS: u64 = 10;

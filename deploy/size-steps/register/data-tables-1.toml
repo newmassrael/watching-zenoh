@@ -1,0 +1,10 @@
+title = "one body writes a face bit set or cleared"
+design = "docs/size/steps/size-030-structural.md"
+section = "R8"
+status = "branch"
+branch = "size-030-asking-0101"
+change = "I484d6dc332e1b075b7dfe9c31927aa12b218c0a3"
+families = ["residue"]
+cases = ["*"]
+owner = "size-030"
+# Step 1 of data-tables. Read with step 2 below, not alone.

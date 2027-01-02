@@ -60,12 +60,9 @@ pub(super) fn beacon_under(params: &MulticastParams) -> Vec<u8> {
 /// The beacon of `member`, whose JOIN says that the next number of either of its channels is
 /// `next`: its last two bytes, or the two ahead of the patch level a build that reassembles
 /// ends it with.
-#[cfg(any(
-    all(feature = "liveliness", feature = "multicast-beside-unicast"),
-    all(
-        feature = "threads",
-        any(feature = "liveliness", all(feature = "query", feature = "queryable"))
-    )
+#[cfg(all(
+    feature = "liveliness",
+    any(feature = "multicast-beside-unicast", feature = "threads")
 ))]
 pub(super) fn beacon_at(member: u8, next: u8) -> Vec<u8> {
     let mut join = beacon(member);
@@ -79,6 +76,36 @@ pub(super) fn beacon_at(member: u8, next: u8) -> Vec<u8> {
     let at = join.len() - patch - 2;
     assert_eq!(join[at..at + 2], [0, 0], "CONTROL: the numbers' place");
     join[at..at + 2].fill(next);
+    join
+}
+
+/// `number` as the wire carries it, seven bits a byte.
+#[cfg(all(feature = "liveliness", feature = "multicast-beside-unicast"))]
+pub(super) fn vle(mut number: u64) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    while number > 0x7f {
+        bytes.push(number as u8 | 0x80);
+        number >>= 7;
+    }
+    bytes.push(number as u8);
+    bytes
+}
+
+/// `join`, which says no life, saying one: the head of the last thing before the extension says that
+/// one follows.
+#[cfg(all(feature = "liveliness", feature = "multicast-beside-unicast"))]
+pub(super) fn saying_life(mut join: Vec<u8>, life: u32, changes: u32) -> Vec<u8> {
+    let level = [0x27, wz_session_core::extpatch::CURRENT_PATCH];
+    let last = if join.ends_with(&level) {
+        join.len() - level.len()
+    } else {
+        0
+    };
+    join[last] |= 0x80;
+    let body = [life, changes].map(|number| vle(number.into())).concat();
+    join.push(0x49);
+    join.push(u8::try_from(body.len()).expect("a short body"));
+    join.extend(body);
     join
 }
 
@@ -118,6 +145,26 @@ pub(super) fn asks_what_stands(
     asked.c() && of_all
 }
 
+/// Whether `asked` names its key by a number its sender declared ahead of it, which a session takes back
+/// behind it: neither of the two is a change of what it declares (`docs/group-token-knowledge.md`, rule 10).
+#[cfg(all(
+    feature = "liveliness",
+    feature = "multicast-beside-unicast",
+    any(
+        all(feature = "interest-answer", feature = "push"),
+        all(feature = "query", feature = "queryable")
+    )
+))]
+pub(super) fn asks_by_a_number(
+    asked: &wz_session_core::transport_profile::owned::InterestOwned,
+) -> bool {
+    use wz_session_core::wireexpr_resolve::id_and_suffix;
+    let body = wz_session_core::interest_build::interest_body(&asked.header_c_or_f);
+    let key = body.and_then(|body| body.keyexpr.as_option());
+    asked.c()
+        && matches!(key.map(|key| id_and_suffix(&key.body)), Some((number, None)) if number != 0)
+}
+
 /// An Interest that asks a member to say what it holds.
 #[cfg(feature = "liveliness")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,8 +173,7 @@ pub(super) struct Ask {
     /// Whether for its tokens, among others or alone.
     pub(super) tokens: bool,
     /// Whether it is the one a session makes its group where it may have missed something of a token:
-    /// zenoh-pico's members answer it nothing, and wz's say their tokens again with no id of an
-    /// Interest, and the end of the answer.
+    /// zenoh-pico's members answer it nothing, and wz's say their tokens again.
     pub(super) again: bool,
 }
 
@@ -150,11 +196,30 @@ impl Ask {
             again,
         })
     }
+}
 
-    /// The Interest a token said in answer names.
-    pub(super) fn named(self) -> Option<u64> {
-        (!self.again).then_some(self.id)
+/// Whether `sent`, what one member sent from some instant on, says the token on `key` of itself behind a
+/// JOIN: all a member that let it go then is told of it, where it asks for nothing and reads no node's life
+/// in its JOIN, as zenoh, zenoh-pico and a wz node of release 0.2.0 do neither.
+#[cfg(all(feature = "liveliness", feature = "multicast-beside-unicast"))]
+pub(super) fn says_behind_a_join<'a>(sent: impl IntoIterator<Item = &'a [u8]>, key: &str) -> bool {
+    use wz_codecs::declare::DeclareVariantIn;
+    use wz_session_core::wireexpr_resolve::id_and_suffix;
+
+    let (mut met, mut says) = (false, false);
+    for datagram in sent {
+        walk_datagram(datagram, |message| match message {
+            None => met = true,
+            Some(NetworkMessage::Declare(declare)) if met => {
+                if let DeclareVariantIn::CodecZenohDeclToken(token) = &declare.body {
+                    let on_key = id_and_suffix(&token.keyexpr.body) == (0, Some(key));
+                    says |= on_key && declare.interest_id.as_option().is_none();
+                }
+            }
+            _ => {}
+        });
     }
+    says
 }
 
 /// Hand `each` what `datagram` carries: `None` for a JOIN, and each network message of its

@@ -101,7 +101,6 @@ locator	374	4	0	0
 locator_hint_end	82	0	0	0
 msg_del	1368	175	0	0
 msg_put	3828	527	0	0
-multicast_peer_sm	4152	612	0	4
 network_message	756	4	0	0
 network_mid_v1_valid	16	0	0	0
 oam	1376	175	0	0

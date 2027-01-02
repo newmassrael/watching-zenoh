@@ -1489,6 +1489,18 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
+            },
+            "token-end-on-link-loss": {
+              "description": "When a liveliness subscriber is told that a group's nodes went, where the session lost its own link to the group.",
+              "enum": [
+                "at-once",
+                "at-lease-end"
+              ],
+              "default": "at-lease-end",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
             }
           },
           "additionalProperties": false

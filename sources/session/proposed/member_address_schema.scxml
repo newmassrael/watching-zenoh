@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The end of an address of a node that stands at another, to group_member.scxml.
+
+    here   the node was met there last
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       name="member_address_schema"
+       sce:kind="event-schema"
+       sce:event-name="address.over">
+  <datamodel>
+    <data id="here" sce:type="bool" sce:direction="in"/>
+  </datamodel>
+</scxml>

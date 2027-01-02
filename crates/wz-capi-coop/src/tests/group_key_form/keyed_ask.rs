@@ -134,10 +134,10 @@ impl Node<'_> {
 /// Each time a session asks its group for the subscribers and queryables that stand, for a member that
 /// never answers and for one met anew too, a node that hears that datagram and nothing before it takes the
 /// ask and knows its key, so it answers; and no ask is for them on every key, at which a node that holds a
-/// list of keys declares what it holds to the whole group by numbers a zenoh-pico does not know. Where the session
-/// holds a list and missed what may be a key of the member's, the keys it numbers are asked for ahead of
-/// them in the same datagram. Turned red by an ask for them on no key or by its text (`GroupFace::ask_returned`), by one
-/// whose key was declared in a datagram before (`KeyedAsk::write_wire`), or by one that leaves without the
+/// list of keys declares what it holds to the whole group by numbers a zenoh-pico does not know. The keys
+/// it numbers, by which it may name what it answers, are asked for ahead of them in the same datagram,
+/// whether the session holds a list or not. Turned red by an ask for them on no key or by its text (`GroupFace::ask_returned`), by one
+/// whose key was declared in a datagram before or with no ask for the keys (`KeyedAsk::write_wire`), or by one that leaves without the
 /// JOIN ahead of it (`GroupTx::behind_a_join`), the first alone or any after it.
 #[test]
 fn a_node_that_opened_just_now_takes_every_ask_for_what_stands() {
@@ -187,7 +187,7 @@ fn a_node_that_opened_just_now_takes_every_ask_for_what_stands() {
                 "{} of {asks}, {case}: {wrong:#?}",
                 wrong.len()
             );
-            assert_eq!(numbered != 0, listed, "{case}");
+            assert_eq!(numbered, asks, "{case}");
             close(&[&session]);
         }
     });
@@ -220,7 +220,7 @@ fn counted(session: &Member, key: &str) -> Arc<Mutex<Vec<bool>>> {
 /// answer to an ask on `**` leaves it out whether it stands or not. Where a write filter of the session
 /// counts it the group is asked for it on the filter's key, so one taken back unheard is told gone, and one
 /// that stands stays. The CONTROL is the same on a key `**` is for. Turned red by a row let go of by an ask
-/// that was not for it (`RemoteDeclPeer::mark_asked`), or by no ask for the filter's key
+/// that was not for it (`RemoteDeclPeer::asked_lines`), or by no ask for the filter's key
 /// (`next_verbatim_filter`).
 #[test]
 fn a_subscriber_on_a_verbatim_key_stands_until_its_node_says_so() {
@@ -270,7 +270,7 @@ fn a_subscriber_on_a_verbatim_key_stands_until_its_node_says_so() {
 /// What a member holds on such a key stays known to a session no write filter of which counts it, whose
 /// asks are not for it: the answers that leave it out end nothing. The CONTROL is a subscriber on a key
 /// `**` is for, which the answers leave out as its node took it back unheard. Turned red by a row let go of
-/// by an ask that was not for it (`Session::mark_asked`).
+/// by an ask that was not for it (`Groups::mark_asked`).
 #[test]
 fn a_subscriber_on_a_verbatim_key_no_ask_was_for_stays_known() {
     each_seed(|seed| {
@@ -296,7 +296,11 @@ fn a_subscriber_on_a_verbatim_key_no_ask_was_for_stays_known() {
                 }
                 world.turns.for_ms(100);
                 for ask in asked(&world) {
-                    assert!(!stays || !ask.is_for(key), "{ask:?}, {case}");
+                    // One for its keys alone ends nothing of what it subscribes to.
+                    assert!(
+                        !(stays && ask.subscribers && ask.is_for(key)),
+                        "{ask:?}, {case}"
+                    );
                     node.says(fx::answering(fx::declare(fx::decl_final()), ask.id));
                     answered += usize::from(ask.subscribers);
                 }
@@ -315,6 +319,9 @@ fn a_subscriber_on_a_verbatim_key_no_ask_was_for_stays_known() {
 /// answer, and where the session holds one on a verbatim key, which the answer leaves out, all of them
 /// unasked too. The CONTROL is a session that holds none, which says nothing unasked. Turned red by a node
 /// held to have asked for all whatever the session holds, or for nothing (`replay::tells_a_verbatim`).
+///
+/// A build without `interest-answer` tells a member met nothing unasked, as zenoh-pico pushes none to a
+/// peer of a group: the ask is answered, and no more is said.
 #[test]
 fn a_node_that_asks_as_it_joins_is_told_the_verbatim_keys_too() {
     use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
@@ -366,9 +373,10 @@ fn a_node_that_asks_as_it_joins_is_told_the_verbatim_keys_too() {
             unasked.sort_unstable();
             unasked.dedup();
             let own = unasked.iter().any(|key| key == "lab/@own/one");
+            let told_unasked = cfg!(feature = "interest-answer") && verbatim;
             assert_eq!(
                 (own, unasked.is_empty()),
-                (verbatim, !verbatim),
+                (told_unasked, !told_unasked),
                 "{unasked:?}, {case}"
             );
             close(&[&session]);

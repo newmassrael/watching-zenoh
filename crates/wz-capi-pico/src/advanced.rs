@@ -695,6 +695,11 @@ pub(crate) unsafe fn declare_advanced_publisher(
             return Z_ERR_NULL;
         }
         *pub_ = ze_owned_advanced_publisher_t::null_value();
+        // The encoding taken above is dropped as this returns.
+        #[cfg(feature = "open-named")]
+        if crate::behaviours::withheld(zs, crate::behaviours::HISTORIES) {
+            return crate::result::ZEXT_ERR_BEHAVIOUR_UNNAMED;
+        }
         // The options read and judged whole before the session and the key, as
         // zenoh-pico judges them before it declares the publisher inside.
         let mut block_options = match advanced_publisher_options(options) {
@@ -1682,6 +1687,13 @@ unsafe fn declare_subscriber_state(
         }
         None => None,
     };
+
+    // A session opened without histories takes none: the closure and the lent bytes taken above
+    // are released as this returns.
+    #[cfg(feature = "open-named")]
+    if crate::behaviours::withheld(zs, crate::behaviours::HISTORIES) {
+        return Err(crate::result::ZEXT_ERR_BEHAVIOUR_UNNAMED);
+    }
 
     // A closed session takes no declaration; the closure consumed above runs its drop. The set
     // the subscriber's own row of the closed key set names is read with its key, and every entity
@@ -5246,6 +5258,60 @@ mod tests {
         assert_eq!(code, Z_OK);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A close of a session closed already, all of its door past its engine's close, waits for no
+    /// thread that holds the session's lock, which a program's thread may be stopped in; the history
+    /// clock went with the first close. Turned red by a door that reaches what it lets go of through
+    /// the session's places.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
+    #[cfg(feature = "link-tcp")]
+    fn a_close_lets_go_of_the_history_clock_beside_a_holder_of_the_session() {
+        use crate::history_storage::zext_session_set_history_clock;
+        use crate::session::{
+            engine_ref, listening_on_loopback, session_handle, z_close, z_loaned_session_t,
+            z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        unsafe extern "C" fn at_ten(secs: *mut u64, nanos: *mut u32, _: *mut c_void) -> i8 {
+            // SAFETY: the library hands writable places.
+            unsafe {
+                *secs = 10;
+                *nanos = 0;
+            }
+            Z_OK
+        }
+        let drops = AtomicUsize::new(0);
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame, and the count outlives it.
+        unsafe {
+            let code = zext_session_set_history_clock(
+                z_session_loan(&session),
+                Some(at_ten),
+                Some(count_sample_drop),
+                core::ptr::from_ref(&drops).cast_mut().cast(),
+            );
+            assert_eq!(code, Z_OK);
+            let loaned = z_session_loan_mut(&mut session);
+            assert_eq!(z_close(loaned, core::ptr::null()), Z_OK);
+            assert_eq!(drops.load(Ordering::SeqCst), 1, "let go of by the close");
+            let handle = session_handle(loaned).expect("closed, and not dropped");
+            // A take of the lock this thread has never ends, or fails where the build marks its holder.
+            let code = engine_ref(handle)
+                .with_places(loaned, |_, loaned: *mut z_loaned_session_t| {
+                    z_close(loaned, core::ptr::null())
+                });
+            assert_eq!(code, Some(Z_OK));
+            z_session_drop(z_session_move(&mut session));
+        }
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 
     /// Counts the drops of the sample closure whose context is an `AtomicUsize`.

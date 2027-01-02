@@ -248,7 +248,7 @@ unsafe fn state_device(
 ///
 /// # Safety
 /// As [`zext_open_from`]'s of `table` and `device`; `config` is a null config.
-pub(super) unsafe fn state_open(
+pub(crate) unsafe fn state_open(
     config: &mut z_owned_config_t,
     table: *const zext_open_table_t,
     len: usize,

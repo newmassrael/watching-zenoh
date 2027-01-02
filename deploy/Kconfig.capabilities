@@ -539,6 +539,14 @@ config WZ_CAP_OPEN_TABLE
 	  A session opened from constant bytes that hold what a config states, made once as the program is built, with what one device brings handed beside them (zext_open_from, a wz-own door).
 	  Exported by: pico.
 
+config WZ_CAP_OPEN_NAMED
+	bool "open-named"
+	default n
+	select WZ_CAP_OPEN_DECLARED
+	help
+	  A session opened with the behaviours the program names (zext_open_named, a wz-own door); a config that asks for another is refused by that behaviour's name.
+	  Exported by: pico.
+
 config WZ_CAP_CLOSE_KEEP_CLOSING
 	bool "close-keep-closing"
 	default n

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  How far apart two numbers of one count of a node may lie on the ring of the mask `ring` for the row
+  that holds the first to be kept as the second is said: one frame each millisecond of a silence of six
+  leases of ten seconds, as long as a row is kept, and half the ring where that is less, past which
+  ahead cannot be told from behind.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="algorithm"
+       name="member_near"
+       version="1.0">
+  <sce:signature>
+    <sce:param name="ring" type="uint32"/>
+    <sce:return type="uint32"/>
+  </sce:signature>
+  <sce:body>
+    <sce:var name="half" type="uint32" init="ring &gt;&gt; 1"/>
+    <sce:if cond="half &gt; 65536">
+      <sce:return expr="65536"/>
+    </sce:if>
+    <sce:return expr="half"/>
+  </sce:body>
+</scxml>

@@ -47,7 +47,10 @@ use wz_session_core::caps;
 use wz_session_core::close_confirm::CloseAsks;
 use wz_session_core::drive::new_session_engine_in;
 use wz_session_core::drive::SessionEngine;
-#[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
+#[cfg(any(
+    not(all(feature = "session-slot", feature = "reassembly")),
+    feature = "hears-parts"
+))]
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::driver_loop::{DriverOutcome, EventSink};
 use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, TakeEnd};
@@ -313,15 +316,15 @@ pub trait LinkReadiness {
     /// [`SessionDatagramLink::close_turn`], taken by the drain of a session's links side by side
     /// alone: a build whose every table holds one face has no drain
     /// (`crate::faces::FacePlaces::closes_side_by_side`), and no entry here for it.
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     fn fact_close_turn(&self, now_us: u64) -> CloseTurn;
 
     /// [`SessionDatagramLink::read_out_turn`], beside that drain.
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     fn fact_read_out_turn(&self, now_us: u64) -> CloseTurn;
 
     /// [`SessionDatagramLink::asking_turn`], beside that drain.
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     fn fact_asking_turn(&self, asks: CloseAsks<'_>, now_us: u64) -> CloseTurn;
 
     /// [`SessionDatagramLink::step_due_ms`].
@@ -369,17 +372,17 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
         self.wake_on_input(waker);
     }
 
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     fn fact_close_turn(&self, now_us: u64) -> CloseTurn {
         self.close_turn(now_us)
     }
 
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     fn fact_read_out_turn(&self, now_us: u64) -> CloseTurn {
         self.read_out_turn(now_us)
     }
 
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     fn fact_asking_turn(&self, asks: CloseAsks<'_>, now_us: u64) -> CloseTurn {
         self.asking_turn(asks, now_us)
     }
@@ -443,6 +446,15 @@ impl TakeRest {
             more: None,
             by,
         }
+    }
+
+    /// Have the walk this is of, which took nothing yet, go on from what [`Self::unit`] was read of.
+    // Out of line: a walk goes on from a record alone, and what it puts here lies in the walk's frame.
+    #[inline(never)]
+    pub fn go_on(&mut self, unit: Option<HeldUnit>, unread: bool) {
+        self.record = unit.is_some() && !unread;
+        self.unit = unit;
+        self.unread = unread;
     }
 }
 
@@ -579,6 +591,12 @@ pub struct PeerCounts {
     pub held: u32,
 }
 
+#[cfg(wz_link_owes)]
+wz_session_core::thin_fn_mut! {
+    /// What an [`InputStore`] lends its room to, which answers how many bytes of it it wrote.
+    pub struct OnRoom: FnMut(room: &mut [u8]) -> usize;
+}
+
 /// Where the input of a link waits that its own buffer has no room for, while the thread that reads
 /// the link waits for something else and reads it on meanwhile ([`ReadBy::Reader`]): one link's part of
 /// a store its session keeps. What is kept comes back in the order it was read
@@ -589,7 +607,7 @@ pub trait InputStore {
     /// many as it answers it wrote: a unit of its own where `apart`, one with the bytes before them
     /// where not. A store that knows the longest unit the peer sends lends no less than that where it
     /// is under `least`. Whether there was so much room, `read` left uncalled where there was none.
-    fn keep(&self, least: usize, apart: bool, read: &mut dyn FnMut(&mut [u8]) -> usize) -> bool;
+    fn keep(&self, least: usize, apart: bool, read: OnRoom<'_>) -> bool;
 
     /// Move the first bytes kept of the link into `room`, of one unit kept apart or of one read
     /// alone: how many, and whether more of the link's are kept.
@@ -640,7 +658,7 @@ impl KeptInput {
 
 #[cfg(all(test, wz_link_owes))]
 impl InputStore for KeptInput {
-    fn keep(&self, least: usize, _apart: bool, read: &mut dyn FnMut(&mut [u8]) -> usize) -> bool {
+    fn keep(&self, least: usize, _apart: bool, mut read: OnRoom<'_>) -> bool {
         let mut kept = self.kept.borrow_mut();
         let KeptUnits {
             bytes,
@@ -652,7 +670,7 @@ impl InputStore for KeptInput {
         if room.len() < least {
             return false;
         }
-        let got = read(room);
+        let got = read.call(room);
         if got != 0 {
             lengths[*units] = got;
             *units += 1;
@@ -10680,6 +10698,33 @@ mod any_set_tests {
         assert_eq!(DROPS.load(Ordering::SeqCst), 0, "CONTROL: held");
         drop(set);
         assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod take_rest_tests {
+    use super::*;
+
+    /// A walk that goes on holds the unit it ended at a record of as one with a record in it, or the
+    /// one behind as not read, and stays its reader's. CONTROL: a walk that goes on from no unit holds
+    /// no record. Turned red by a go-on that leaves the reader out, or that takes an unread unit for
+    /// one with a record (`TakeRest::go_on`).
+    #[test]
+    fn a_walk_that_goes_on_keeps_its_reader() {
+        let bytes = [0u8; 4];
+        // SAFETY: the bytes outlive the unit, and no link writes them.
+        let unit = unsafe { HeldUnit::at(&bytes, bytes.len()) };
+        for (held, unread, record) in [
+            (Some(unit), false, true),
+            (Some(unit), true, false),
+            (None, false, false),
+        ] {
+            let mut rest = TakeRest::walked_by(WalkedBy::WAITER);
+            rest.go_on(held, unread);
+            assert_eq!((rest.record, rest.unread), (record, unread));
+            assert_eq!(rest.unit.map(HeldUnit::used), held.map(HeldUnit::used));
+            assert_eq!(rest.by, WalkedBy::WAITER);
+        }
     }
 }
 

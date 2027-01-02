@@ -12,9 +12,10 @@ config WZ_POLICIES_ZENOH_PICO
 	bool "Every policy at zenoh-pico's own value"
 	help
 	  The default of held-publish-drop and tx-held-wait and keep-alive-pace and
-	  lease-beside-read is not zenoh-pico's own value. With this on it is, as that
-	  of every other policy is either way. The zenoh-pico defconfig turns it on, so
-	  a build based on it behaves as zenoh-pico until it states another value.
+	  lease-beside-read and token-end-on-link-loss is not zenoh-pico's own value.
+	  With this on it is, as that of every other policy is either way. The
+	  zenoh-pico defconfig turns it on, so a build based on it behaves as zenoh-pico
+	  until it states another value.
 
 config WZ_POLICY_RUN_TIME_SELECTION
 	def_bool WZ_CAP_CONFIG_POLICY
@@ -5466,6 +5467,52 @@ config WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_ON
 	depends on WZ_CAP_LEASE_BESIDE_READ
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_TOKEN_END_ON_LINK_LOSS
+	prompt "token-end-on-link-loss"
+	default WZ_POLICY_TOKEN_END_ON_LINK_LOSS_AT_ONCE if WZ_POLICIES_ZENOH_PICO
+	default WZ_POLICY_TOKEN_END_ON_LINK_LOSS_AT_LEASE_END
+	depends on WZ_CAP_MULTICAST_TRANSPORT
+	help
+	  When a liveliness subscriber is told that a group's nodes went, where the
+	  session lost its own link to the group. `at-lease-end`, the default, tells it of
+	  each node as that node's lease is over, unless the session has joined the group
+	  again and heard the node by then: the end of the session's own link says nothing
+	  of a node that goes on. `at-once` is zenoh-pico's: it is told that every token of
+	  the group's nodes went as the link ends, and again of each that is still there
+	  once the session has joined the group again. The end of the link itself is told
+	  by the session's connectivity events either way. Of a unicast link, whose peer
+	  goes with it, tokens go as the link ends whatever this says. A build without
+	  the multicast-transport capability joins no group and has only at-once.
+	  Upstream: zenoh-pico tells each subscriber of tokens that every token it holds
+	  went as its own link to the group fails
+	  (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
+	  `_z_liveliness_subscription_undeclare_all(session);`).
+
+config WZ_POLICY_TOKEN_END_ON_LINK_LOSS_AT_ONCE
+	bool "at-once"
+
+config WZ_POLICY_TOKEN_END_ON_LINK_LOSS_AT_LEASE_END
+	bool "at-lease-end"
+
+endchoice
+
+config WZ_POLICY_TOKEN_END_ON_LINK_LOSS_ALLOWS_AT_ONCE
+	bool "token-end-on-link-loss allows at-once" if !WZ_POLICY_TOKEN_END_ON_LINK_LOSS_AT_ONCE
+	default y
+	help
+	  Whether `at-once` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_TOKEN_END_ON_LINK_LOSS_ALLOWS_AT_LEASE_END
+	bool "token-end-on-link-loss allows at-lease-end" if !WZ_POLICY_TOKEN_END_ON_LINK_LOSS_AT_LEASE_END
+	default y
+	depends on WZ_CAP_MULTICAST_TRANSPORT
+	help
+	  Whether `at-lease-end` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 

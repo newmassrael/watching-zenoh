@@ -2303,6 +2303,14 @@ pub const WRITE_FILTER_ROW_FEATURES: u16 = cfg!(any(
     | (cfg!(feature = "storage-profile") as u16) << 9
     | (cfg!(wz_token_lists) as u16) << 10;
 
+/// The bytes a write filter's row takes for its sets of faces past the word one set takes where the
+/// table holds no faces besides its dial ([`told::ROW_FACES`]): the faces that answered and, where
+/// the row keeps them, those told. It grows with the faces and groups the build is sized for, and
+/// with no column of [`WRITE_FILTER_ROW_FEATURES`].
+pub const WRITE_FILTER_ROW_FACE_BYTES: usize = (told::ROW_FACES.div_ceil(u8::BITS as usize))
+    .saturating_sub((u16::BITS / u8::BITS) as usize)
+    .saturating_mul(if cfg!(feature = "told-rows") { 2 } else { 1 });
+
 /// The facts of a write filter's entity its declaring ABI keeps in the filter's row, read where
 /// they lie while the row stands, so the ABI keeps no record of the entity of
 /// its own: the entity's id, written as the row is put by the entity's one declaration
@@ -4962,15 +4970,18 @@ pub enum LegEnded {
 }
 
 /// What the standing gets of one owner have of what a face was asked by them
-/// ([`SessionTables::heard_of_face`]).
+/// ([`SessionTables::heard_of_face`]), the worse of two after the other.
 #[cfg(feature = "reply-loss-marks")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FaceHeard {
     /// All of it, and each reply was handed.
     Whole,
     /// The face sent all of it, but a call of one of the gets runs or is waited for, and a reply of
     /// the face may be in it or behind it.
     BehindACall,
+    /// The face owes none of them anything, but one that ended is still to be told so, with what it is
+    /// short of.
+    Untold,
     /// The face sent its end, but a reply of some face one of the gets asked was lost or may have been, or
     /// a face was not asked: nothing says whose that was.
     Holed,
@@ -9852,7 +9863,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return Some(LegEnded::Owed);
         }
         #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
-        row.joins_losses(None);
+        row.joins_losses();
         row.give_fate(row.over());
         row.until = EndedGets::number(ending);
         let of = (row.asked, row.heard);
@@ -10190,7 +10201,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// [`Self::answer_leg`] of a Final that came from `member`, the member of the group that sent
     /// it, as `Self::admit_reply_from` reads a reply's: a get narrowed to one node ends its leg on
     /// that member's Final alone, and a Final of another member is stray.
-    #[cfg(feature = "addressed-gets")]
     pub fn answer_leg_from(
         &mut self,
         handle: PendingGetHandle,
@@ -10216,10 +10226,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .is_none_or(|row| row.owed.set_member(at, node, false) != Some(false))
     }
 
-    /// The node tagged `node` of the group at place `at` began again, or, where it `may_go_on`, as one met at
-    /// one more address may, may have: a snapshot asked of it before is asked of it once more
-    /// ([`Self::next_asked_again`]) and goes on owed, whether one does. A query is not, as a queryable would
-    /// answer it twice: the node owes it nothing but where it may go on.
+    /// The node of the group at place `at` whose records are handed under the tag `sender` began again, or,
+    /// where it `may_go_on`, may have, or opened its transport anew at another address: a snapshot asked
+    /// of it before is asked of it once more ([`Self::next_asked_again`]) and goes on owed, whether one
+    /// does. A query is not, as a queryable would answer it twice: the node owes it nothing but where it
+    /// may go on ([`Self::member_left`]).
     #[cfg(feature = "session-multicast")]
     #[cold]
     pub fn member_began_anew(&mut self, at: usize, node: u64, may_go_on: bool) -> bool {
@@ -10262,11 +10273,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         })
     }
 
-    /// A node is met in the group at place `at` that stood at no address of it, tagged `node`: it owes none
-    /// of the gets asked before, whatever the one that had its tag left owed. What the group owes them
-    /// without that one is [`Self::end_left`]'s.
+    /// The node tagged `node` of the group at place `at` left it, and says no Final there, or is in a life
+    /// that was asked nothing: whoever has its tag from here on owes none of the gets asked before. What the
+    /// group owes them without it is [`Self::end_left`]'s.
     #[cfg(feature = "session-multicast")]
-    pub fn member_met(&mut self, at: usize, node: u64) {
+    pub fn member_left(&mut self, at: usize, node: u64) {
         let mut cursor = 0;
         while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
             let _ = self.end_member(handle, at, node);
@@ -10395,7 +10406,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return false;
         }
         #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
-        row.joins_losses(None);
+        row.joins_losses();
         row.give_fate(over(row));
         row.until = EndedGets::number(ending);
         let of = (row.asked, row.heard);
@@ -10565,7 +10576,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// ([`FaceHeard`]). Where a call holds it up, that call's end answers
     /// [`Finish::Again`](crate::row_callback::Finish::Again), so its maker walks what waited
     /// ([`Self::take_waiting`]) and the owner may ask again after. A get that ended but was not taken
-    /// yet has its end to come, which its owner is told.
+    /// yet has its end to come, which its owner is told: a face that owed it when it ended owes it still.
     #[cfg(feature = "reply-loss-marks")]
     #[cold]
     #[inline(never)]
@@ -10576,13 +10587,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             if row.owner != Some(owner) || !row.is_query() {
                 continue;
             }
-            if row.fate() != GetFate::Standing || row.owes_from(at, node) {
+            // One that ended keeps who owed it until its end is told.
+            if row.owes_from(at, node) {
                 return FaceHeard::InPart;
+            }
+            if row.fate() != GetFate::Standing {
+                heard = heard.max(FaceHeard::Untold);
+                continue;
             }
             if row.lacks_some() {
                 heard = FaceHeard::Holed;
             }
-            if <F::Latch as RowLatch>::OTHER_THREADS && heard != FaceHeard::Holed {
+            if <F::Latch as RowLatch>::OTHER_THREADS && heard < FaceHeard::BehindACall {
                 let (runs, chain) = (row.callback.leave(), row.held.get());
                 if runs || self.held.lend(lend, &self.keys).waits(&chain) {
                     heard = FaceHeard::BehindACall;
@@ -12358,6 +12374,9 @@ enum FanReach {
     /// that asked for history.
     Tokens {
         historical: bool,
+        /// Which of the rows it reaches are told ([`PinnedFanOut::told_to`]).
+        #[cfg(feature = "session-multicast")]
+        to: crate::declare::remote::Audience,
         /// The last entity id handed out as the token came ([`PinnedFanOut::came_after`]).
         #[cfg(wz_keeps_unmet)]
         given: EntityId,
@@ -12415,6 +12434,8 @@ impl FanReach {
             }
             Self::Tokens {
                 historical,
+                #[cfg(feature = "session-multicast")]
+                to,
                 #[cfg(wz_keeps_unmet)]
                 given,
                 #[cfg(feature = "link-sets")]
@@ -12436,6 +12457,8 @@ impl FanReach {
                 let live = !historical;
                 #[cfg(wz_keeps_unmet)]
                 let live = live && row.id <= given;
+                #[cfg(feature = "session-multicast")]
+                let through = through && to.hears(row.id, row.stated.history);
                 handed(row, KindRecord::Token) && through && (row.stated.history || live)
             }
         }
@@ -12598,6 +12621,8 @@ impl<'k> PinnedFanOut<'k> {
             planned: None,
             reach: FanReach::Tokens {
                 historical,
+                #[cfg(feature = "session-multicast")]
+                to: crate::declare::remote::Audience::EVERY,
                 #[cfg(wz_keeps_unmet)]
                 given: EntityId::MAX,
                 #[cfg(feature = "link-sets")]
@@ -12624,6 +12649,16 @@ impl<'k> PinnedFanOut<'k> {
         self
     }
 
+    /// This walk, of a word of a peer's token told to `to` of the rows it reaches: those it is news to
+    /// ([`crate::declare::liveliness_subscriber::TokenNews::audience`]).
+    #[cfg(feature = "session-multicast")]
+    pub fn told_to(mut self, to: crate::declare::remote::Audience) -> Self {
+        if let FanReach::Tokens { to: held, .. } = &mut self.reach {
+            *held = to;
+        }
+        self
+    }
+
     /// This walk, of the session's own token declared under `id` and pinned under a later hold: a
     /// row declared since holds a later id, found the token standing, and is reached by its history
     /// alone, so no row hears the token twice.
@@ -12635,11 +12670,12 @@ impl<'k> PinnedFanOut<'k> {
     /// The walk of the subscribers a peer's message on `key` reaches, as [`Self::new`], over what
     /// the key's delivery plan named as the message was read, `planned`, where the peer named a key
     /// it declared by its id alone ([`SessionTables::read_plan`]). `None` is [`Self::new`]'s walk.
+    // Written where it lies, as [`Self::through`]: one made from another stands twice in the frame every
+    // callback of the walk runs over.
     pub fn of_peer(key: &'k str, class: Option<ClassId>, planned: Option<Planned>) -> Self {
-        Self {
-            planned,
-            ..Self::new(key, class)
-        }
+        let mut walk = Self::new(key, class);
+        walk.planned = planned;
+        walk
     }
 
     /// Make this the walk of the second copy of a peer's message its node sent two ways, the first told
@@ -12705,8 +12741,9 @@ impl<'k> PinnedFanOut<'k> {
     /// This walk, of a message or a token that came over the face of `face`: a row whose links
     /// do not admit that face is not reached. A message of the session's own is heard by no
     /// face, and is reached whatever this says.
-    pub fn through(self, face: FaceLink) -> Self {
-        Self { face, ..self }
+    pub fn through(mut self, face: FaceLink) -> Self {
+        self.face = face;
+        self
     }
 
     /// [`SessionTables::pin_subscribers`] of a message's fan over the rows the tables told a

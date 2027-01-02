@@ -1568,10 +1568,13 @@ fn a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame() {
 /// plain one is refused again and lost alone. Inside sends that go nowhere the rest of them still do.
 /// Turned red by a told send that counts a standing link's (`LinkTx::sends_told`), or that puts back
 /// another word than the one it found there.
-#[cfg(all(feature = "link-loss-count", feature = "codec-push", wz_emits_bytes))]
+#[cfg(all(feature = "link-loss-count", feature = "codec-push"))]
 #[test]
 fn a_message_sent_as_told_is_never_left_only_where_its_link_is_gone() {
     let (actions, link) = bundle();
+    // A build that sends by its link's ring alone is refused by a link that lends none.
+    #[cfg(wz_ring_place)]
+    link.lends.store(true, Ordering::SeqCst);
     actions.enter_established();
     let tx = &actions.link.tx;
     let put = || actions.send_push_literal("a/b", b"x", true).is_ok();
@@ -1584,7 +1587,7 @@ fn a_message_sent_as_told_is_never_left_only_where_its_link_is_gone() {
     assert_eq!(link.written.load(Ordering::SeqCst), 1);
     assert_eq!(counted(), (0, 0, 0));
 
-    tx.sends_nowhere(|| assert!(put(), "CONTROL: nowhere"));
+    tx.sends_nowhere(false, || assert!(put(), "CONTROL: nowhere"));
     let (messages, bytes, lost) = counted();
     assert_eq!((messages, lost), (1, 1), "CONTROL: nowhere");
     assert_ne!(bytes, 0, "CONTROL: nowhere");
@@ -1594,7 +1597,7 @@ fn a_message_sent_as_told_is_never_left_only_where_its_link_is_gone() {
     assert!(!put(), "refused its sender");
     assert_eq!(counted(), (0, 0, 3));
 
-    tx.sends_nowhere(|| {
+    tx.sends_nowhere(false, || {
         assert!(tx.sends_told(put), "told inside");
         assert!(put(), "after the told one");
     });
@@ -14755,6 +14758,7 @@ mod rx_sn_gate {
             assert_eq!(
                 group
                     .admit_member_head(MEMBER, head(reliable, sn), 1)
+                    .judged
                     .verdict(),
                 Some(verdict),
                 "the member, step {step}"
@@ -18712,11 +18716,12 @@ mod room_ask {
         }
     }
 
-    /// Where the sends end in their call, a put sent within what its sender has left of its one wait asks
-    /// its link for that and no more, and the put after it for its whole wait; an owner that names nothing
-    /// left unbound, or more than the whole, has it ask for the whole. CONTROL: a session whose sends wait
-    /// elsewhere reads none of it. Turned red by `deadline_at` reading no bound, or by a bound that
-    /// outlives its send (`SessionLinkActions::with_wait_left`).
+    /// A put sent within what its sender has left of its one wait asks its link for that and no more, and
+    /// the put after it for its whole wait, whether the sends of the session end in their call or not; an
+    /// owner that names nothing left unbound, or more than the whole, has it ask for the whole, and one
+    /// that says no name keeps the name it gave its sender before. CONTROL: under such a name a put asks
+    /// for the whole. Turned red by `deadline_at` reading no bound, by a bound that outlives its send, or
+    /// by a name lost to one (`SessionLinkActions::with_wait_left`).
     #[cfg(wz_sender_word)]
     #[test]
     fn a_put_sent_within_what_is_left_of_its_wait_asks_for_no_more() {
@@ -18745,7 +18750,17 @@ mod room_ask {
             (Some(u64::MAX), whole_us),
         ] {
             assert_eq!(asked::<true>(left_us), [first_us, whole_us], "{left_us:?}");
-            assert_eq!(asked::<false>(left_us)[0], whole_us, "CONTROL: {left_us:?}");
+            assert_eq!(asked::<false>(left_us), [first_us, whole_us], "{left_us:?}");
+        }
+        #[cfg(feature = "tx-kept-chain")]
+        {
+            let link = RoomLink::new(false);
+            let actions = session(&link);
+            assert_eq!(actions.set_chain_sender(7), 0);
+            let put = || actions.send_plain_put_qos(key(), &[0x5a; 8], None, SEND);
+            assert_eq!(actions.with_wait_left(Some(7), put), Some(Ok(())));
+            assert_eq!(link.asked(), [whole_us], "CONTROL: of a named sender");
+            assert_eq!(actions.set_chain_sender(0), 7, "the name stands");
         }
     }
 

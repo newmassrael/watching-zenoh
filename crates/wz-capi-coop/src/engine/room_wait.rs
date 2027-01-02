@@ -192,10 +192,14 @@ pub(super) struct SendWait {
     /// When the message's own time ends, on the session's clock: a get's deadline
     /// ([`Self::ends_by`]), `u64::MAX` for a message that has none, and zero once it ended the wait
     /// ([`Self::is_over`]).
-    #[cfg(wz_windows_wait)]
+    #[cfg(wz_request_waits)]
     until_us: core::cell::Cell<u64>,
     /// The one wait of a message that may be dropped, which a wait it made before this one began.
-    #[cfg(any(all(feature = "push", wz_send_waits), wz_waits_in_turn))]
+    #[cfg(any(
+        all(feature = "push", wz_send_waits),
+        wz_waits_in_turn,
+        wz_groups_in_turn
+    ))]
     began: DropWait,
     /// Whether the message is block-first and waits for its priority's place at a link
     /// ([`Self::goes_first`]).
@@ -314,7 +318,12 @@ impl Tally {
 /// held send place, or on the send lock the faces share, is of it too (`Session::place_in_turn`,
 /// `Session::send_to_publish`), so all a put is held for is one wait.
 #[cfg(all(
-    any(wz_face_writes, all(feature = "push", wz_send_waits), wz_waits_in_turn),
+    any(
+        wz_face_writes,
+        all(feature = "push", wz_send_waits),
+        wz_waits_in_turn,
+        wz_groups_in_turn
+    ),
     not(wz_one_link)
 ))]
 pub(super) struct DropWait {
@@ -329,6 +338,11 @@ pub(super) struct DropWait {
     /// it once.
     #[cfg(wz_session_turns)]
     kept_out: core::cell::Cell<bool>,
+    /// Whether the message found its links with no room once and comes back to them
+    /// (`Session::passes_until_room`): it stands in their lines itself then, and each pass asks who
+    /// stands ahead of it there (`Session::passes_over`), where a first one is dropped behind any.
+    #[cfg(wz_legs_come_back)]
+    comes_back: core::cell::Cell<bool>,
 }
 
 /// How a take of the session made for a message waits for it (`Session::live_by`): as any take does,
@@ -363,7 +377,8 @@ impl<'w> From<Option<&'w DropWait>> for StateTurn<'w> {
 
 #[cfg(any(
     all(feature = "gossip", not(wz_told_at_once)),
-    all(wz_tokens_first, wz_plans)
+    all(wz_tokens_first, wz_plans),
+    wz_group_tokens_first
 ))]
 impl StateTurn<'_> {
     /// Whether the take, and every other lock taken for the message, is waited for within a bound.
@@ -398,7 +413,12 @@ pub(super) enum NoTake {
 pub(super) type Drops<'w> = Option<&'w DropWait>;
 
 #[cfg(all(
-    any(wz_face_writes, all(feature = "push", wz_send_waits), wz_waits_in_turn),
+    any(
+        wz_face_writes,
+        all(feature = "push", wz_send_waits),
+        wz_waits_in_turn,
+        wz_groups_in_turn
+    ),
     not(wz_one_link)
 ))]
 impl DropWait {
@@ -410,7 +430,16 @@ impl DropWait {
             bytes: 0,
             #[cfg(wz_session_turns)]
             kept_out: core::cell::Cell::new(false),
+            #[cfg(wz_legs_come_back)]
+            comes_back: core::cell::Cell::new(false),
         }
+    }
+
+    /// Whether the message comes back to links it found with no room.
+    #[cfg(wz_legs_come_back)]
+    #[inline(always)]
+    pub(super) fn comes_back(&self) -> bool {
+        self.comes_back.get()
     }
 
     /// Go on from `before`, a wait of the same message that came first: one wait of both.
@@ -439,14 +468,14 @@ impl DropWait {
     }
 
     /// What is left of `whole_us` at `now_us`, the wait begun now where it had not.
-    #[cfg(any(wz_behind_waiters, wz_waits_in_turn))]
+    #[cfg(any(wz_behind_waiters, wz_waits_in_turn, wz_groups_in_turn))]
     pub(super) fn left_us(&self, whole_us: u64, now_us: u64) -> u64 {
         whole_us.saturating_sub(now_us.saturating_sub(self.start_us(now_us)))
     }
 
     /// When the wait began, which it does at `now_us` where it had not: a wait for the links' room
     /// (`Spending`) goes on from there, and every turn and wait of the message after it from there too.
-    #[cfg(any(wz_behind_waiters, wz_send_waits, wz_waits_in_turn))]
+    #[cfg(any(wz_behind_waiters, wz_send_waits, wz_waits_in_turn, wz_groups_in_turn))]
     fn start_us(&self, now_us: u64) -> u64 {
         if self.began_us.get() == 0 {
             self.began_us.set(now_us.saturating_add(1));
@@ -458,13 +487,12 @@ impl DropWait {
     /// may take at `now_us`: what is left of it, and a look (`session_drive::LOOK_US`) where less
     /// is. The write or the step that holds it ends within the look, so a peer that takes what it is
     /// sent loses nothing to a wait spent on another.
-    #[cfg(all(
-        wz_behind_waiters,
-        any(
-            wz_session_turns,
-            all(wz_place_turns, not(wz_put_marks)),
-            wz_lock_turns
-        )
+    #[cfg(any(
+        all(
+            wz_behind_waiters,
+            any(wz_session_turns, wz_place_turns, wz_lock_turns)
+        ),
+        wz_held_turns
     ))]
     fn turn_us(&self, whole_us: u64, now_us: u64) -> u64 {
         let look_us = wz_runtime_coop::session_drive::LOOK_US.min(whole_us);
@@ -629,9 +657,13 @@ impl SendWait {
         Self {
             #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
             droppable: core::cell::Cell::new(droppable),
-            #[cfg(wz_windows_wait)]
+            #[cfg(wz_request_waits)]
             until_us: core::cell::Cell::new(u64::MAX),
-            #[cfg(any(all(feature = "push", wz_send_waits), wz_waits_in_turn))]
+            #[cfg(any(
+                all(feature = "push", wz_send_waits),
+                wz_waits_in_turn,
+                wz_groups_in_turn
+            ))]
             began: DropWait::new(),
             #[cfg(all(feature = "push", wz_link_pipeline, wz_send_waits))]
             first: core::cell::Cell::new(false),
@@ -1021,7 +1053,11 @@ impl SendWait {
     /// The message's one wait where it may be dropped, begun or not: asked by every walk that may find
     /// another send's wait before it, whatever lock the faces share, and by each that waits for its
     /// turn on a face's own place.
-    #[cfg(any(wz_behind_waiters, all(feature = "push", wz_face_places)))]
+    #[cfg(any(
+        wz_behind_waiters,
+        all(feature = "push", wz_face_places),
+        wz_held_turns
+    ))]
     pub(super) const fn began(&self) -> &DropWait {
         &self.began
     }
@@ -1064,7 +1100,15 @@ impl SendWait {
     /// How a take of the session made for the message waits for it: within its one wait where it may be
     /// dropped. Not one that goes on to the end of a chain begun, which nothing but the loss of its
     /// links ends.
-    #[cfg(wz_state_turns)]
+    #[cfg(all(
+        wz_state_turns,
+        any(
+            wz_send_waits,
+            wz_counts_refused,
+            wz_waits_find_lost,
+            wz_behind_waiters
+        )
+    ))]
     pub(super) fn turn(&self) -> StateTurn<'_> {
         #[cfg(wz_session_turns)]
         {
@@ -1128,7 +1172,7 @@ impl SendWait {
     /// the links' room: the message is of no use after it, as a get's request is after the get's
     /// deadline. The links did not fail it, so none of them is made to pay for it: the last pass
     /// asks each for room once more, and leaves the message unsent where there is none.
-    #[cfg(wz_windows_wait)]
+    #[cfg(wz_request_waits)]
     pub(super) fn ends_by(&self, until_us: u64) {
         self.until_us.set(until_us);
     }
@@ -1140,11 +1184,11 @@ impl SendWait {
         any(wz_request_waits, all(wz_send_lock, feature = "link-report"))
     ))]
     pub(super) fn is_over(&self) -> bool {
-        #[cfg(wz_windows_wait)]
+        #[cfg(wz_request_waits)]
         {
             self.until_us.get() == 0
         }
-        #[cfg(not(wz_windows_wait))]
+        #[cfg(not(wz_request_waits))]
         false
     }
 
@@ -1301,9 +1345,23 @@ impl SendWait {
     /// What the message has left of its one wait of `whole_us` at `now_us` for the link or group it is
     /// sent on next, each waiting for its room in the send itself: the wait begins at the first. `None`
     /// for one that may not be dropped, whose wait is each link's.
-    #[cfg(wz_waits_in_turn)]
+    #[cfg(any(wz_waits_in_turn, wz_groups_in_turn))]
     pub(super) fn left_in_turn(&self, whole_us: u64, now_us: impl FnOnce() -> u64) -> Option<u64> {
         (!self.owes).then(|| self.began.left_us(whole_us, now_us()))
+    }
+
+    /// Whether the one wait of the message began before it is sent on its last link, or on its only
+    /// one: where nothing waits before the send, that link's wait is the whole of it and no clock is
+    /// read.
+    #[cfg(any(all(wz_send_legs, wz_send_lock, wz_waits_in_turn), wz_groups_in_turn))]
+    #[inline(always)]
+    pub(super) fn has_begun(&self) -> bool {
+        #[cfg(wz_held_turns)]
+        {
+            self.began.began_us.get() != 0
+        }
+        #[cfg(not(wz_held_turns))]
+        false
     }
 
     /// What a face's link made of a send of the message that waited for its room in place
@@ -1893,6 +1951,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut no_room: DroppedOn,
         mut pass: LaterPass<'_>,
     ) -> PassesEnded {
+        #[cfg(wz_legs_come_back)]
+        wait.began().comes_back.set(true);
         #[cfg(all(test, feature = "std"))]
         if let Some(found_none) = self.takes.found_no_room.take() {
             found_none();
@@ -2007,7 +2067,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.lost_in_wait(wait, None);
                 return PassesEnded::Done;
             };
-            #[cfg(wz_windows_wait)]
+            #[cfg(wz_request_waits)]
             let left_us = left_us.min(self.own_left_us(wait));
             // No bound of the message's is the lease of a peer it does not wait on.
             #[cfg(wz_keeps_between)]
@@ -2084,11 +2144,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let apart = false;
             // The message's own time ended first: no link's wait did, so none is asked as one whose
             // wait is spent.
-            #[cfg(wz_windows_wait)]
+            #[cfg(wz_request_waits)]
             let over = !spent && !apart && self.own_left_us(wait) == 0;
-            #[cfg(not(wz_windows_wait))]
+            #[cfg(not(wz_request_waits))]
             let over = false;
-            #[cfg(wz_windows_wait)]
+            #[cfg(wz_request_waits)]
             if over {
                 wait.ends_by(0);
             }
@@ -2138,11 +2198,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How long the message of `wait` may wait by its own time ([`SendWait::ends_by`]), `u64::MAX` for one
     /// that has none, whose clock is not read.
-    #[cfg(wz_windows_wait)]
+    #[cfg(wz_request_waits)]
     fn own_left_us(&self, wait: &SendWait) -> u64 {
         match wait.until_us.get() {
             u64::MAX => u64::MAX,
-            until_us => until_us.saturating_sub(self.read_out_clock_us()),
+            until_us => until_us.saturating_sub(self.due.now_us()),
         }
     }
 
@@ -2348,6 +2408,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (mut owed, mut from) = (false, 0);
         while let Some(at) = faces.next_from(from) {
             from = at.saturating_add(1);
+            #[cfg(wz_group_tokens_first)]
+            if self.tell_group_first(at, turn) {
+                owed = true;
+                continue;
+            }
             if !self
                 .live_by(turn)
                 .is_ok_and(|mut live| live.0.ask_first(at))
@@ -2841,7 +2906,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's clock as a wait made with nothing of the session held reads it: `None` on a closed
     /// session whose clock lies under its lock.
-    #[cfg(all(wz_behind_waiters, any(not(wz_one_lock), wz_waits_beside)))]
+    #[cfg(any(
+        all(wz_behind_waiters, any(not(wz_one_lock), wz_waits_beside)),
+        all(wz_send_legs, wz_send_lock, wz_waits_in_turn),
+        wz_held_turns
+    ))]
     pub(super) fn wait_clock_us(&self) -> Option<u64> {
         #[cfg(any(feature = "listen", feature = "group"))]
         {
@@ -2857,13 +2926,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// held send place of the face at place `at`, or on the send lock every face shares or the
     /// session (`None`) (`DropWait::turn_us`): no more than the link states, the least of what any
     /// states for `None`.
-    #[cfg(all(
-        wz_behind_waiters,
-        any(
-            wz_session_turns,
-            all(wz_place_turns, not(wz_put_marks)),
-            wz_lock_turns
-        )
+    #[cfg(any(
+        all(
+            wz_behind_waiters,
+            any(wz_session_turns, wz_place_turns, wz_lock_turns)
+        ),
+        wz_held_turns
     ))]
     pub(super) fn turn_left_us(&self, at: Option<usize>, wait: &DropWait) -> u64 {
         let left_us = self
@@ -3423,7 +3491,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 if group {
                     // Held as a link's socket is: the group's link lies in the row's place too.
-                    unnamed |= !(held.hold(at) && self.names_group(&core.0, at, &mut on));
+                    unnamed |= !(held.hold(at) && self.names_group(at, &mut on));
                     continue;
                 }
                 #[cfg(wz_runtime_link_owes)]
@@ -3884,7 +3952,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether a droppable put that no link took answers its drop, which a peer's then goes on past
     /// (`Self::past_its_drop`): where the queue profile tells it (`HeldDrop::tells`), and in a session
     /// its program drives, which waits for no room and makes again what it was refused.
-    #[cfg(feature = "push")]
+    #[cfg(all(
+        feature = "push",
+        any(
+            wz_place_turns,
+            wz_lock_turns,
+            wz_held_turns,
+            wz_keeps_puts,
+            wz_one_link,
+            all(feature = "publish-targets", wz_promises)
+        )
+    ))]
     pub(super) fn tells_drop(&self) -> bool {
         self.held_drop.tells() || self.program_drives()
     }
@@ -3905,7 +3983,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `wait_us`, a droppable put's wait for room behind another sender, or as much of it as the
     /// link of the face at place `at` states for a message on it (`link-times`); as the least of
     /// what any face's link states where every face is asked together (`None`).
-    #[cfg(all(feature = "push", not(wz_one_link)))]
+    #[cfg(any(
+        wz_behind_waiters,
+        wz_held_turns,
+        all(wz_place_turns, not(wz_one_link))
+    ))]
     pub(super) fn at_most_stated(&self, at: Option<usize>, wait_us: u64) -> u64 {
         #[cfg(all(feature = "link-times", wz_held_waits))]
         {
@@ -4025,15 +4107,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Have `on` name the room of the group in row `at`, by the socket it sends by or the link of the
     /// program's it runs over: whether a wait on it ends as the group has room. Not where the stack's
-    /// waits end before that room comes (`LinkWaits::parks_for_room`), nor where the group's link keeps
-    /// what its socket refused, which the session's next step writes.
+    /// waits end before that room comes (`LinkWaits::parks_for_room`). What the group's link keeps of
+    /// what its socket refused waits for the same room, and the send that waited offers it first.
     #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
-    fn names_group(&self, core: &EngineState<L, C, Abi>, at: usize, on: &mut Owing) -> bool {
-        #[cfg(feature = "multicast-send-hold")]
-        if core.engine.policy.multicast_send_hold() {
-            return false;
-        }
-        let _ = core;
+    fn names_group(&self, at: usize, on: &mut Owing) -> bool {
         let room = (self.rooms.room_of(at)).filter(|&on| self.rooms.parks_for_room(on));
         room.is_some_and(|room| names(on, wz_runtime_coop::session_drive::LinkWait::room(room)))
     }
@@ -4062,7 +4139,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for at in (0..crate::arena::MAX_FACE_SETS).filter(|&at| waited.contains(at)) {
             if core.faces.kind(at) == Some(FaceKind::Group) {
                 groups = groups.saturating_add(1);
-                named &= self.names_group(core, at, owing);
+                named &= self.names_group(at, owing);
             } else {
                 links = true;
             }
@@ -4226,7 +4303,7 @@ mod tests {
     #[cfg(all(
         feature = "push",
         wz_behind_waiters,
-        any(all(wz_place_turns, not(wz_put_marks)), wz_lock_turns)
+        any(wz_place_turns, wz_lock_turns)
     ))]
     #[test]
     fn a_turn_is_of_a_droppable_messages_one_wait() {

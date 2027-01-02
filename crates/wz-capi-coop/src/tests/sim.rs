@@ -264,7 +264,6 @@ pub(super) fn drawn_schedules_of_the_host(test: impl Fn() + Sync + Send + 'stati
         feature = "local-queryable",
         all(
             wz_lays_on_groups,
-            not(wz_put_marks),
             feature = "app-transport",
             feature = "lease-beside-read",
             feature = "link-facts",
@@ -297,7 +296,6 @@ pub(super) fn in_one_order<T: Send + 'static>(test: impl FnOnce(&Sim) -> T + Sen
         all(feature = "query", feature = "local-queryable"),
         all(
             wz_lays_on_groups,
-            not(wz_put_marks),
             feature = "app-transport",
             feature = "lease-beside-read",
             feature = "link-facts",
@@ -3062,7 +3060,18 @@ pub(super) fn datagram_sockets_at(host: IpAddr) -> usize {
         not(wz_runtime_link_owes)
     ),
     all(
-        any(feature = "gossip", all(wz_tokens_first, feature = "listen")),
+        any(
+            feature = "gossip",
+            all(
+                wz_place_waits,
+                wz_tokens_first,
+                debug_assertions,
+                feature = "interest-answer",
+                feature = "listen",
+                feature = "query",
+                feature = "queryable"
+            )
+        ),
         feature = "push",
         feature = "threads",
         feature = "model",
@@ -4120,8 +4129,9 @@ impl SimWaits {
     /// where the test has such waits spent (`Sim::spend_idle_waits`): the test's hook for such a
     /// wait runs first once its moment holds, and the wait finds ready what it brought about;
     /// where it brought nothing about, or no hook ran, the wait spends its bound of the clock and
-    /// finds nothing, as a host's wait that nothing ends does. A wait with no bound spends
-    /// nothing. How many it found ready, and whether it moved anything.
+    /// finds nothing, as a host's wait that nothing ends does, or ends as an end it waits on for
+    /// room has some. A wait with no bound spends nothing. How many it found ready, and whether it
+    /// moved anything.
     fn at_rest(&self, on: &mut [LinkWait], timeout_us: u64) -> (usize, bool) {
         if let Some(run) = idle_hook_due() {
             run();
@@ -4133,7 +4143,15 @@ impl SimWaits {
         if timeout_us == u64::MAX {
             return (0, false);
         }
-        self.net.spend_us(timeout_us);
+        let for_room: Vec<WaitOn> = uncounted(|| {
+            let rooms = on.iter().filter(|wait| wait.room);
+            rooms.map(|wait| wait.on).collect()
+        });
+        if for_room.is_empty() {
+            self.net.spend_us(timeout_us);
+        } else if self.net.spend_waiting(&for_room, timeout_us) {
+            return (self.found_ready(on), true);
+        }
         (0, true)
     }
 }

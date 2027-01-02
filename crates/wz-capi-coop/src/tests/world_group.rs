@@ -1608,10 +1608,13 @@ fn a_link_laid_again_keeps_the_members_session_and_its_peers() {
 /// A member whose link is laid again beneath its session is heard from another address, its numbers
 /// going on, and says its tokens again of itself: its peer is told none of them gone with the address it
 /// left. Where what it says first is lost, with its JOIN or without, one told gone meanwhile is told there
-/// again behind its next beacon, and none is told there twice. The CONTROLs are the one join of the
-/// member, and the address its peer knows it by. Turned red by a link laid again that owes no token
+/// again behind its next beacon, and none is told there twice. It is so too where the member hears nothing
+/// of its peer from then on, and there it says each of itself behind a JOIN that is heard, which is all one
+/// is told that asks for nothing and reads no life in a JOIN. The CONTROLs are the one join of the member,
+/// and the address its peer knows it by. Turned red by a link laid again that owes no token
 /// (`GroupNotes::owe_tokens`). Run under each seed of `SEEDS`.
 #[cfg(all(
+    feature = "app-transport",
     feature = "connectivity",
     feature = "interest-answer",
     feature = "liveliness",
@@ -1624,13 +1627,14 @@ fn a_link_laid_again_keeps_the_members_session_and_its_peers() {
 ))]
 #[test]
 fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
-    use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{ListenerAsk, LivelinessSink, SessionDrive, WireKey};
     use wz_codecs::wire_const;
     use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 
+    use super::group_wire::says_behind_a_join;
     use super::sim::{each_seed, Carried, SESSION_HOST};
 
     const KEYS: [&str; 2] = ["demo/node/one", "demo/node/two"];
@@ -1640,8 +1644,12 @@ fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
     const ALL_BUT_JOINS: u8 = 2;
 
     each_seed(|seed| {
-        for first in [NOTHING, ALL, ALL_BUT_JOINS] {
-            let case = format!("first {first}, seed {seed:#x}");
+        let ways = [NOTHING, ALL, ALL_BUT_JOINS];
+        for (first, asks_lost) in ways
+            .into_iter()
+            .flat_map(|first| [(first, false), (first, true)])
+        {
+            let case = format!("first {first}, asks lost {asks_lost}, seed {seed:#x}");
             let sim = Sim::new(seed);
             let lan: &'static Lan = Box::leak(Box::default());
             let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
@@ -1662,18 +1670,28 @@ fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
             };
             let loses = Arc::new(AtomicU8::new(NOTHING));
             let now = Arc::clone(&loses);
+            let deaf = Arc::new(AtomicBool::new(false));
+            let hears_none = Arc::clone(&deaf);
+            let heard: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+            let hears = Arc::clone(&heard);
             sim.carry_by(move |from, bytes| {
+                if hears_none.load(Relaxed) && from.ip() == other {
+                    return Carried::Lost;
+                }
                 let join = bytes.first().map(|head| head & 0x1f) == Some(wire_const::T_MID_JOIN);
                 let lost = match now.load(Relaxed) {
                     ALL => true,
                     ALL_BUT_JOINS => !join,
                     _ => false,
                 };
-                if lost && from.ip() == SESSION_HOST {
-                    Carried::Lost
-                } else {
-                    Carried::Once
+                if from.ip() != SESSION_HOST {
+                    return Carried::Once;
                 }
+                if lost {
+                    return Carried::Lost;
+                }
+                hears.lock().unwrap().push(bytes.to_vec());
+                Carried::Once
             });
             turns(1_000);
             let told = KEYS.map(|key| {
@@ -1695,9 +1713,11 @@ fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
             }
             turns(1_000);
             // Away for less than its lease, and back from another port.
+            deaf.store(asks_lost, Relaxed);
             loses.store(ALL, Relaxed);
             turns(300);
             loses.store(first, Relaxed);
+            heard.lock().unwrap().clear();
             lan.lays_again.store(true, Relaxed);
             lan.moved.store(true, Relaxed);
             sim.relay(SESSION_HOST, LAID_AGAIN_ON);
@@ -1718,12 +1738,253 @@ fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
                     assert!(told == [Put] || told == there, "{case}: {told:?}");
                 }
             }
+            if asks_lost {
+                let heard = heard.lock().unwrap();
+                for key in KEYS {
+                    let says = says_behind_a_join(heard.iter().map(Vec::as_slice), key);
+                    assert!(says, "{key} to one that asks for none, {case}");
+                }
+            }
             assert_eq!(lan.joins.load(Relaxed), 1, "CONTROL: one join, {case}");
             let knows = peer.face_snapshots().iter().any(|face| {
                 let mut links = face.links.iter();
                 links.any(|link| link.dst.to_string() == format!("udp/{LAID_AGAIN_ON}"))
             });
             assert!(knows, "CONTROL: by its address, {case}");
+            SessionDrive::close(&*member);
+            SessionDrive::close(&*peer);
+        }
+    });
+}
+
+/// A member whose link is laid again beneath its session puts nothing from its new address ahead of the
+/// tokens it holds, which go at once however slowly it tells its declarations: not where another holder
+/// of its send place keeps its step from saying the JOIN, which the put behind that holder then says,
+/// and not one laid down meanwhile, which goes behind them and ahead of it. Each token is said once so.
+/// Where its link is laid again amid what it tells a peer that asked for nothing, the rest of that is
+/// told behind them, each subscriber once. The CONTROLs are the JOIN
+/// that leaves first and a member that holds no token. Turned red by a link laid again whose next JOIN
+/// holds nothing back (`GroupPump::look_at_interface`), by tokens said at the pace
+/// (`GroupTx::say_tokens_first`), or by a put laid down that goes ahead of them
+/// (`GroupTx::send_laid`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "connectivity",
+    feature = "interest-answer",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "udp-listen",
+    wz_group_tokens_first
+))]
+#[test]
+fn a_member_whose_link_is_laid_again_puts_nothing_ahead_of_the_tokens_it_holds() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::sync::{Arc, Mutex};
+
+    use wz_capi_port::{ListenerAsk, SessionDrive, SubscriberSink, WireKey};
+    use wz_codecs::declare::DeclareVariantIn;
+    use wz_codecs::wire_const::T_MID_JOIN;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::replay_pacing::ReplayPacing;
+    use wz_session_core::sink::SampleRef;
+    use wz_session_core::wireexpr_resolve::id_and_suffix;
+
+    use super::group_wire::walk_datagram;
+    use super::sim::{each_seed, Carried, SESSION_HOST};
+
+    const KEYS: [&str; 3] = ["demo/node/1", "demo/node/2", "demo/node/3"];
+    const SUBSCRIBED: [&str; 3] = ["demo/heard/1", "demo/heard/2", "demo/heard/3"];
+    const VALUE: &str = "demo/value";
+
+    let paces = [None, ReplayPacing::new(1, 300)];
+    let paces = &paces[..1 + usize::from(ReplayPacing::REACHABLE)];
+    let mut cases = Vec::new();
+    for paced in paces {
+        for kept_out in [false, true] {
+            if kept_out && !cfg!(feature = "threads") {
+                continue;
+            }
+            cases.extend([true, false].map(|holds| (*paced, kept_out, holds, false)));
+        }
+        if paced.is_some() {
+            cases.push((*paced, false, true, true));
+        }
+    }
+    each_seed(|seed| {
+        for &(pacing, kept_out, holds, amid) in &cases {
+            let case = format!(
+                "paced {}, kept out {kept_out}, holds {holds}, amid {amid}, seed {seed:#x}",
+                pacing.is_some()
+            );
+            let sim = Sim::new(seed);
+            let lan: &'static Lan = Box::leak(Box::default());
+            let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
+            let short = |config: &mut crate::tests::Stated| {
+                config.groups[0].profile.join_interval_ms = 250;
+                config.tx_queue.wait_before_drop_us = 10_000;
+            };
+            let sent: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+            let walks = Arc::new(AtomicBool::new(false));
+            let (keep, walk) = (Arc::clone(&sent), Arc::clone(&walks));
+            sim.carry_by(move |from, bytes| {
+                if from.ip() != SESSION_HOST {
+                    let join = bytes.first().map(|head| head & 0x1f) == Some(T_MID_JOIN);
+                    return if amid && !join {
+                        Carried::Lost
+                    } else {
+                        Carried::Once
+                    };
+                }
+                if !lan.lays_again.load(Relaxed) {
+                    let names = |key: &str| bytes.windows(key.len()).any(|at| at == key.as_bytes());
+                    walk.fetch_or(SUBSCRIBED.into_iter().any(names), Relaxed);
+                } else if !lan.moved.load(Relaxed) {
+                    keep.lock().unwrap().push(bytes.to_vec());
+                }
+                Carried::Once
+            });
+            let member = open_member_on(&sim, groups, 0xb6, short, |_| {});
+            member
+                .set_replay_pacing(pacing)
+                .expect("a build that reaches a pace takes one");
+            for key in KEYS.iter().filter(|_| holds) {
+                member
+                    .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
+                    .expect("the session declares it");
+            }
+            for key in SUBSCRIBED.iter().filter(|_| amid) {
+                let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+                let ask = ListenerAsk::subscriber(Locality::Any, sink);
+                member
+                    .declare_entity_on_wire(key, WireKey::literal(), None, ask)
+                    .expect("the session declares it");
+            }
+            for _ in 0..100 {
+                sim.advance_ms(10);
+                assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{case}");
+            }
+            walks.store(false, Relaxed);
+            let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+            let peer = open_member_on(&sim, WorldGroups::on(other, |_| {}), 0xa1, short, |_| {});
+            let turns = |ms: u64| {
+                for _ in 0..ms / 10 {
+                    sim.advance_ms(10);
+                    for session in [&member, &peer] {
+                        assert_eq!(SessionDrive::step_once(&**session, 0), Ok(()), "{case}");
+                    }
+                }
+            };
+            let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let into = Arc::clone(&heard);
+            let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                into.lock().unwrap().extend_from_slice(sample.payload);
+            });
+            let ask = ListenerAsk::subscriber(Locality::Any, sink);
+            peer.declare_entity_on_wire(VALUE, WireKey::literal(), None, ask)
+                .expect("the session declares it");
+            if amid {
+                for _ in 0..500 {
+                    if !walks.load(Relaxed) {
+                        turns(10);
+                    }
+                }
+                assert!(walks.load(Relaxed), "CONTROL: it tells the peer, {case}");
+            } else {
+                turns(1_000);
+            }
+            let put = |member: &MemberEngine, value: u8| {
+                let options = PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Drop);
+                let _ = member.publish_on_wire_all(VALUE, &WireKey::literal(), &[value], &options);
+            };
+
+            lan.lays_again.store(true, Relaxed);
+            lan.moved.store(true, Relaxed);
+            sim.relay(SESSION_HOST, LAID_AGAIN_ON);
+            let mut value = 0;
+            if kept_out {
+                // Its beacon comes due while another keeps its place, and it finds the address gone.
+                #[cfg(feature = "threads")]
+                for _ in 0..100 {
+                    if !lan.moved.load(Relaxed) {
+                        break;
+                    }
+                    sim.advance_ms(10);
+                    let stepped = member.holding_the_group_place_as_its_read(|| {
+                        let stepped = SessionDrive::step_once(&*member, 0);
+                        if !lan.moved.load(Relaxed) {
+                            let (member, value): (&MemberEngine, u8) = (&member, value);
+                            std::thread::scope(|threads| {
+                                threads.spawn(move || put(member, value));
+                            });
+                        }
+                        stepped
+                    });
+                    assert_eq!(stepped, Some(Ok(())), "{case}");
+                    if lan.moved.load(Relaxed) {
+                        // What that step left to the holder is said, and the next is kept out anew.
+                        assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{case}");
+                        assert_eq!(SessionDrive::step_once(&*peer, 0), Ok(()), "{case}");
+                    }
+                }
+                value += 1;
+            }
+            while value < 40 {
+                put(&member, value);
+                value += 1;
+                turns(10);
+            }
+            assert!(!lan.moved.load(Relaxed), "the link is laid again, {case}");
+            turns(if amid { 4_000 } else { 1_000 });
+
+            let mut said = Vec::new();
+            for datagram in sent.lock().unwrap().iter() {
+                walk_datagram(datagram, |message| match message {
+                    None => said.push("join".to_owned()),
+                    Some(NetworkMessage::Push(_)) => said.push("value".to_owned()),
+                    Some(NetworkMessage::Declare(declare)) => {
+                        let key = match &declare.body {
+                            DeclareVariantIn::CodecZenohDeclToken(token) => &token.keyexpr.body,
+                            DeclareVariantIn::CodecZenohDeclSubscriber(heard) => {
+                                &heard.keyexpr.body
+                            }
+                            _ => return,
+                        };
+                        said.extend(id_and_suffix(key).1.map(str::to_owned));
+                    }
+                    _ => {}
+                });
+            }
+            let first = said.iter().position(|said| said == "value");
+            let first = first.unwrap_or_else(|| panic!("values leave, {case}: {said:?}"));
+            let ahead = &said[..first];
+            assert_eq!(
+                ahead.first().map(String::as_str),
+                Some("join"),
+                "CONTROL: {case}"
+            );
+            let tokens = ahead.iter().map(String::as_str);
+            let tokens = tokens.filter(|said| KEYS.contains(said));
+            assert!(
+                tokens.eq(KEYS.into_iter().filter(|_| holds)),
+                "{case}: {said:?}"
+            );
+            for key in SUBSCRIBED {
+                let times = said.iter().filter(|said| *said == key).count();
+                assert_eq!(times, usize::from(amid), "{key}, {case}: {said:?}");
+            }
+            let heard = heard.lock().unwrap().clone();
+            let from = heard.first().copied().unwrap_or(u8::MAX);
+            assert!(heard.iter().copied().eq(from..40), "{case}: {heard:?}");
+            assert!(
+                !(kept_out && cfg!(wz_lays_on_groups)) || from == 0,
+                "the one laid down goes, {case}: {heard:?} of {said:?}"
+            );
             SessionDrive::close(&*member);
             SessionDrive::close(&*peer);
         }
@@ -1752,6 +2013,7 @@ fn an_interface_that_returns_within_the_lease_has_nobody_told_that_a_member_is_g
 
     use wz_capi_port::{ListenerAsk, LivelinessSink, SessionDrive, WireKey};
     use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+    use wz_session_core::policy::TokenEndOnLinkLoss;
 
     use super::sim::{each_seed, SESSION_HOST};
 
@@ -1779,7 +2041,13 @@ fn an_interface_that_returns_within_the_lease_has_nobody_told_that_a_member_is_g
             let sim = Sim::new(seed);
             let lan: &'static Lan = Box::leak(Box::default());
             let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
-            let member = open_member_on(&sim, groups, 0xb6, |_| {}, |_| {});
+            // By the default policy the end of a half is told of by no listener.
+            let at_once = |policy: &mut SessionPolicy| {
+                policy
+                    .select_token_end_on_link_loss(TokenEndOnLinkLoss::AtOnce)
+                    .expect("a build that holds groups admits it");
+            };
+            let member = open_member_on(&sim, groups, 0xb6, |_| {}, at_once);
             let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
             let peer = open_member(&sim, other, 0xa1, |_| {});
             let turn = |ms| {
@@ -2193,6 +2461,121 @@ fn a_step_of_a_group_ends_with_the_callbacks_it_made() {
     });
 }
 
+/// Each value a member puts as its link goes and is laid again beneath its session, at another address,
+/// is handed to its peer, refused to the program, or counted by the peer among the frames it missed:
+/// those its socket took and no network carried too. The CONTROLs are a member that lost none, and that
+/// the peer meets it at the other address. Turned red by a count of what a JOIN passes over that is kept
+/// to the address the JOIN came from (`MulticastDispatcher::frames_missed_by`). Run under each seed of
+/// `SEEDS`.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "session-counts",
+    feature = "udp-listen"
+))]
+#[test]
+fn each_value_put_as_a_link_is_laid_again_is_heard_refused_or_counted() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    use std::sync::Arc;
+
+    use wz_capi_port::{ListenerAsk, SessionApi, SessionDrive, SubscriberSink, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sink::SampleRef;
+
+    use super::sim::{each_seed, Carried, SESSION_HOST};
+
+    const KEY: &str = "demo/told/each";
+
+    each_seed(|seed| {
+        for taken in [0, 1, 3] {
+            let case = format!("{taken} taken by the socket and lost, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let lan: &'static Lan = Box::leak(Box::default());
+            let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
+            let member = open_member_on(&sim, groups, 0xb6, |_| {}, |_| {});
+            let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+            let peer = open_member_on(&sim, WorldGroups::on(other, |_| {}), 0xa1, |_| {}, |_| {});
+            let turns = |ms: u64| {
+                for _ in 0..ms / 10 {
+                    sim.advance_ms(10);
+                    for session in [&member, &peer] {
+                        assert_eq!(SessionDrive::step_once(&**session, 0), Ok(()), "{case}");
+                    }
+                }
+            };
+            let heard = Arc::new(AtomicU64::new(0));
+            let into = Arc::clone(&heard);
+            let sink = SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                into.fetch_add(1, Relaxed);
+            });
+            peer.declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                ListenerAsk::subscriber(Locality::Any, sink),
+            )
+            .expect("the session declares the subscriber");
+            let away = Arc::new(AtomicBool::new(false));
+            let now = Arc::clone(&away);
+            sim.carry_by(move |from, _| {
+                if now.load(Relaxed) && from.ip() == SESSION_HOST {
+                    Carried::Lost
+                } else {
+                    Carried::Once
+                }
+            });
+            turns(2_000);
+            let (mut puts, mut refused) = (0_u64, 0_u64);
+            let mut put = || {
+                let put = member.publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    b"v",
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                );
+                puts += 1;
+                refused += u64::from(put.is_err());
+                turns(20);
+            };
+            for _ in 0..5 {
+                put();
+            }
+            assert_eq!(heard.load(Relaxed), 5, "CONTROL: heard, {case}");
+            away.store(true, Relaxed);
+            for _ in 0..taken {
+                put();
+            }
+            away.store(false, Relaxed);
+            lan.lays_again.store(true, Relaxed);
+            lan.moved.store(true, Relaxed);
+            sim.relay(SESSION_HOST, LAID_AGAIN_ON);
+            sim.refuse_next_datagram_of(SESSION_HOST, 0, libc::ENETUNREACH);
+            for _ in 0..50 {
+                put();
+            }
+            assert!(!lan.moved.load(Relaxed), "CONTROL: laid again, {case}");
+            turns(3_000);
+            let (heard, missed) = (
+                heard.load(Relaxed),
+                SessionApi::session_counts(&*peer)
+                    .expect("an open session")
+                    .frames_missed,
+            );
+            assert!(missed >= taken, "{missed} missed, {case}");
+            assert_eq!(
+                heard + refused + missed,
+                puts,
+                "{heard} heard, {refused} refused, {missed} missed, {case}"
+            );
+            SessionDrive::close(&*member);
+            SessionDrive::close(&*peer);
+        }
+    });
+}
+
 /// A step that waited in its group's receive reads what the group holds by then, up to a step's
 /// bound, as one that waited beside the session's links does: a burst that came at once is handed out
 /// by the one step, and not a datagram a step. Turned red by a step whose one wait is read for one
@@ -2259,6 +2642,150 @@ fn a_step_that_waited_in_a_groups_receive_reads_the_burst_it_found() {
             SessionDrive::close(&*own);
             SessionDrive::close(&*other);
         }
+    });
+}
+
+/// A session's unicast link beside its group is the node it was as another member comes: a value over it
+/// says it came up no later than it did, by which an advanced subscriber asks a node that may still tell
+/// what it declared once of that link, and not again for each member. The CONTROL is the member, counted
+/// as a node that came. Turned red by a count read as the session's last where a group stands beside its
+/// one link (`GetRoom::link_came`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "advanced",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query"
+))]
+#[test]
+fn a_member_that_comes_makes_the_link_beside_its_group_no_later_one() {
+    use super::sim::{each_seed, SESSION_HOST, STAND_IN_AT};
+    use super::CatchAll;
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, SubscriberSink, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::sink::SampleRef;
+
+    const KEY: &str = "demo/beside";
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = sim.stand_in_announcing(STAND_IN_AT, 0xc3, WhatAmI::Peer, CatchAll::None);
+        let own = open_member_under(
+            &sim,
+            SESSION_HOST,
+            0xa1,
+            |config| {
+                config.set_dial([format!("udp/{STAND_IN_AT}")]);
+            },
+            |_| {},
+        );
+        let links: Arc<Mutex<Vec<u32>>> = Arc::default();
+        let into = links.clone();
+        let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            into.lock().unwrap().push(sample.stated_untold_link());
+        });
+        own.declare_entity_on_wire(
+            KEY,
+            WireKey::literal(),
+            None,
+            ListenerAsk::subscriber(Locality::Any, sink),
+        )
+        .expect("the session declares the subscriber");
+        let _own_turned = sim.beside(&own);
+        sim.turns_until("the link to be up", || own.faces_up() == 1);
+        peer.push(KEY, b"first");
+        sim.turns_until("the first value", || links.lock().unwrap().len() == 1);
+        let came = own.nodes_came();
+
+        let other = open_member_under(
+            &sim,
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+            0xc5,
+            |_| {},
+            |_| {},
+        );
+        let _other_turned = sim.beside(&other);
+        sim.turns_with_time(5, "the member to be known", || {
+            own.group_member_zids().len() == 1
+        });
+        assert!(own.nodes_came() != came, "CONTROL: seed {seed:#x}");
+        peer.push(KEY, b"second");
+        sim.turns_until("the second value", || links.lock().unwrap().len() == 2);
+        let links = links.lock().unwrap();
+        assert!(links[0] != 0, "CONTROL: seed {seed:#x}, told all of");
+        assert_eq!(links[0], links[1], "seed {seed:#x}");
+        SessionDrive::close(&*own);
+        SessionDrive::close(&*other);
+    });
+}
+
+/// The answer of the node at the end of a session's unicast link is read as whole at its Final beside a
+/// group whose member says nothing: an advanced subscriber hands on what that node keeps, and waits for no
+/// other's answer first. The CONTROL is the member, which owes its own. Turned red by a link whose answer
+/// is read in a build with a listener alone (`Session::node_answered`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "advanced",
+    feature = "multicast-beside-unicast",
+    feature = "query"
+))]
+#[test]
+fn the_answer_over_a_link_beside_a_group_waits_for_no_member() {
+    use super::get::remote_get;
+    use super::sim::{each_seed, SESSION_HOST, STAND_IN_AT};
+    use super::{CatchAll, Command};
+    use wz_capi_port::{GetsOwner, PeerLists, SessionDrive, WireKey};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = sim.stand_in_announcing(STAND_IN_AT, 0xc3, WhatAmI::Peer, CatchAll::None);
+        let own = open_member_under(
+            &sim,
+            SESSION_HOST,
+            0xa1,
+            |config| {
+                config.set_dial([format!("udp/{STAND_IN_AT}")]);
+            },
+            |_| {},
+        );
+        let _own_turned = sim.beside(&own);
+        let other = open_member_under(
+            &sim,
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+            0xc5,
+            |_| {},
+            |_| {},
+        );
+        let other_turned = sim.beside(&other);
+        sim.turns_with_time(5, "the link and the member", || {
+            own.faces_up() == 1 && own.group_member_zids().len() == 1
+        });
+        drop(other_turned);
+        peer.send(Command::Answer("demo/beside", b"kept"));
+        let place: &'static u64 = Box::leak(Box::default());
+        let owner = GetsOwner::of_place(place);
+        let nodes = own.nodes_came();
+        let issued = own.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/beside",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(wz_session_core::query_parts::QueryAsk {
+                    owner: Some(owner),
+                    ..remote_get().ask()
+                }),
+            ),
+            None,
+            wz_capi_port::ReplyCallback::shared(|_: &wz_session_core::reply_sink::ReplyRef<'_>| {}),
+        );
+        assert!(issued.is_ok(), "seed {seed:#x}: {issued:?}");
+        sim.turns_until("the answer over the link", || {
+            own.node_answered(owner, &[0xc3; 4], Some(nodes))
+        });
+        assert!(
+            !own.node_answered(owner, &[0xc5; 4], Some(nodes)),
+            "CONTROL: seed {seed:#x}"
+        );
+        SessionDrive::close(&*own);
+        SessionDrive::close(&*other);
     });
 }
 

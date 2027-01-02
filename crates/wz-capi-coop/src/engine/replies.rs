@@ -190,16 +190,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut why = Dropped::Unread;
         match named {
             LongKeyRead::Long(key) => {
-                let left = self.hand_under_key(held, key, record, &mut |held, named| {
-                    self.hand_reply(
-                        held,
-                        face,
-                        from,
-                        #[cfg(wz_leaves_answers)]
-                        &mut *taken,
-                        named,
-                    );
-                });
+                let left = self.hand_under_key(
+                    held,
+                    key,
+                    record,
+                    super::KeyedHand::new(&mut |held, named| {
+                        self.hand_reply(
+                            held,
+                            face,
+                            from,
+                            #[cfg(wz_leaves_answers)]
+                            &mut *taken,
+                            named,
+                        );
+                    }),
+                );
                 let Some(left) = left else {
                     return;
                 };
@@ -276,8 +281,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         {
             let sender = wz_session_core::wire_id::entity_sender(said.token_id);
-            let node =
-                super::group_at(&held.0.faces, face.at()).and_then(|group| group.node_tag(sender));
+            let node = super::group_at(&held.0.faces, face.at())
+                .and_then(|group| group.node_tagged(sender));
             let said = |node| tables(&held.0.app).said_already(get, face.at(), node);
             if node.is_some_and(said) {
                 return;
@@ -346,7 +351,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ),
         places: Option<&registry::LinkLegs>,
         #[cfg_attr(
-            not(any(all(wz_leaves_answers, wz_own_snapshot), test)),
+            not(any(all(wz_leaves_answers, wz_own_snapshot), all(test, feature = "std"))),
             allow(unused_variables)
         )]
         issue: bool,

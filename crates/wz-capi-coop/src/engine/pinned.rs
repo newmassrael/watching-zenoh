@@ -216,8 +216,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// The links a token on `key` is still said over once one was taken out of a face's rows because
 /// the node that declared it was lost, beside the `holders` its caller counts: a face's one peer
 /// lost with its link (`Session::hand_lost_tokens`), a group's member with its lease or its Close
-/// (`DirectSink::retract_member`), or once one was written to them as a member so lost was heard
-/// again (`DirectSink::answers_a_return`). The token `news` tells of, of the face at `at`, is none
+/// (`DirectSink::retract_rows`), or a member so lost that is heard again (`TokenNews`). The token `news` tells of, of the face at `at`, is none
 /// of them. A key is alive while one node says it, whichever it is, as
 /// zenoh's tables tell a key's end at a face's close only where no face holds a token on it
 /// (`zenoh/src/net/routing/dispatcher/face.rs` @
@@ -228,8 +227,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// the hold that took the token: a row of another member of the group counts, and one whose own
 /// retraction is owed, so of nodes that all went, on whichever threads, the hold that takes the
 /// last row finds none and tells the key gone. The rows on the key alone are read
-/// ([`registry::tokens_on`]), and none where the news says that no other is on it
+/// ([`registry::tokens_on`]), each once, and none where the news says that no other is on it
 /// (`TokenNews::said_alone`).
+///
+/// Of a token that is over, each other that no word confirms is held from here on by those that one was
+/// told to (`TableViewMut::tell_for`): the key is told gone to none of them while another says it, and
+/// that other ends for those alone that hold it.
 // Out of line: the walk of the faces is made at a loss alone, by a body its caller's frame would
 // otherwise carry through every callback it makes.
 #[cfg(all(feature = "liveliness", wz_counts_others))]
@@ -239,7 +242,7 @@ pub(super) fn still_said<
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 >(
-    core: &EngineState<L, C, Abi>,
+    core: &mut EngineState<L, C, Abi>,
     news: &TokenNews,
     at: usize,
     mut holders: KeyHolders,
@@ -248,28 +251,39 @@ pub(super) fn still_said<
         return holders;
     }
     let said = news.sample();
-    // SAFETY: the session's state is borrowed for the whole of this, and no row is written meanwhile.
+    #[cfg(feature = "group")]
+    let over = said.kind == LivelinessSampleKind::Delete;
+    // SAFETY: the session's state is borrowed for the whole of this, no row is let go of meanwhile, and
+    // what one says is written between the reads of two.
     for token in unsafe { registry::tokens_on(&LentKeys::from(core.keys), said.keyexpr) } {
         let TokenRow::Peer {
             face,
             id,
             gone: false,
+            known,
         } = token
         else {
             continue;
         };
-        if (face, id) != (at, said.token_id) {
-            if let Some(place) = core.faces.get(face) {
-                holders.hold(link_sets::face_link(&place.row));
-            }
+        if (face, id) == (at, said.token_id) {
+            continue;
         }
+        let Some(place) = core.faces.get_mut(face) else {
+            continue;
+        };
+        holders.hold(link_sets::face_link(&place.row));
+        #[cfg(feature = "group")]
+        if over && !known {
+            (place.row.peer.tokens_mut()).tell_for(id, said.keyexpr, news);
+        }
+        #[cfg(not(feature = "group"))]
+        let _ = known;
     }
     holders
 }
 
 /// The other links the node that declared the token `news` tells of, read over the face at place
-/// `at`, tells the same token over, and that face's own where the node stands at another address of
-/// its group too: a node held by two links, each dialled by one of the two nodes, or by a link and a
+/// `at`, tells the same token over: a node held by two links, each dialled by one of the two nodes, or by a link and a
 /// group, tells each of its tokens over both under the one id it gave it, and
 /// zenoh-pico keeps a session's remote tokens by that id alone, a repeat telling nothing
 /// (`vendor/zenoh-pico/src/session/liveliness.c` @
@@ -296,25 +310,19 @@ pub(super) fn said_by_node<
     let said = news.sample();
     let taken_back = said.kind == LivelinessSampleKind::Delete;
     let token = core.faces.said_token((at, said.token_id));
-    let mut from = (0, None);
-    while from.0 < core.faces.places() {
-        let other = from.0;
-        let Some(id) = core.faces.token_beside(&token, from) else {
-            from = (other.saturating_add(1), None);
+    for other in 0..core.faces.places() {
+        let Some(id) = core.faces.token_beside(&token, other) else {
             continue;
         };
-        from.1 = Some(wz_session_core::wire_id::entity_sender(id));
         let Some(place) = core.faces.get_mut(other) else {
             continue;
         };
         let stood = if taken_back {
             place.row.peer.tokens_mut().take_back(id, said.keyexpr)
         } else {
-            place
-                .row
-                .peer
-                .tokens()
-                .holds(id, said.keyexpr, EntityId::MAX)
+            // Told there, whether or not its node is known to say it still.
+            let row = place.row.peer.tokens().said_on(id, said.keyexpr);
+            row.is_some_and(|row| !row.is_gone())
         };
         if stood {
             links.hold(link_sets::face_link(&place.row));
@@ -347,25 +355,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.hand_gone_tokens(None);
     }
 
-    /// Hand the liveliness subscribers the tokens of the face at `at` its peer did not say again as
-    /// it answered an ask for all it declares, as [`Self::hand_lost_tokens`] hands a lost link's: the
-    /// link lost their retractions.
+    /// Hand the liveliness subscribers the tokens of the face at `at` nothing its peer said tells of, as
+    /// [`Self::hand_lost_tokens`] hands a lost link's: with `turned`, those of the group's member tagged by
+    /// its first as ones that are gone, as the member is silent past its lease, or are there again, where
+    /// the second is `true`, as it goes on in the life it said them in; with none, those its peer did not
+    /// say again as it answered an ask for all it declares, the link having lost their retractions.
     #[cfg(feature = "liveliness")]
     #[inline(always)]
-    pub(super) fn hand_unheard_tokens(&self, at: usize) {
-        self.hand_gone_tokens(Some(at));
+    pub(super) fn hand_untold_tokens(&self, at: usize, turned: Option<(u64, bool)>) {
+        self.hand_gone_tokens(Some((at, turned)));
     }
 
-    /// Hand the liveliness subscribers the tokens that went with no word of their end: those the peer
-    /// of the face at `unheard` left out of its answer ([`Self::hand_unheard_tokens`]), of an open
-    /// session alone, or those of the lost links ([`Self::hand_lost_tokens`]).
+    /// Hand the liveliness subscribers the tokens that are gone, or there again, with no word of theirs:
+    /// those [`Self::hand_untold_tokens`] says `of` a face, of an open session alone, or those of the lost
+    /// links ([`Self::hand_lost_tokens`]).
     #[cfg(feature = "liveliness")]
     #[inline(never)]
-    fn hand_gone_tokens(&self, unheard: Option<usize>) {
+    fn hand_gone_tokens(&self, of: Option<(usize, Option<(u64, bool)>)>) {
         let mut news = TokenNews::default();
         let mut after = None;
         loop {
-            let mut held = match unheard {
+            let mut held = match of {
                 None => LiveCore::of(self.lock()),
                 Some(_) => match self.live() {
                     Some(held) => held,
@@ -374,59 +384,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let_go_news(&held, &mut news);
             let core = &mut held.0;
-            let taken = match unheard {
+            let taken = match of {
                 None => core
                     .departed
-                    .take_lost_token(&core.matching, &mut core.faces, &mut news),
-                Some(at) => core.faces.face_mut(at).and_then(|place| {
-                    let taken = place.row.peer.tokens_mut().take_unheard(&mut news, after);
-                    taken.then(|| {
-                        after = Some(news.sample().token_id);
-                        core.matching.wrote();
-                        at
+                    .take_lost_token(&core.matching, &mut core.faces, &mut news)
+                    .map(|at| (at, true)),
+                Some((at, turned)) => {
+                    news.read_after(tables(&core.app).last_entity_id());
+                    #[cfg(not(feature = "group"))]
+                    let _ = turned;
+                    core.faces.get_mut(at).and_then(|place| {
+                        let mut tokens = place.row.peer.tokens_mut();
+                        let taken = match turned {
+                            #[cfg(feature = "group")]
+                            Some(turned) => tokens.take_turned(turned, &mut news, after),
+                            _ => (tokens.take_unheard(&mut news, after))
+                                .then(|| (news.sample().token_id, true)),
+                        };
+                        taken.map(|(id, told)| {
+                            after = Some(id);
+                            core.matching.wrote();
+                            (at, told)
+                        })
                     })
-                }),
+                }
             };
-            let Some(at) = taken else {
+            let Some((at, told)) = taken else {
                 // Every token handed: the places departed faces kept for theirs go.
                 #[cfg(feature = "listen")]
-                if unheard.is_none() {
+                if of.is_none() {
                     core.let_go_retracted();
                 }
                 return;
             };
-            self.hand_unsaid_token(held, &news, at);
-        }
-    }
-
-    /// Hand the liveliness subscribers the tokens of the group's member tagged `member`, of the face at
-    /// `at`, that its loss told gone, as ones that are there again: it goes on in the life it said them
-    /// in, and sent nothing since that this node did not hear, or is asked for none. Whether any was.
-    #[cfg(all(feature = "liveliness", feature = "group"))]
-    #[cold]
-    #[inline(never)]
-    pub(super) fn hand_let_go_tokens(&self, at: usize, member: u64) -> bool {
-        let mut news = TokenNews::default();
-        let mut after = None;
-        while let Some(mut held) = self.live() {
-            let_go_news(&held, &mut news);
-            let core = &mut held.0;
-            news.read_after(tables(&core.app).last_entity_id());
-            let Some(place) = core.faces.get_mut(at) else {
-                break;
-            };
-            let peer = &mut place.row.peer;
-            let taken = peer.tokens_mut().take_let_go(member, &mut news, after);
-            let Some((id, told)) = taken else {
-                break;
-            };
-            after = Some(id);
-            core.matching.wrote();
             if told {
                 self.hand_unsaid_token(held, &news, at);
             }
         }
-        after.is_some()
     }
 
     /// Hand `news` of a token that went, or is there again, under `held` with no word of its node
@@ -487,7 +481,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let sample = news.sample();
         let fan = PinnedFanOut::token(sample.keyexpr, news.historical()).through(news.face_link());
         #[cfg(feature = "group")]
-        let fan = fan.came_after(news.came());
+        let fan = fan.came_after(news.came()).told_to(news.audience());
         #[cfg(all(feature = "liveliness-by-key", not(feature = "link-sets")))]
         let fan = fan.beside(holders);
         #[cfg(feature = "link-sets")]
@@ -831,15 +825,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     #[cfg(feature = "liveliness")]
                     Listener::Tokens(row) => match (open, &*walk) {
-                        (true, &Walk::Token(sample, _, stood)) => {
-                            self.tell_token(row, entity.retired(), sample, stood);
+                        (true, Walk::Token(sample, _, stood)) => {
+                            self.tell_token(row, entity.retired(), sample, *stood);
                         }
                         #[cfg(feature = "advanced")]
-                        (true, &Walk::TokenMissed(sample, _)) => {
+                        (true, Walk::TokenMissed(sample, _)) => {
                             self.tell_missed_token(row, entity.retired(), sample);
                         }
                         (true, Walk::History(history)) => {
-                            self.tell_token(row, entity.retired(), history.sample(), true);
+                            self.tell_token(row, entity.retired(), &history.sample(), true);
                         }
                         _ => {}
                     },
@@ -1120,8 +1114,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .joins()
             .find(|group| group.at() == at && !group.has_ended());
         let owes = |row: usize, zid: &SessionZid| {
-            let node = group?.node_tag(group::member_tag(row)?)?;
-            taken.owes_member(at, node, zid.as_slice_apart())
+            taken.owes_member(at, group?.node_tag(row)?, zid.as_slice_apart())
         };
         let mut unclear = false;
         for (row, member) in group.iter().flat_map(|group| group.members()) {
@@ -1159,10 +1152,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let held = self.live()?;
         let core = &held.0;
         let (_, place) = core.faces.placed().find(|(held, _)| *held == at)?;
-        #[cfg(feature = "listen")]
-        let came = place.facts.came(wz_capi_port::Comers::Later);
-        #[cfg(not(feature = "listen"))]
-        let came = core.engine.get_room.nodes_came();
+        let came = super::link_came(core, place);
         // The count wraps, so a node came after another where it is less than half of it on.
         let after = came.wrapping_sub(nodes);
         let stood = after == 0 || after > u32::MAX / 2;

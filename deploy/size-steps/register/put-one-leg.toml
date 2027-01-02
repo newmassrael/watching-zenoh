@@ -1,0 +1,11 @@
+title = "one leg of a put: what it asks of the link is a value, and one loop runs the passes"
+design = "docs/size/steps/size-030-structural.md"
+section = "R5"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd"]
+owner = "size-030"
+# Library .text of the delivered form: gross MT 23,462, ST 18,359; net MT 2,000 to 8,000, ST 1,000
+# to 6,100, estimated, not built. take_put and the prepared put stay.
+deletes = ["OfferedLeg", "Session::retry_on_faces", "Session::atomic_on_faces", "Session::chains_to_their_end", "Session::send_under_promises", "Session::legs_until_room"]
+after = ["room-wait-row"]

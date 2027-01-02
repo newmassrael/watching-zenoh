@@ -172,13 +172,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("sending_on", offset_of!(Engine, sending_on)));
     #[cfg(all(wz_session_turns, feature = "session-counts"))]
     engine.push(("kept_out", offset_of!(Engine, kept_out)));
-    #[cfg(all(
-        feature = "threads",
-        feature = "push",
-        feature = "tx-held-wait",
-        not(wz_session_turns)
-    ))]
-    engine.push(("declares_run", offset_of!(Engine, declares_run)));
     #[cfg(wz_send_lock)]
     engine.push(("send_lock", offset_of!(Engine, send_lock)));
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]

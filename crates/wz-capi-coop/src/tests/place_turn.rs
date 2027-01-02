@@ -13,7 +13,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::policy::HeldPublishDrop;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
-#[cfg(wz_face_places)]
+#[cfg(any(wz_face_places, wz_in_place, wz_one_lock))]
 use wz_session_core::session_init_params::HeldDrop;
 use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::sink::SampleRef;
@@ -46,17 +46,19 @@ fn put_of(
 }
 
 /// Hold what a send to `listener`'s first client holds on this thread while `held` runs: the send
-/// place of its face, or the send lock its faces share.
+/// place of its face, the send lock its faces share, or the session's one lock.
 fn holding(listener: &IpEngine, held: impl FnOnce()) {
     #[cfg(wz_face_places)]
     listener
         .holding_the_send_place_of(0, held)
         .expect("the client's face holds its link at the first place");
-    #[cfg(wz_lock_turns)]
+    #[cfg(wz_send_lock)]
     listener.holding_the_send_lock_awaited(|_| held());
+    #[cfg(wz_one_lock)]
+    listener.holding_as_a_send_on(0, held);
 }
 
-/// How many puts of `session` found a send place, or the send lock, held.
+/// How many puts of `session` found a send place, the send lock or the session's one lock held.
 fn found_held(session: &IpEngine) -> usize {
     session.takes.puts_found_held.load(Ordering::SeqCst)
 }
@@ -70,7 +72,7 @@ fn lost(session: &IpEngine) -> u64 {
 /// A listener under `held-publish-drop = drop` that waits `wait_us` before it drops, with the
 /// clients linked to it and what each heard on [`DOWN`].
 struct Linked {
-    #[cfg(wz_lays_puts)]
+    #[cfg(any(wz_lays_puts, wz_in_place, wz_one_lock))]
     endpoint: String,
     listener: HandedSession,
     clients: Vec<HandedSession>,
@@ -108,6 +110,11 @@ impl Linked {
             SESSION_HOST,
             |config| {
                 config.max_faces = clients.into();
+                // The queue whose put waits behind another thread's wait for room.
+                #[cfg(any(wz_in_place, wz_one_lock))]
+                {
+                    config.tx_queue.held_drop = HeldDrop::WaitThenTell;
+                }
                 configure(config);
             },
             |config| {
@@ -147,7 +154,7 @@ impl Linked {
             .collect();
         sim.turns_to_rest();
         Self {
-            #[cfg(wz_lays_puts)]
+            #[cfg(any(wz_lays_puts, wz_in_place, wz_one_lock))]
             endpoint,
             listener,
             clients,
@@ -167,7 +174,7 @@ impl Linked {
 
 /// The orders of the two threads, searched by the model checker (`wz_host_sync::model`).
 mod searches {
-    #[cfg(wz_face_places)]
+    #[cfg(any(wz_face_places, wz_in_place, wz_one_lock))]
     use super::super::sim::in_one_order;
     use super::super::sim::{drawn_schedules, every_schedule};
     use super::*;
@@ -518,9 +525,14 @@ mod searches {
             (false, PAST_A_CLOSE_NS),
             (true, STILL_NS),
         ];
-        for (by_the_library, (close_stands, still_ns)) in [false, true]
-            .into_iter()
-            .flat_map(|by| stands.map(|stands| (by, stands)))
+        // Off the program's own transport each session sends as one the library drives.
+        let drives: &[bool] = match cfg!(feature = "app-transport") {
+            true => &[false, true],
+            false => &[true],
+        };
+        for (by_the_library, (close_stands, still_ns)) in drives
+            .iter()
+            .flat_map(|by| stands.map(|stands| (*by, stands)))
         {
             let mut came_to = [0; 2];
             // The close comes as the put begins to wait for the place, or once its wait is over.
@@ -529,6 +541,7 @@ mod searches {
                 let (stood, sent) = in_one_order(move |sim| {
                     let world = Linked::up(sim, 1, HeldPublishDrop::HeldFaces, Some(WAIT_US));
                     let listener: &IpEngine = &world.listener;
+                    #[cfg(feature = "app-transport")]
                     if by_the_library {
                         listener.driven_by_the_library();
                     }
@@ -1282,6 +1295,56 @@ mod searches {
             });
             assert!(found_held(listener) > 0, "CONTROL: the place was held");
             assert_eq!(own, Err(FanoutError::SessionClosed), "told the close");
+        });
+    }
+
+    /// A droppable put that waited for its turn on the lock its session's sends share, which a send that
+    /// waits for its link's room keeps for as long, has for its own link's room what that left of its one
+    /// wait. CONTROL: a put that waits for no turn has the whole of it there. Turned red by a link
+    /// given the put's whole wait after its turn (`Session::write_lane`, `Session::turn_left_us`).
+    #[cfg(any(wz_in_place, wz_one_lock))]
+    #[test]
+    fn a_droppable_put_waits_once_for_its_turn_and_its_links_room() {
+        use wz_runtime_coop::ClockSource;
+        const WAIT_MS: u64 = 10;
+        const MS_NS: u64 = 1_000_000;
+        /// More puts than a link that takes nothing holds of its own.
+        const MOST: usize = 64;
+        in_one_order(|sim| {
+            let world = Linked::up(sim, 1, HeldPublishDrop::EveryFace, Some(WAIT_MS * 1_000));
+            let listener: &IpEngine = &world.listener;
+            let to = world.endpoint.trim_start_matches("tcp/").parse();
+            let client = sim
+                .dialled_from(super::super::sim::host(3), to.expect("an address"))
+                .expect("the client dialled");
+            sim.withhold_room(client);
+            let clock = sim.clock();
+            let waited_us = || {
+                let started = clock.now_us();
+                // Dropped by its link in the send, it goes on as one sent; before the send, it is told.
+                let own = put(listener, CongestionControl::Drop);
+                assert!(matches!(own, Ok(0) | Err(FanoutError::HeldConduit)));
+                clock.now_us() - started
+            };
+            let alone = (0..MOST).map(|_| waited_us()).find(|&us| us != 0);
+            assert_eq!(alone, Some(WAIT_MS * 1_000), "CONTROL: held by no other");
+            let taken = Parker::new();
+            let waited = scope(|threads| {
+                let holder = threads.spawn(|| {
+                    holding(listener, || {
+                        taken.unpark();
+                        // The put waits for its turn by now: half its wait goes by.
+                        Parker::new().park_timeout_ns(MS_NS);
+                        clock.advance_ms(WAIT_MS / 2);
+                    });
+                });
+                taken.park();
+                let waited = waited_us();
+                holder.join();
+                waited
+            });
+            assert_eq!(found_held(listener), 1, "CONTROL: it waited for its turn");
+            assert_eq!(waited, WAIT_MS * 1_000, "one wait in all");
         });
     }
 

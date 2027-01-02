@@ -392,7 +392,7 @@ fn a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close(
 // left of it to that thread ends within its time, so the other builds have nothing to hold it to.
 #[cfg(wz_close_hands_on)]
 mod stands {
-    use wz_capi_port::FanoutError;
+    use wz_capi_port::{BatchStep, FanoutError};
 
     use super::super::super::super::sim::{SESSION_HOST, STAND_IN_AT};
     use super::super::super::super::warnings;
@@ -411,6 +411,8 @@ mod stands {
         WaitsAndStands(usize),
         /// The declaration of a token.
         Token,
+        /// A put that waits, which the program's batch window holds before the one that stands is made.
+        Window,
     }
 
     /// When the peer of the link ends its stream, which the session's read finds.
@@ -607,6 +609,10 @@ mod stands {
             let play = || {
                 warnings::keep();
                 let mut found_ahead = ends == PeerEnds::Ahead && ends_and_is_read();
+                let batched = (meanwhile == Meanwhile::Window).then(|| {
+                    assert_eq!(engine.batch_all(BatchStep::Start), 1, "CONTROL: a window");
+                    put(BESIDE, CongestionControl::Block)
+                });
                 scope(|threads| {
                     let first = threads.spawn(|| {
                         warnings::keep();
@@ -617,9 +623,9 @@ mod stands {
                     });
                     // Until the put stands or is done.
                     Parker::new().park_timeout_ns(1);
-                    let (mut beside, mut waits, mut declared) = (None, None, 0);
+                    let (mut beside, mut waits, mut declared) = (batched, None, 0);
                     match meanwhile {
-                        Meanwhile::Nothing => {}
+                        Meanwhile::Nothing | Meanwhile::Window => {}
                         Meanwhile::Put => beside = Some(put(BESIDE, CongestionControl::Drop)),
                         Meanwhile::Waits | Meanwhile::WaitsAndStands(_) => {
                             waits = Some(threads.spawn(|| {
@@ -821,6 +827,75 @@ mod stands {
         assert!(late.is_empty(), "{late:?}");
     }
 
+    /// The scene of [`a_close_that_refuses_what_is_owed_ends_within_its_time_wherever_a_put_stands`].
+    #[derive(Clone, Copy)]
+    struct ClosedIfSettled {
+        at: usize,
+    }
+
+    impl Act for ClosedIfSettled {
+        /// How long the close and its report took, in the microseconds of their clock, and whether the
+        /// session closed, where the put stood.
+        type Out = Option<(u64, bool)>;
+
+        fn on<L: CoopLinks + 'static>(self, sim: &Sim, scene: Scene<L>, _over: Over) -> Self::Out {
+            use wz_host_sync::model::{now_ns, stand_back_after, stood_back};
+
+            let Scene { engine, names, .. } = scene;
+            engine.release_query(names.query);
+            sim.rest(&engine);
+            assert!(engine.is_settled(), "CONTROL: nothing owed");
+            let options = PublishOptions::put()
+                .with_locality(Locality::Any)
+                .with_congestion_control(CongestionControl::Block);
+            scope(|threads| {
+                let stands = threads.spawn(|| {
+                    stand_back_after(self.at, 2_000 * CLOSE_US);
+                    let _ = engine.publish_on_wire_all(KEY, &WireKey::literal(), STANDS, &options);
+                    stood_back()
+                });
+                // Until the put stands or is done.
+                Parker::new().park_timeout_ns(1);
+                let began = now_ns();
+                let closed = engine.close_if_settled().is_ok();
+                #[cfg(feature = "link-facts")]
+                let report = engine.close_report();
+                let took_us = (now_ns() - began) / 1_000;
+                #[cfg(feature = "link-facts")]
+                assert_eq!(
+                    report == crate::CloseReport::Stands,
+                    !closed,
+                    "told of the close made"
+                );
+                stands.join().then_some((took_us, closed))
+            })
+        }
+    }
+
+    /// A close that refuses what the session owes its program, and the report after it, end within the one
+    /// time of a close wherever a thread stands still inside a put of the session: closed where nothing is
+    /// owed, and refused, the session left open, where that thread keeps it from being read. CONTROL: some
+    /// put stood with the session in its hands and some without. Turned red by a take of the session ahead
+    /// of the close that reads no time, and by one of the report's.
+    #[test]
+    fn a_close_that_refuses_what_is_owed_ends_within_its_time_wherever_a_put_stands() {
+        for &over in FORMS {
+            let (mut late, mut closes) = (Vec::new(), [0; 2]);
+            for at in 0.. {
+                let closed = in_one_order(move |sim| on_scene(sim, over, ClosedIfSettled { at }));
+                let Some((took_us, closed)) = closed else {
+                    break;
+                };
+                closes[usize::from(closed)] += 1;
+                if took_us > CLOSE_US {
+                    late.push((at, took_us, closed));
+                }
+            }
+            assert!(late.is_empty(), "{over:?}: {late:?}");
+            assert!(closes[0] > 0 && closes[1] > 0, "CONTROL: {closes:?}");
+        }
+    }
+
     /// [`a_close_ends_within_its_time_wherever_a_put_stands`] where the peer ends the stream before the close
     /// began, and while it waits for the thread that stands. CONTROL: the read found the end of some before
     /// the close. Turned red by a put that goes with the link its read lost and is answered as sent.
@@ -846,6 +921,20 @@ mod stands {
             FORMS,
             &[CongestionControl::Drop],
             &[Meanwhile::Token],
+            (PeerEnds::Never, None),
+        );
+    }
+
+    /// [`a_close_ends_within_its_time_wherever_a_put_stands`] of a session whose program has a batch window
+    /// open, which the close ends: a put the window holds was answered as sent, and lies on the link the
+    /// thread that stands has. Turned red by an end of the window that waits for a link's place or for the
+    /// session past the close's time, and by a window that goes with its link unsaid.
+    #[test]
+    fn a_window_open_beside_a_put_that_stands_is_heard_or_said() {
+        closes_wherever_a_put_stands(
+            FORMS,
+            &[CongestionControl::Block, CongestionControl::Drop],
+            &[Meanwhile::Window],
             (PeerEnds::Never, None),
         );
     }
