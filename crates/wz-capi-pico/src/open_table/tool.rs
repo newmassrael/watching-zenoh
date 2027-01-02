@@ -29,19 +29,22 @@ pub unsafe fn table_of_config(
     flags: u32,
 ) -> Result<Vec<u8>, ZResult> {
     let mut made = Err(Z_EINVAL);
-    let code = crate::ffi::guarded(|| {
-        let _told = crate::ffi::HandsOn;
-        let Some(state) = crate::abi::handle_ref::<z_loaned_config_t, ConfigState>(config) else {
-            return Z_ERR_NULL;
-        };
-        if flags & !super::frame::KNOWN_FLAGS != 0 {
-            return ZEXT_ERR_UNSUPPORTED;
-        }
-        if flags & !BOUND != 0 {
-            return Z_EINVAL;
-        }
-        made = super::write::table_of(state, flags);
-        Z_OK
+    let code = crate::ffi::step(|| {
+        crate::ffi::guarded(|| {
+            let _told = crate::ffi::HandsOn;
+            let Some(state) = crate::abi::handle_ref::<z_loaned_config_t, ConfigState>(config)
+            else {
+                return Z_ERR_NULL;
+            };
+            if flags & !super::frame::KNOWN_FLAGS != 0 {
+                return ZEXT_ERR_UNSUPPORTED;
+            }
+            if flags & !BOUND != 0 {
+                return Z_EINVAL;
+            }
+            made = super::write::table_of(state, flags);
+            Z_OK
+        })
     });
     match code {
         Z_OK => made,
@@ -55,12 +58,14 @@ pub fn table_of_document(document: &CStr, flags: u32) -> Result<Vec<u8>, ZResult
     let mut config = z_owned_config_t::null_value();
     // SAFETY: a config of this frame, made, stated and dropped here, and a C string.
     unsafe {
-        let code = crate::config::z_config_default(&mut config);
+        let code = crate::ffi::step(|| crate::config::z_config_default(&mut config));
         if code != Z_OK {
             return Err(code);
         }
         let loaned = crate::config::z_config_loan_mut(&mut config);
-        let code = crate::config_policy::zext_config_apply_document(loaned, document.as_ptr());
+        let code = crate::ffi::step(|| {
+            crate::config_policy::zext_config_apply_document(loaned, document.as_ptr())
+        });
         let made = match code {
             Z_OK => table_of_config(crate::config::z_config_loan(&config), flags),
             refused => Err(refused),
@@ -77,10 +82,12 @@ pub fn table_of_document(document: &CStr, flags: u32) -> Result<Vec<u8>, ZResult
 /// `Z_ERR_SYSTEM_OUT_OF_MEMORY` for a heap with no room.
 pub fn text_of(bytes: &[u8]) -> Result<String, ZResult> {
     let mut told = Err(Z_EINVAL);
-    let code = crate::ffi::guarded(|| {
-        let _told = crate::ffi::HandsOn;
-        told = super::text::text_of(bytes);
-        Z_OK
+    let code = crate::ffi::step(|| {
+        crate::ffi::guarded(|| {
+            let _told = crate::ffi::HandsOn;
+            told = super::text::text_of(bytes);
+            Z_OK
+        })
     });
     match code {
         Z_OK => told,
