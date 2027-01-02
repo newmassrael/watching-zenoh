@@ -266,6 +266,7 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
         let peer = link_told_of(core, face);
         self.link_peer = peer.map_or(Default::default(), |peer| peer.zid.into_padded());
         self.untold_link = peer.map_or(0, |peer| peer.untold_link());
+        self.push.mark(peer.is_some_and(|peer| peer.ends()));
     }
 
     /// What the link says of each sample: the node at its far end, and the link while that may still
