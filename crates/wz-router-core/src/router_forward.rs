@@ -24106,6 +24106,82 @@ mod tests {
         assert_eq!(sink_gateway.frame_count(), 1, "the node's own Put");
     }
 
+    /// A peer that has not ended its initial declarations may hold what it has not said yet, so a put and a
+    /// query whose source lies south of the node, a client's or the node's own, go to it with nothing of it
+    /// known, and once where it declared it (`zenoh/src/net/routing/hat/peer/pubsub.rs` and `queries.rs`
+    /// @ `dst.has_unfinalized_initial_interest = true`). The CONTROL is a peer that ended them, which is
+    /// sent neither, and a put of another peer, which is transit. Turned red by a route that reads the
+    /// declarations of a peer still telling as all it holds ([`OnTables::owed_unsaid`]).
+    #[test]
+    fn what_comes_from_the_south_goes_to_a_peer_that_still_tells_what_it_declares() {
+        use super::peer_differential_tests::Seen;
+
+        let ends = |fwd: &RouterForwarder, face: FaceId| {
+            let end = wz_session_core::lent_control::LentDeclaration::FinalReply {
+                interest_id: INITIAL_INTEREST_ID,
+            };
+            let end = end
+                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                .read_back()
+                .expect("an answer's end");
+            forward_one(fwd, face, NetworkMessage::Declare(Box::new(end)));
+        };
+        let fwd = RouterForwarder::peer(zid(0x01));
+        let (telling, telling_sink) = face(zid(0xBB), WIRE_PEER);
+        let (told, told_sink) = face(zid(0xDD), WIRE_PEER);
+        let (client, _client_sink) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &telling);
+        fwd.register(FaceId(1), &told);
+        fwd.register(FaceId(2), &client);
+        ends(&fwd, FaceId(1));
+        let sent = || {
+            [&telling_sink, &told_sink].map(|sink| {
+                let sent = sent_in_order(sink);
+                sink.reset();
+                let of = |is: fn(&Seen) -> bool| sent.iter().filter(|seen| is(seen)).count();
+                (
+                    of(|seen| matches!(seen, Seen::Push { .. })),
+                    of(|seen| matches!(seen, Seen::Request { .. })),
+                )
+            })
+        };
+        let put = |from: FaceId| {
+            let push = wz_session_core::push_build::build_push_literal("demo/a", b"x")
+                .expect("build push");
+            forward_one(&fwd, from, NetworkMessage::Push(Box::new(push)));
+        };
+        sent();
+
+        put(FaceId(2));
+        assert_eq!(sent(), [(1, 0), (0, 0)], "a client's put");
+        fwd.publish("demo/b", b"y").expect("publish");
+        assert_eq!(sent(), [(1, 0), (0, 0)], "the node's own put");
+        forward_one(&fwd, FaceId(2), request_best(3, "demo/q"));
+        assert_eq!(sent(), [(0, 1), (0, 0)], "a client's query");
+        let key = wz_session_core::wire_key::WireKey::literal("demo/q").expect("a literal key");
+        let own = wz_session_core::request_build::build_request_query(77, key).expect("request");
+        fwd.local_get(&own);
+        assert_eq!(sent(), [(0, 1), (0, 0)], "the node's own query");
+        put(FaceId(1));
+        assert_eq!(sent(), [(0, 0), (0, 0)], "CONTROL: a peer's put is transit");
+
+        forward_one(&fwd, FaceId(0), declare_sub("demo/a"));
+        forward_one(&fwd, FaceId(0), declare_qabl("demo/q", false));
+        sent();
+        put(FaceId(2));
+        forward_one(&fwd, FaceId(2), request_best(4, "demo/q"));
+        assert_eq!(sent(), [(1, 1), (0, 0)], "one that declared it too, once");
+        ends(&fwd, FaceId(0));
+        sent();
+        fwd.publish("demo/b", b"y").expect("publish");
+        forward_one(&fwd, FaceId(2), request_best(5, "demo/r"));
+        assert_eq!(
+            sent(),
+            [(0, 0), (0, 0)],
+            "one that ended them declared it not"
+        );
+    }
+
     /// R2902 — the query twin: a client's Query is owed to a gateway that declared no queryable,
     /// since the gateway does not say what its other remotes host. A gateway has no queryable
     /// info, so it is never the complete BestMatching winner and is asked when the peer hat's
