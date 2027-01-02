@@ -24276,6 +24276,47 @@ mod tests {
         );
     }
 
+    /// A query of the node's own session that asks for what no declaration names yet
+    /// ([`OwnSends::unsaid`]) is sent once to each node that did not say it told all: a client, and a
+    /// peer a router reads. The CONTROLS are the plain query, sent to none of them, and a peer that
+    /// ended its declarations. Turned red by a query sent where the tables lead alone.
+    #[test]
+    fn a_query_for_what_is_not_told_yet_is_sent_to_each_node_still_telling() {
+        let fwd = RouterForwarder::new(zid(0x01));
+        let ends = [
+            face(zid(0xAA), WIRE_CLIENT),
+            face(zid(0xBB), WIRE_PEER),
+            face(zid(0xDD), WIRE_PEER),
+        ];
+        for (at, (end, _)) in (0..).zip(&ends) {
+            fwd.register(FaceId(at), end);
+        }
+        forward_one(&fwd, FaceId(2), end_of_interest(INITIAL_INTEREST_ID));
+        let asked = |id: u32, unsaid: bool| {
+            for (_, sink) in &ends {
+                sink.reset();
+            }
+            let key = wz_session_core::wire_key::WireKey::literal("demo/q").expect("a literal key");
+            let own = wz_session_core::request_build::build_request_query(id.into(), key)
+                .expect("request");
+            let sends = OwnSends {
+                to: None,
+                #[cfg(feature = "own-put-faces")]
+                goes: None,
+                make: None,
+                apart: false,
+                unsaid,
+            };
+            fwd.get_own(&own, &sends);
+            ends.each_ref().map(|(_, sink)| sink.frame_count())
+        };
+        assert_eq!(asked(71, false), [0, 0, 0], "CONTROL: a plain query");
+        assert_eq!(asked(72, true), [1, 1, 0]);
+        forward_one(&fwd, FaceId(0), declare_qabl("demo/q", false));
+        forward_one(&fwd, FaceId(1), declare_qabl("demo/q", false));
+        assert_eq!(asked(73, true), [1, 1, 0], "one that declared it, once");
+    }
+
     /// R2902 — the query twin: a client's Query is owed to a gateway that declared no queryable,
     /// since the gateway does not say what its other remotes host. A gateway has no queryable
     /// info, so it is never the complete BestMatching winner and is asked when the peer hat's
@@ -25627,6 +25668,7 @@ mod tests {
                         goes: None,
                         make: None,
                         apart,
+                        unsaid: false,
                     },
                 )
                 .expect("publish");
