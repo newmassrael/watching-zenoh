@@ -6126,12 +6126,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             self.steps.let_go.set(now_ms.saturating_add(lease_ms));
         }
         if met != 0 {
-            #[cfg(feature = "group-key-form")]
-            if self.facts().list.is_some() {
-                self.cells().await_join(JOIN_GOES_ALONG);
-            } else if !self.steps.answers_near(now_ms) {
-                self.cells().take_awaits(JOIN_GOES_ALONG);
-            }
+            // Whether this session holds the group's list or none: the one that has the member open anew
+            // is another node's, which nothing it sends tells of.
+            self.cells().await_join(JOIN_GOES_ALONG);
             self.steps.answered.set(true);
             self.steps.answered_ms.set(now_ms as u32);
         }
