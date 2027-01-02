@@ -845,6 +845,44 @@ fn a_member_that_comes_back_is_asked_for_what_it_keeps_at_a_node() {
     assert_eq!(asked.load(Ordering::SeqCst), before, "CONTROL");
 }
 
+/// A token one of a group declared stands at each of the others until it is taken back, at a node that
+/// routes the group and at a member that does not. Turned red by a token looked for among those the router
+/// holds alone, which are its links', or among those of links (`Session::token_stands`).
+#[cfg(all(feature = "advanced", feature = "query", feature = "liveliness"))]
+#[test]
+fn a_token_of_a_group_stands_until_it_is_taken_back() {
+    use wz_capi_port::SessionApi;
+
+    let turns = Turns::new(SEED);
+    let program = Arc::new(Program::default());
+    let node = node_config(vec![join(GROUP, 0)]);
+    let node = open_on(&turns, &program, Side::Node, node).expect("the node opens");
+    let config = member_config(Side::Member.id(), GROUP);
+    let member = open_on(&turns, &program, Side::Member, config).expect("the member opens");
+    // Long enough for each to have said its JOIN to the other.
+    turns.for_ms(5_500);
+    for (case, of, at) in [
+        ("at the node", &member, &node),
+        ("at the member", &node, &member),
+    ] {
+        let stands = || SessionApi::token_stands(&**at, "demo/*/alive");
+        assert!(!stands(), "CONTROL, {case}");
+        let token = of
+            .declare_entity_on_wire(
+                "demo/grp/alive",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::token(()),
+            )
+            .expect("the token is declared");
+        turns.for_ms(200);
+        assert!(stands(), "{case}");
+        of.undeclare_entity(token.id);
+        turns.for_ms(200);
+        assert!(!stands(), "{case}: taken back");
+    }
+}
+
 /// A peer's get whose leg on a link its egress rules deny, asked of its group besides, ends with the
 /// member's answer, long before its deadline: the leg the gate answered at once is given back at
 /// the issue, so the get does not wait for a Final from that link's face, which was sent nothing.
