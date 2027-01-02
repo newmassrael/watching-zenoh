@@ -207,8 +207,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if window && !core::mem::take(&mut wait.room_came) {
             // Nobody else serves what comes due in a session this thread steps.
             let left_us = if alone {
-                let (due_ms, _) = self.report_read(StepRead::default());
-                left_us.min(u64::from(due_ms).saturating_mul(1_000).max(LOOK_US))
+                let due_us = u64::from(self.due_ms_now()).saturating_mul(1_000);
+                left_us.min(due_us.max(LOOK_US))
             } else {
                 left_us
             };

@@ -23794,7 +23794,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// their input and their life, and its clock read after the wait a group's receive may have
     /// made. A step that found nothing left how long nothing is due (`StepRead::left_us`), and no row
     /// is read again for it.
+    // In line at the report of a step, which every step of a program's makes: a second caller reads the
+    // due alone, by a body of its own (`Self::due_ms_now`).
     #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
     pub(crate) fn report_read(&self, read: StepRead) -> (u32, u16) {
         let links = self.due.links.load(Ordering::Acquire);
         // The end of the session takes a look away, so one that stands is of a session that does.
@@ -23845,6 +23848,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (wz_runtime_coop::session_drive::wait_ms(due_us), links)
     }
 
+    /// When the session is next due, in milliseconds from now, as a step's report says it
+    /// (`Self::report_read`): what a wait that steps the session sleeps within between two of its steps.
+    #[cfg(all(wz_windows_wait, feature = "send-wait"))]
+    #[cold]
+    #[inline(never)]
+    fn due_ms_now(&self) -> u32 {
+        self.report_read(StepRead::default()).0
+    }
+
     /// How long until a port's stack is due by a timer of its own, in microseconds, `u64::MAX` for
     /// none: a wait reads it as it is gathered (`Self::seat_wait`), but a step that turned a row or
     /// asked a port is reported by what stands after it. One load where no port was asked since none
@@ -23881,6 +23893,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`StepReport::next_due_ms`] as a read's wait reads it, 0 with input held, else the earliest of
     /// the faces' dues and the session's own; and how many links are up, none once it closed.
     #[cfg(not(any(feature = "listen", feature = "group")))]
+    #[inline(always)]
     pub(crate) fn report_read(&self, _read: StepRead) -> (u32, u16) {
         let due_us = (!self.holds_input()).then(|| self.due_us_unheld());
         let Some(mut held) = self.live() else {
