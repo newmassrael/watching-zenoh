@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{EntityRow, ListenerAsk, LivelinessSink, SessionDrive, WireKey};
 use wz_codecs::declare::DeclareVariantIn;
+use wz_session_core::caps::APP_LINK_QUEUE_BYTES;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+use wz_session_core::limit_binding::Quota;
 use wz_session_core::network_message::NetworkMessage;
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP};
@@ -25,6 +27,9 @@ use crate::EngineHold;
 const SOON_MS: u64 = 15_000;
 /// A batch of which two fill the link of a member's stack, and the least of a whole Ethernet frame.
 const BATCHES: [u16; 2] = [1_040, 1_456];
+/// What a member's link queues of what its stack gives it: little, as a build for a device does, or an
+/// answer of a few datagrams waits there whole and its stack drops none.
+const QUEUE: usize = 2_050;
 
 /// The `nth` key of `member`'s tokens, a score of which fill a datagram.
 fn key_of(member: u8, nth: usize) -> String {
@@ -35,9 +40,19 @@ fn key_of(member: u8, nth: usize) -> String {
 fn open(turns: &Turns, network: &Arc<Network>, member: u8, batch: u16) -> EngineHold<WorldMember> {
     let mut config = member_config(member, GROUP);
     config.groups[0].profile.batch_size = batch;
+    // A build that states no limit keeps its own (`queues_little`).
+    let _ = (config.limits).select_app_link_queue_bytes(Quota::at_most(QUEUE));
     turns
         .open(network, member, config)
         .expect("the member joins")
+}
+
+/// Whether the members' links queue no more than [`QUEUE`]: by this build's own limit, or as stated.
+fn queues_little() -> bool {
+    APP_LINK_QUEUE_BYTES <= QUEUE
+        || (member_config(1, GROUP).limits)
+            .select_app_link_queue_bytes(Quota::at_most(QUEUE))
+            .is_ok()
 }
 
 /// Declare a token on `key` of `session`.
@@ -239,8 +254,9 @@ fn what_changes_between_two_datagrams_of_an_answer_is_heard() {
 
 /// A member whose process reads its stack only now and then hears a long answer whole: what it lost it
 /// asks for again, and the answer to that meets its reads elsewhere. The CONTROL is that its stack dropped
-/// some. Turned red by an answer each of whose datagrams lies as far from the ask as it lay the last time
-/// (`GroupNotes::answers_apart_ms`). Run under each seed of `SEEDS`.
+/// some, where the reads lie further apart than the parts do. Turned red by an answer each of whose
+/// datagrams lies as far from the ask as it lay the last time (`GroupNotes::answers_apart_ms`). Run under
+/// each seed of `SEEDS`.
 #[test]
 fn a_member_that_reads_seldom_hears_a_long_answer_whole() {
     const TOKENS: usize = 60;
@@ -269,7 +285,10 @@ fn a_member_that_reads_seldom_hears_a_long_answer_whole() {
             let dropped = network.dropped.load(Ordering::SeqCst);
             let what = format!("read each {apart_ms} ms, {dropped} dropped, seed {seed:#x}");
             assert_eq!(heard, TOKENS, "{what}");
-            assert!(apart_ms < 50 || dropped > 0, "CONTROL: {what}");
+            assert!(
+                apart_ms < 50 || dropped > 0 || !queues_little(),
+                "CONTROL: {what}"
+            );
             SessionDrive::close(&*asker);
             SessionDrive::close(&*first);
         }
