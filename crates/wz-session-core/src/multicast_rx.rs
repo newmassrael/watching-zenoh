@@ -2034,7 +2034,7 @@ where
 /// the bare [`MulticastDispatcher::sweep`] — R311mh extracts it so the AP
 /// `multicast_glue` and MCU `multicast_drive` loops stop hand-mirroring the
 /// identical `sweep_reporting` + `sweep_with(abort_peer_chains)` pair. A
-/// non-reassembly loop calls the bare `sweep` instead.
+/// non-reassembly loop calls [`sweep_multicast_members`] instead.
 #[cfg(feature = "reassembly")]
 pub fn sweep_multicast_reassembling<
     F,
@@ -2106,6 +2106,35 @@ pub(crate) fn sweep_group_kept<
     F: EventSink + ?Sized,
 {
     sweep_reassembling::<F, MAX_PEERS, M, Grow, true, W>(dispatcher, chains, now_ms, on_event);
+}
+
+/// The member at `src` said it leaves (a `Close`), in a host that keeps no chains of its
+/// members: it is let go of, and `on_event` is told of its departure and of what its node has its
+/// lines do, as a reassembling walk tells them.
+pub fn close_multicast_member<F, const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>(
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
+    src: SocketAddr,
+    now_ms: u64,
+    on_event: &mut F,
+) where
+    F: FnMut(IterationEvent<'_, '_>),
+{
+    if let Some(closed) = dispatcher.close_by_src(src, now_ms) {
+        tell_lapsed(&mut Held::of(on_event), closed);
+    }
+}
+
+/// [`sweep_multicast_reassembling`] for a host that keeps no chains of its members: each one
+/// whose lease lapsed at `now_ms` is let go of, and told as [`close_multicast_member`] tells one.
+pub fn sweep_multicast_members<F, const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>(
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
+    now_ms: u64,
+    on_event: &mut F,
+) where
+    F: FnMut(IterationEvent<'_, '_>),
+{
+    let on_event = &mut Held::of(on_event);
+    dispatcher.sweep_with(now_ms, |_| {}, |lapsed| tell_lapsed(on_event, lapsed));
 }
 
 /// The sweep behind [`sweep_multicast_reassembling`] and `sweep_multicast_kept`.
