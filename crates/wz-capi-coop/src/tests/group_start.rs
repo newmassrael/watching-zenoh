@@ -6525,6 +6525,88 @@ fn a_node_that_opens_twice_in_a_row_hears_what_is_put_since_its_first_join() {
     });
 }
 
+/// A node that opens its transport anew at another's declaration of a key by a number it was not told,
+/// long after a member met it, hears each value the member puts from that declaration on: the member
+/// reads it too, and the values it puts within [`JOIN_APART_MS`] of the first behind it bring the JOIN
+/// themselves, ahead of any word of the socket that opened. So whether the member names keys by a list
+/// or holds none. The CONTROLs are a declaration of a key in full, which has no node open anew and no
+/// value take a JOIN along, and a value put later, which goes alone. Turned red by a member that marks no
+/// JOIN to go along at such a declaration (`GroupNotes::hear_numbered`), by one that marks it at each, or
+/// by a mark that the end of the time before it takes with it (`GroupTx::lays_join`). Run under each seed
+/// of `SEEDS`.
+#[cfg(all(feature = "push", feature = "group-key-form"))]
+#[test]
+fn a_value_put_behind_anothers_declaration_by_number_is_heard_where_its_socket_opens() {
+    use wz_session_core_test_support as fx;
+    const LISTS: u8 = STOCK + 1;
+    /// How long after the declaration the node says that it opened.
+    const AGAIN_MS: u64 = 5;
+    let declares = |sn: u64, number: u16| {
+        let key = if number == 0 { "demo/other" } else { "/other" };
+        let said = fx::decl_subscriber_nonlocal(1 + sn, number, Some(key));
+        let said = fx::declare_envelope_decl_subscriber(said);
+        wz_session_core::frame_encode::encode_frame_with_declare(sn, said, true)
+    };
+    each_seed(|seed| {
+        for lists in [false, true] {
+            let case = format!("lists {lists}, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            network.keeps.store(true, Ordering::SeqCst);
+            let member = open_naming(&turns, &network, 1, lists);
+            turns.for_ms(1_000);
+            let at = |port: u16| format!("udp/192.0.2.{STOCK}:{port}");
+            hand_in(&network, 1, LISTS, &beacon(LISTS));
+            hand_in_from(&network, 1, &at(10_000), &beacon(STOCK));
+            turns.for_ms(4 * JOIN_APART_MS);
+            let alone = |what: &str| {
+                let sent = datagrams_of_a_put(&network, &member, b"v");
+                let rides = sent.iter().any(|datagram| is_heard_alone(datagram));
+                assert!(!sent.is_empty() && !rides, "CONTROL: {what}, {case}");
+            };
+            alone("before any");
+            // Apart by more than the time the values take a JOIN along, and by less.
+            for (round, rest_ms) in [4 * JOIN_APART_MS, JOIN_APART_MS - 10, JOIN_APART_MS]
+                .into_iter()
+                .enumerate()
+            {
+                let sn = 2 * round as u64;
+                if rest_ms != JOIN_APART_MS {
+                    hand_in(&network, 1, LISTS, &declares(sn, 0));
+                }
+                turns.turn_of(1, 0);
+                if round == 0 {
+                    alone("a key in full");
+                }
+                hand_in(&network, 1, LISTS, &declares(sn + 1, 7));
+                let mut stock = Stock::opens(&network, true);
+                turns.turn_of(1, 0);
+                for ms in 0..JOIN_APART_MS - 10 {
+                    if ms == AGAIN_MS {
+                        let port = 10_001 + round as u16;
+                        hand_in_from(&network, 1, &at(port), &beacon(STOCK));
+                        // The socket that says so hears nothing said before, its own answer but.
+                        stock.known.clear();
+                    }
+                    turns.turn_of(1, 0);
+                    let before = stock.puts;
+                    let _ = datagrams_of_a_put(&network, &member, b"v");
+                    stock.reads(&network);
+                    assert_ne!(
+                        stock.puts, before,
+                        "{ms} ms behind it, round {round}, {case}"
+                    );
+                    turns.turn_of(1, 1);
+                }
+                turns.for_ms(rest_ms);
+            }
+            turns.for_ms(4 * JOIN_APART_MS);
+            alone("once the node stays");
+            SessionDrive::close(&*member);
+        }
+    });
+}
+
 /// Member `member`, whose group names keys by a list where `lists` says so, and which says no JOIN of
 /// its own while the test runs.
 #[cfg(all(feature = "group-key-form", feature = "push"))]
