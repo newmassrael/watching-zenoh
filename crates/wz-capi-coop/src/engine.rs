@@ -36199,6 +36199,55 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(())
     }
 
+    /// The session's [`SessionApi::links_a_put_reaches`]: judged as a put judges its faces, with
+    /// nothing sent.
+    #[cfg(all(feature = "replay-cache", feature = "push"))]
+    pub(crate) fn links_a_put_reaches(
+        &self,
+        id: FilterId,
+        left_by: Option<wz_capi_port::LeftPut>,
+    ) -> u32 {
+        let published = self.published();
+        let Some(core) = self.live() else {
+            return 0;
+        };
+        let core = &core.0;
+        let Some(row) = row_of(id).and_then(|at| tables(&core.app).write_filter(at)) else {
+            return 0;
+        };
+        if Self::holds_back_in(core, published, id) {
+            return 0;
+        }
+        let keyexpr = row.key();
+        let reach = Reach::new(row.links(), Self::row_match(core, row, keyexpr, None));
+        #[cfg(feature = "link-history-gate")]
+        let reach = reach.gated(
+            core.engine
+                .history_gates
+                .gated_by(row_of(id), || core.engine.now_us()),
+        );
+        let mut links = 0_u32;
+        for (at, face) in core.faces.placed() {
+            if FaceRec::up_wire(face).is_none() || !core.reaches_face(&reach, at, face) {
+                continue;
+            }
+            // A build whose sends wait in place keeps no node that passes a link over.
+            #[cfg(wz_owes_answers)]
+            if left_by.is_some_and(|put| self.passes_over_face(put, at)) {
+                continue;
+            }
+            links = links.saturating_add(1);
+        }
+        #[cfg(not(wz_owes_answers))]
+        let _ = left_by;
+        #[cfg(feature = "group")]
+        for group in groups_of(&core.faces).joins() {
+            let face = core.faces.get(group.at()).map(|place| &*place.row);
+            links = links.saturating_add(u32::from(reach.group(face)));
+        }
+        links
+    }
+
     /// The session's [`SessionApi::write_filter_links`].
     // A build without the answer by link (`filter-links`, over `link-sets`) has none.
     #[cfg(feature = "filter-links")]
@@ -38048,6 +38097,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<(), wz_capi_port::AfterRefused> {
         // SAFETY: the caller's.
         unsafe { Session::after_answer_link(self, row, node, filter) }
+    }
+
+    #[cfg(all(feature = "replay-cache", feature = "push"))]
+    #[inline(always)]
+    fn links_a_put_reaches(&self, filter: FilterId, left_by: Option<wz_capi_port::LeftPut>) -> u32 {
+        Session::links_a_put_reaches(self, filter, left_by)
     }
 
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
