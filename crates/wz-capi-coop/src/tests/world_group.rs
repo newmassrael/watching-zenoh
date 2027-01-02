@@ -1335,9 +1335,11 @@ fn a_group_joined_again_on_a_socket_of_the_same_number_is_held_anew() {
 /// so the JOIN the member is owed leaves with no put behind it and no time spent. CONTROL: a hold no
 /// read met wakes nothing. Turned red by a read that leaves what it owes and tells nobody
 /// (`Session::answer_owed`), or by a holder that wakes the group's keeper alone
-/// (`WireParts::reader_beside`). Run under each seed of `SEEDS`.
+/// (`WireParts::reader_beside`). Run under each seed of `SEEDS`. Where the member's Interest is kept: a
+/// build that keeps none waits for the place to answer it (`PlaceTake::Answer`).
 #[cfg(all(
     wz_read_leaves,
+    feature = "interest-answer",
     feature = "app-transport",
     feature = "multicast-beside-unicast",
     feature = "listen",

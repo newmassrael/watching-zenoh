@@ -2397,6 +2397,70 @@ fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
     SessionDrive::close(&*member);
 }
 
+/// The ask a session makes of its group for what a node it heard declares, due while another send holds
+/// the group's place, is left to that send and made as the place is free, in a build that keeps no
+/// member's Interest as in one that does. The CONTROLs are that it leaves with no hold, and not under
+/// one. Turned red by a read that waits for the place to make it (`PlaceTake::Read`), and by an ask
+/// left that nothing takes again (`answer_awaited`). Run under each seed of `SEEDS`.
+#[cfg(all(wz_read_leaves, feature = "push", feature = "std"))]
+#[test]
+fn an_ask_left_to_the_holder_of_the_groups_place_is_made_once_it_lets_go() {
+    use super::group_wire::{hand_in, walk_datagram};
+    use wz_session_core::frame_encode::encode_frame_with_push;
+    use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core::push_build::build_push_literal;
+
+    const NODE: u8 = 9;
+
+    each_seed(|seed| {
+        for held in [false, true] {
+            let case = format!("held {held} (seed {seed:#x})");
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            turns.for_ms(3_000);
+            let since = network.datagrams.lock().unwrap().len();
+            let asks = || {
+                let mut asks = 0;
+                for (from, datagram) in &network.datagrams.lock().unwrap()[since..] {
+                    if *from == 1 {
+                        walk_datagram(datagram, |message| {
+                            asks +=
+                                usize::from(matches!(message, Some(NetworkMessage::Interest(_))));
+                        });
+                    }
+                }
+                asks
+            };
+            let meets = || {
+                // Of no member yet, so what it declared is asked for.
+                let put = build_push_literal("demo/unmet", b"v").expect("a put");
+                let frame = encode_frame_with_push(0, put, true);
+                for _ in 0..120 {
+                    hand_in(&network, 1, NODE, &frame);
+                    turns.for_ms(100);
+                }
+            };
+            if held {
+                let under = session.holding_the_group_place(|| {
+                    // A turn that waited for the place would wait for this thread: the bar tells it so.
+                    let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
+                    meets();
+                    asks()
+                });
+                assert_eq!(under, Some(0), "CONTROL: none under the hold, {case}");
+                turns.for_ms(1);
+            } else {
+                meets();
+            }
+            assert_ne!(asks(), 0, "{case}");
+            SessionDrive::close(&*session);
+        }
+    });
+}
+
 /// A run of a group's step's reads lets the session's lock go while it waits in the group's
 /// receive, and takes it again once the wait ends: a put of another thread on the same group,
 /// made while the run waits, is written onto the group and returns, in every form of the
