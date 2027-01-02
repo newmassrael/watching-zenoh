@@ -1494,6 +1494,64 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
     });
 }
 
+/// A droppable publish that waits for the send place of the session's one face, which a thread holds until
+/// the publish is answered, as the session closes is told the close. CONTROL: it found the place held.
+/// Turned red by a publish answered by its turn on the place alone (`Session::outlasted`).
+/// In one order: a wait that ends by the clock alone orders nothing, so a search's publish may read the session as it
+/// stood before the close.
+#[cfg(all(
+    feature = "model",
+    feature = "std",
+    debug_assertions,
+    wz_dial_alone,
+    wz_kept_out
+))]
+#[test]
+fn a_droppable_publish_kept_out_of_the_one_faces_place_beside_a_close_is_told_the_close() {
+    use core::sync::atomic::Ordering;
+
+    use wz_capi_port::{FanoutError, SessionDrive, WireKey};
+    use wz_host_sync::model::scope;
+    use wz_host_sync::Parker;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    use super::sim::in_one_order;
+    use super::CatchAll;
+
+    in_one_order(|sim| {
+        let _router = sim.stand_in(CatchAll::None);
+        let mut config = sim.config();
+        config.tx_queue.wait_before_drop_us = 10_000;
+        let engine = sim.open(config);
+        let publish = || {
+            engine.publish_on_wire_all(
+                "demo/held",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Drop),
+            )
+        };
+        let own = scope(|threads| {
+            let held = engine.holding_the_dial_send_place(|| {
+                let own = threads.spawn(publish);
+                while engine.takes.puts_found_held.load(Ordering::SeqCst) == 0 {
+                    Parker::new().park_timeout_ns(1_000);
+                }
+                let closing = threads.spawn(|| SessionDrive::close(&*engine));
+                (own.join(), closing)
+            });
+            let (own, closing) = held.expect("the dial role's place holds the link");
+            closing.join();
+            own
+        });
+        assert_eq!(own, Err(FanoutError::SessionClosed));
+    });
+}
+
 /// A droppable publish that finds the send place of the session's one face held by a hold of the
 /// session's own (a read's look or step, an operation), not a publish's, waits for the place,
 /// however long the hold, within its own wait before a drop

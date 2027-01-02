@@ -559,7 +559,7 @@ fn folded(took: bool, outcome: Result<usize, FanoutError>) -> Result<usize, Fano
     if took && kept_waiting(&outcome) {
         return Err(FanoutError::TookInPart);
     }
-    #[cfg(wz_lays_puts)]
+    #[cfg(wz_kept_out)]
     if took && outcome == Err(FanoutError::SessionClosed) {
         return Err(FanoutError::LostInPart);
     }
@@ -1423,7 +1423,7 @@ impl SendWait {
             self.noted.set(self.noted.get().saturating_add(1));
         }
         // A link the close ends before this message, which another's may have taken by now.
-        let closed = cfg!(wz_lays_puts) && error == FanoutError::SessionClosed;
+        let closed = cfg!(wz_kept_out) && error == FanoutError::SessionClosed;
         if self.misses(failed) {
             self.missed.set(Missed::Stands);
         } else if (closed || lost && cfg!(wz_in_place)) && self.missed.get() == Missed::None {
@@ -2997,9 +2997,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.shut().is_some() {
             return Err(NoTake::Closed);
         }
-        let guard = match self.try_lock() {
-            Some(guard) => guard,
-            None => self.held_in_turn(wait).ok_or(NoTake::Held)?,
+        let Some(guard) = self.try_lock().or_else(|| self.held_in_turn(wait)) else {
+            // A close that began amid the wait is what ended the message.
+            return Err(if Session::is_closed(self) {
+                NoTake::Closed
+            } else {
+                NoTake::Held
+            });
         };
         #[cfg(test)]
         self.takes.core.fetch_add(1, Ordering::Relaxed);

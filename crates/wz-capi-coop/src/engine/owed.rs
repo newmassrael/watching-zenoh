@@ -1547,7 +1547,7 @@ impl OwedAnswers {
     /// Lay a put made for the link, or the join, of `generation` in the ring of place `at`, `mark` that
     /// of its face, behind every put laid there before and every reply held, which `write` writes into the
     /// bytes it asks of those free: `None` where the ring lacks a row or the bytes, `write` wrote none, or
-    /// the close takes no more ([`Self::lays_over`]). Any thread lays one, with nothing held; whoever takes
+    /// the close takes no more ([`Self::end_lays`]). Any thread lays one, with nothing held; whoever takes
     /// the place next sends it (`Session::write_owed`).
     #[cfg(wz_put_rings)]
     pub(super) fn lay(
@@ -1608,12 +1608,6 @@ impl OwedAnswers {
     #[cfg(wz_put_rings)]
     pub(super) fn end_lays(&self) -> bool {
         self.owing.fetch_or(LAYS_OVER, Ordering::AcqRel) & !LAYS_OVER != 0
-    }
-
-    /// Whether the close takes no more puts laid.
-    #[cfg(wz_lays_puts)]
-    pub(super) fn lays_over(&self) -> bool {
-        self.owing.load(Ordering::Acquire) & LAYS_OVER != 0
     }
 
     /// Whether a put is being laid: once it answers no after [`Self::end_lays`], every put laid lies where
@@ -2132,17 +2126,21 @@ mod tests {
         let mark = OwesMark::new();
         assert!(!store().end_lays(), "CONTROL: nothing owed");
         assert!(owed.lay(3, &mark, (1, 0), put(4, 0xb1)).is_some());
-        assert!(!owed.lays_over() && !owed.laying(), "CONTROL");
+        assert!(!owed.laying(), "CONTROL");
         assert!(owed.end_lays(), "one lies laid");
-        assert!(owed.lays_over() && !owed.laying() && owed.owing_any());
+        assert!(!owed.laying() && owed.owing_any());
         assert!(owed.lay(3, &mark, (1, 0), put(4, 0xb2)).is_none());
         assert_eq!(owed.let_go_laid_at(3, &mark).0, 1);
         assert!(!mark.owes() && !owed.owing_any() && !owed.laying());
         let of = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
         owed.keep_refused(&mark, of);
-        assert!(owed.owing_any() && owed.lays_over());
+        assert!(owed.owing_any());
         owed.pop_refused(&mark);
-        assert!(!owed.owing_any() && owed.lays_over());
+        assert!(!owed.owing_any());
+        assert!(
+            owed.lay(3, &mark, (1, 0), put(4, 0xb3)).is_none(),
+            "for good"
+        );
     }
 
     /// A store made as [`store`] makes one, in a place of the byte `fill`.
