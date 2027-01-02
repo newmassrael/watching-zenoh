@@ -33221,7 +33221,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the face's send place, its link asked for room once with no wait (`RoomAsk::Tries`), the
     /// place let go of before a wait for the room the link had none of, and the leg made again
     /// once the wait is spent, the link then asked as one whose wait was spent
-    /// (`RoomAsk::Spent`). `leg` is told whether its pass is the first. A refusal for want of
+    /// (`RoomAsk::Spent`), which counts none it refuses its caller (`RoomAsk::SpentUncounted`). `leg` is told whether its pass is the first. A refusal for want of
     /// room is no outcome of the leg's, which the next pass makes; a sender that waits for no
     /// room (`Self::waits_for_no_room`) is refused a put that may not be dropped
     /// (`FanoutError::NoRoom`), and told the drop of any other as its queue profile tells one. What
@@ -33262,7 +33262,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The way is named under the face's place, which every send on the link takes,
                 // and named back before the place is let go of.
                 let before = alone.actions.set_room_ask(if spent {
-                    wz_session_core::session_actions::RoomAsk::Spent
+                    // One that may not be dropped is its caller's still: the put has no other link.
+                    #[cfg(wz_counts_refused)]
+                    let spent = wz_session_core::session_actions::RoomAsk::SpentUncounted;
+                    #[cfg(not(wz_counts_refused))]
+                    let spent = wz_session_core::session_actions::RoomAsk::Spent;
+                    spent
                 } else {
                     wz_session_core::session_actions::RoomAsk::Tries
                 });
@@ -33294,19 +33299,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The dial role's face is at the first place.
             let drops = (droppable && first_pass).then(|| wait.began());
             let mut held = match self.leg_place_of(face, 0, drops) {
-                Ok(Some(held)) => held,
-                // The leg answers for a put whose link was lost as it waited: the pass that found it
-                // no room had decided it.
-                Ok(None) if !first_pass => {
-                    let sent = send(FaceTx { wire: None });
-                    let mut dial = DroppedOn::none(0);
-                    dial.insert(0);
-                    #[cfg(feature = "link-facts")]
-                    self.count_lost_waiting(wait, 1, &dial);
-                    self.lost_in_wait(wait, Some((&dial, &DroppedOn::none(0))));
-                    return sent;
-                }
-                Ok(None) => return Ok(0),
+                Ok(held) => held,
                 Err(_) if self.is_in_program_call() => return Err(FanoutError::NoRoom),
                 Err(why) => {
                     #[cfg(wz_beats_wait)]
@@ -33319,9 +33312,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return dropped.take().map_or(Ok(0), |dropped| dropped(told));
                 }
             };
-            send(FaceTx {
-                wire: held.tx().and_then(|tx| tx.wire()),
-            })
+            if first_pass && held.is_none() {
+                return Ok(0);
+            }
+            let wire = held.as_mut().and_then(|held| held.tx()?.wire());
+            if first_pass {
+                return send(FaceTx { wire });
+            }
+            // A link that ended as the put waited for its room takes no send, whether its place
+            // still holds it or not.
+            let tx = FaceTx { wire };
+            if tx
+                .alone_wire()
+                .is_some_and(|alone| alone.actions.sends_open())
+            {
+                return send(tx);
+            }
+            // The leg answers for it: the pass that found it no room had decided it.
+            let sent = send(FaceTx { wire: None });
+            let mut dial = DroppedOn::none(0);
+            dial.insert(0);
+            #[cfg(feature = "link-facts")]
+            self.count_lost_waiting(wait, 1, &dial);
+            self.lost_in_wait(wait, Some((&dial, &DroppedOn::none(0))));
+            sent
         };
         let mut no_room = DroppedOn::none(0);
         let made = pass(false, None, &mut no_room);
@@ -34768,6 +34782,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             droppable: false,
             again: None,
             no_room: None,
+            #[cfg(all(feature = "push", wz_send_waits, wz_counts_refused))]
+            refused: None,
             sender: self.chain_sender(),
             wait: None,
         };
