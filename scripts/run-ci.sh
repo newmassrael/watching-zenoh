@@ -7054,6 +7054,8 @@ layer_c1mc_model_checked_sessions() {
         cargo test -p wz-capi-pico --features "$features,config-limits" --test model_sessions -- models::shared_session::threads_sharing_a_session_get_every_answer_they_ask_for --test-threads=1
     _runci_leg overlapping-sends -- _runci_guarded_test "C1mc overlapping-sends" \
         cargo test -p wz-capi-pico --features "$features,config-limits,reader-never-waits" --test model_sessions -- models::overlapping_sends::sends_that_overlap_on_a_sessions_faces_each_reach_their_peer --test-threads=1
+    _runci_leg replay-beside-puts -- _runci_guarded_test "C1mc replay-beside-puts" \
+        cargo test -p wz-capi-pico --features "$features,multi-thread,replay-cache" --test model_sessions -- models::replay_overlap::values_put_beside_two_answers_of_a_link_reach_it_or_are_told --test-threads=1
     _runci_leg round-trips -- _runci_guarded_test "C1mc round-trips" \
         cargo test -p wz-capi-pico --features "$features,config-limits" --test model_sessions -- round_trip --test-threads=1
     _runci_leg close-refuses-writes -- _runci_guarded_test "C1mc close-refuses-writes" \
