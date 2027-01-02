@@ -149,6 +149,15 @@ fn main() {
         println!("cargo:rustc-cfg=wz_link_owes");
     }
     println!("cargo:link_owes={}", u8::from(link_owes));
+    // Whether the closes of a session's links are drained by turns its caller waits between
+    // (`faces::drain_closes`): where a session takes faces, and where its engine asks it.
+    println!("cargo:rustc-check-cfg=cfg(wz_closes_by_turns)");
+    if set("CARGO_FEATURE_LISTEN")
+        || set("CARGO_FEATURE_GROUP")
+        || set("CARGO_FEATURE_CLOSES_BY_TURNS")
+    {
+        println!("cargo:rustc-cfg=wz_closes_by_turns");
+    }
     // Whether a datagram link's close waits for its socket's room as a stream's does: where a datagram
     // answered sent may be kept for that room, by the link or by its session.
     println!("cargo:rustc-check-cfg=cfg(wz_datagram_close_waits)");

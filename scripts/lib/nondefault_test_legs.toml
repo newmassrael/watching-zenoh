@@ -3660,6 +3660,16 @@
 "wz-capi-coop:tests::group::alive::a_key_a_member_and_a_link_say:c707084a liveliness" = ""
 "wz-capi-coop:tests::group::alive::a_key_a_member_and_a_link_say:c707084a multicast-beside-unicast" = ""
 
+# What a member that comes late, or comes back, keeps (`tests::group::alive::`) is heard before the
+# value it sends ahead of its token, to an advanced subscriber.
+"wz-capi-coop:tests::group::alive::a_late_members_first:e4423cf1" = "wz-capi-coop|hook|tests::group::alive::a_late_members_first|"
+"wz-capi-coop:tests::group::alive::a_late_members_first:e4423cf1 advanced" = ""
+"wz-capi-coop:tests::group::alive::a_late_members_first:e4423cf1 app-transport" = ""
+"wz-capi-coop:tests::group::alive::a_late_members_first:e4423cf1 group" = ""
+"wz-capi-coop:tests::group::alive::a_late_members_first:e4423cf1 liveliness" = ""
+"wz-capi-coop:tests::group::alive::a_late_members_first:e4423cf1 query" = ""
+"wz-capi-coop:tests::group::alive::a_late_members_first:e4423cf1 queryable" = ""
+
 # A member lost and heard again while a link's peer says its key (`tests::group::alive::`), told by
 # the links each subscriber hears (`link-sets`).
 "wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46" = "wz-capi-coop|hook|tests::group::alive::a_member_heard_again_beside_a_link|"
@@ -7293,6 +7303,16 @@
 "wz-capi-coop:tests::world_group:::526fd415 group-host" = ""
 "wz-capi-coop:tests::world_group:::526fd415 multicast-beside-unicast" = ""
 "wz-capi-coop:tests::world_group:::526fd415 udp-listen" = ""
+
+# And of a session that listens on nothing, whose one link stands beside its group: an advanced
+# subscriber knows it by the node it came as, and hears its answer with a member's still out.
+"wz-capi-coop:tests::world_group:::9b8776dc" = "wz-capi-coop|hook|tests::world_group::|"
+"wz-capi-coop:tests::world_group:::9b8776dc advanced" = ""
+"wz-capi-coop:tests::world_group:::9b8776dc group" = ""
+"wz-capi-coop:tests::world_group:::9b8776dc liveliness" = ""
+"wz-capi-coop:tests::world_group:::9b8776dc multicast-beside-unicast" = ""
+"wz-capi-coop:tests::world_group:::9b8776dc query" = ""
+"wz-capi-coop:tests::world_group:::9b8776dc ticker" = ""
 
 # A group of a session whose driven read has owners (`read-team`, `driven-reader`), given to one that
 # is woken for it.
@@ -11971,6 +11991,12 @@
 "wz-runtime-coop:faces::tests::searches:::0d49f674 group" = ""
 "wz-runtime-coop:faces::tests::searches:::0d49f674 model" = ""
 "wz-runtime-coop:faces::tests::searches:::0d49f674 session-unicast" = ""
+
+# A session's one face, its close drained by turns beside other threads (`closes-by-turns`).
+"wz-runtime-coop:faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns:7ae252a4" = "wz-runtime-coop|hook|faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns|"
+"wz-runtime-coop:faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns:7ae252a4 alloc" = ""
+"wz-runtime-coop:faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns:7ae252a4 closes-by-turns" = ""
+"wz-runtime-coop:faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns:7ae252a4 session-unicast" = ""
 
 # The totals of the supervisor's links, kept past each link it let go of (`lifetime-counts`).
 "wz-runtime-coop:faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted:031064eb" = "wz-runtime-coop|hook|faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted|"
