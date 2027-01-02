@@ -23289,7 +23289,6 @@ mod tests {
     }
 
     /// The `DeclareFinal` of interest `interest_id`.
-    #[cfg(feature = "routing-interest-pending-gc")]
     fn end_of_interest(interest_id: u64) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
             wz_session_core::lent_control::LentDeclaration::FinalReply { interest_id }
@@ -24126,14 +24125,7 @@ mod tests {
         use super::peer_differential_tests::Seen;
 
         let ends = |fwd: &RouterForwarder, face: FaceId| {
-            let end = wz_session_core::lent_control::LentDeclaration::FinalReply {
-                interest_id: INITIAL_INTEREST_ID,
-            };
-            let end = end
-                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
-                .read_back()
-                .expect("an answer's end");
-            forward_one(fwd, face, NetworkMessage::Declare(Box::new(end)));
+            forward_one(fwd, face, end_of_interest(INITIAL_INTEREST_ID));
         };
         let fwd = RouterForwarder::peer(zid(0x01));
         let (telling, telling_sink) = face(zid(0xBB), WIRE_PEER);
