@@ -9,3 +9,16 @@ owner = "size-030"
 # to 6,100, estimated, not built. take_put and the prepared put stay.
 deletes = ["OfferedLeg", "Session::retry_on_faces", "Session::atomic_on_faces", "Session::chains_to_their_end", "Session::send_under_promises", "Session::legs_until_room"]
 after = ["room-wait-row"]
+# Read 2027-01-02 from the source, nothing built or measured, so not refuted by a measurement. The
+# legs that go by walk_lent_legs (OfferedLeg, the closure of promise_faces, that of
+# send_under_promises) share the read of the face's link and place and the note of a face with no
+# room. Each asks its link another thing (offer_to, promise_on, send_under_promise_at), passes over
+# a face by another rule and ends on another failure, so one leg with the question as a value is the
+# three bodies under one match: not built. PassLeg's first pass is the plain put's own.
+# The loops: the wait for the rest of an all-or-none chain and that of the by-nodes form are
+# until_room already. The two loops of retries share retry_pause and writes_owed_between and no
+# more: retry_on_faces goes by RetryPasses, which ends on what each link took, weighs a drop against
+# a failure between the pass and its end, and answers a session lost in the pause;
+# atomic::passes counts its passes itself, gives the promises back ahead of the pause and leaves a
+# closed session to its next pass. One loop over both is that pair of calls and a call through a
+# pointer for each pass: not built.
