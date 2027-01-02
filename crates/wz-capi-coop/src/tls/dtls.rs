@@ -16,6 +16,7 @@
 //! their endpoint. A `dtls/` endpoint the config gave no keys and a peer the session found rather
 //! than was told are refused as [`LinkOpenError::Unsupported`], never carried in the clear.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::net::{IpAddr, SocketAddr};
 
@@ -89,15 +90,115 @@ pub(crate) fn is_dtls(endpoint: &str) -> bool {
 /// Why the sessions of a config's `dtls/` links could not be made.
 pub type DtlsRefused = HostTlsError<TlsError>;
 
+/// What makes the sessions and the ports of a [`HostDtls`], each none where no door stated it:
+/// a program that states none links no handshake of either.
+pub struct DtlsCalls<U: DatagramSocket, C: ClockSource> {
+    dial: Option<DialCall<U, C>>,
+    listen: Option<ListenCall<U, C>>,
+}
+
+type DialCall<U, C> =
+    fn(&HostDtls<U, C>, SocketAddr, DialPeer<'_>) -> Result<DtlsSocket<U, C>, LinkOpenError>;
+
+type ListenCall<U, C> =
+    fn(&HostDtls<U, C>, SocketAddr, &str, Option<usize>) -> Result<HostPort<U, C>, LinkOpenError>;
+
+// Not derived: a derive would ask `Clone` and `Default` of the socket and the clock.
+impl<U: DatagramSocket, C: ClockSource> Clone for DtlsCalls<U, C> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<U: DatagramSocket, C: ClockSource> Copy for DtlsCalls<U, C> {}
+
+impl<U: DatagramSocket, C: ClockSource> Default for DtlsCalls<U, C> {
+    fn default() -> Self {
+        Self {
+            dial: None,
+            listen: None,
+        }
+    }
+}
+
+impl<U, C> DtlsCalls<U, C>
+where
+    U: DatagramSocket + 'static,
+    C: ClockSource + Clone + 'static,
+{
+    /// State that a `dtls/` endpoint is dialled.
+    pub fn state_dial(&mut self) {
+        self.dial = Some(dial_session::<U, C>);
+    }
+
+    /// State that a `dtls/` endpoint is listened on.
+    pub fn state_listen(&mut self) {
+        self.listen = Some(listen_port::<U, C>);
+    }
+
+    /// Both, as an open that does not name them states.
+    pub fn every() -> Self {
+        let mut calls = Self::default();
+        calls.state_dial();
+        calls.state_listen();
+        calls
+    }
+
+    /// Whether the dial and the listener are stated, in that order.
+    pub fn stated(&self) -> (bool, bool) {
+        (self.dial.is_some(), self.listen.is_some())
+    }
+}
+
+/// A session begun with the peer at `at`, under the key of the endpoint `peer` names.
+fn dial_session<U, C>(
+    host: &HostDtls<U, C>,
+    at: SocketAddr,
+    peer: DialPeer<'_>,
+) -> Result<DtlsSocket<U, C>, LinkOpenError>
+where
+    U: DatagramSocket + 'static,
+    C: ClockSource + Clone + 'static,
+{
+    let psk = channel_key(&host.dials, peer.endpoint(), peer.row())?;
+    let socket = dialled_socket::<U>(&host.net, host.local, at)?;
+    DtlsSocket::begin_dial(socket, at, &psk, host.clock.clone())
+}
+
+/// The socket of a port bound at `at`, its sessions proving the key of the endpoint in `row`.
+// Out of line: the key is copied into this frame, which no other listener of the session opens its
+// port under.
+#[inline(never)]
+fn listen_port<U, C>(
+    host: &HostDtls<U, C>,
+    at: SocketAddr,
+    endpoint: &str,
+    row: Option<usize>,
+) -> Result<HostPort<U, C>, LinkOpenError>
+where
+    U: DatagramSocket + 'static,
+    C: ClockSource + Clone + 'static,
+{
+    let psk = channel_key(&host.listens, endpoint, row)?;
+    let socket = U::bind(&host.net, at).map_err(bind_refused::<U>)?;
+    let clock = host.clock.clone();
+    let memory = Block::try_written(|at| PortMemory::write_at(at, socket, psk, clock))
+        .ok_or(LinkOpenError::NoMemory)?;
+    // A key store with no room for the port's cookie key is worth a later try.
+    DtlsPort::new(memory).map_err(|_| LinkOpenError::Exhausted)
+}
+
 /// The DTLS sessions of a host's `dtls/` links: their keys, each its endpoint's, and how a
 /// session is opened over the datagram sockets `U` binds in their network, on the clock `C` its
 /// retransmissions are timed by.
-pub struct HostDtls<U: DatagramSocket, C> {
+pub struct HostDtls<U: DatagramSocket, C: ClockSource> {
     net: U::Net,
     local: IpAddr,
     clock: C,
-    dials: Vec<EndpointOwn<TlsPsk>>,
-    listens: Vec<EndpointOwn<TlsPsk>>,
+    calls: DtlsCalls<U, C>,
+    // Made at their length, so each is a pointer and a count and no more.
+    dials: Box<[EndpointOwn<TlsPsk>]>,
+    listens: Box<[EndpointOwn<TlsPsk>]>,
 }
 
 impl<U: DatagramSocket, C: ClockSource + Clone> HostDtls<U, C> {
@@ -105,34 +206,49 @@ impl<U: DatagramSocket, C: ClockSource + Clone> HostDtls<U, C> {
     /// (of the peer's family, `wz_runtime_coop::udp_link::dial_bind`) in `net`, its handshake's
     /// flights timed on `clock` and bounded by the session that opens over its link. The library
     /// is started for the first key; a key it refuses refuses the value, as a `tls/` link's
-    /// material does.
+    /// material does. Dials and ports of these are made by `calls`.
     pub fn from_session(
         net: U::Net,
         local: IpAddr,
         tls: &SessionTls,
         clock: C,
+        calls: DtlsCalls<U, C>,
     ) -> Result<Self, DtlsRefused> {
-        let mut made = Self {
-            net,
-            local,
-            clock,
-            dials: Vec::new(),
-            listens: Vec::new(),
+        let keyed = || {
+            tls.endpoints
+                .iter()
+                .filter(|own| is_dtls(&own.endpoint))
+                .filter_map(|own| Some((own, own.tls.psk.get()?)))
         };
-        for own in tls.endpoints.iter().filter(|own| is_dtls(&own.endpoint)) {
-            let Some(psk) = own.tls.psk.get() else {
-                continue;
-            };
+        let (mut dials, mut listens) = (Vec::new(), Vec::new());
+        // Each is given its whole room first, so taking it at its length moves nothing.
+        let dialled = keyed().filter(|(own, _)| matches!(own.role, TlsRole::Dial));
+        let dialled = dialled.count();
+        dials
+            .try_reserve_exact(dialled)
+            .and_then(|()| {
+                // The listeners are the rest, which no fewer than the dials are taken from.
+                listens.try_reserve_exact(keyed().count().saturating_sub(dialled))
+            })
+            .map_err(|_| HostTlsError::NoMemory)?;
+        for (own, psk) in keyed() {
             MbedTls::start()?;
             Psk::new(&psk.key, &psk.identity)?;
             let keys = match own.role {
-                TlsRole::Dial => &mut made.dials,
-                TlsRole::Listen => &mut made.listens,
+                TlsRole::Dial => &mut dials,
+                TlsRole::Listen => &mut listens,
             };
             let psk = psk.try_clone().ok_or(HostTlsError::NoMemory)?;
             EndpointOwn::keep(keys, own, psk).ok_or(HostTlsError::NoMemory)?;
         }
-        Ok(made)
+        Ok(Self {
+            net,
+            local,
+            clock,
+            calls,
+            dials: dials.into_boxed_slice(),
+            listens: listens.into_boxed_slice(),
+        })
     }
 
     /// Whether any `dtls/` endpoint stated a key, so a link of this value is ever made.
@@ -164,26 +280,17 @@ where
     type Port = HostPort<U, C>;
 
     fn dial(&self, at: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Session, LinkOpenError> {
-        let psk = channel_key(&self.dials, peer.endpoint(), peer.row())?;
-        let socket = dialled_socket::<U>(&self.net, self.local, at)?;
-        DtlsSocket::begin_dial(socket, at, &psk, self.clock.clone())
+        let dial = self.calls.dial.ok_or(LinkOpenError::Unsupported)?;
+        dial(self, at, peer)
     }
 
-    // Out of line: the key is copied into this frame, which no other listener of the session opens its
-    // port under.
-    #[inline(never)]
     fn listen(
         &self,
         at: SocketAddr,
         endpoint: &str,
         row: Option<usize>,
     ) -> Result<Self::Port, LinkOpenError> {
-        let psk = channel_key(&self.listens, endpoint, row)?;
-        let socket = U::bind(&self.net, at).map_err(bind_refused::<U>)?;
-        let clock = self.clock.clone();
-        let memory = Block::try_written(|at| PortMemory::write_at(at, socket, psk, clock))
-            .ok_or(LinkOpenError::NoMemory)?;
-        // A key store with no room for the port's cookie key is worth a later try.
-        DtlsPort::new(memory).map_err(|_| LinkOpenError::Exhausted)
+        let listen = self.calls.listen.ok_or(LinkOpenError::Unsupported)?;
+        listen(self, at, endpoint, row)
     }
 }

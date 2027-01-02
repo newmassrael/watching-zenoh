@@ -503,6 +503,7 @@ fn a_dial_of_an_expired_certificate_is_refused() {
 /// refusal lost on the way there.
 #[test]
 fn a_channel_made_in_place_is_the_one_made_by_value() {
+    use crate::tls::{own_keys, MbedTls};
     use core::mem::MaybeUninit;
     use wz_platform::tls_material::{EndpointTls, SessionTls, TlsRole};
 
@@ -515,6 +516,7 @@ fn a_channel_made_in_place_is_the_one_made_by_value() {
         Channel::from_session_in(
             host::TcpDial::DEFAULT,
             &whole,
+            own_keys::<MbedTls>(),
             10_000,
             &host::Clock,
             &mut place
@@ -551,6 +553,7 @@ fn a_channel_made_in_place_is_the_one_made_by_value() {
         Channel::from_session_in(
             host::TcpDial::DEFAULT,
             &refused,
+            own_keys::<MbedTls>(),
             10_000,
             &host::Clock,
             &mut MaybeUninit::uninit()

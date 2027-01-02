@@ -23,7 +23,7 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::{client_config, config_zid, host_links, HostLinks};
-use crate::tls::dtls::{with_dtls, DtlsSockets, HostDtls, WithDtls};
+use crate::tls::dtls::{with_dtls, DtlsCalls, DtlsSockets, HostDtls, WithDtls};
 use crate::{ComposedLinks, CoopConfig, EngineHold, Session};
 
 /// The place of the host's sockets with the sockets of a `dtls/` link beside them.
@@ -119,8 +119,14 @@ fn try_open(
             .collect(),
         ..SessionTls::default()
     };
-    let dtls = HostDtls::from_session((), Ipv4Addr::LOCALHOST.into(), &tls, host::Clock)
-        .unwrap_or_else(|_| panic!("the endpoints' keys"));
+    let dtls = HostDtls::from_session(
+        (),
+        Ipv4Addr::LOCALHOST.into(),
+        &tls,
+        host::Clock,
+        DtlsCalls::every(),
+    )
+    .unwrap_or_else(|_| panic!("the endpoints' keys"));
     let links = host_links(Ipv4Addr::LOCALHOST, host::TcpDial::DEFAULT)
         .waited_by_owner()
         .placed_in::<Place>();

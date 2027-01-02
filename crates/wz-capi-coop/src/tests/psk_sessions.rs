@@ -26,8 +26,8 @@ use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, SeededEntropy, SetClock, Sim, SimTcpDial, SimUdpSocket, SESSION_HOST};
 use super::{client_config, config_zid};
-use crate::tls::dtls::{with_dtls, DtlsSockets, HostDtls, WithDtls};
-use crate::tls::HostTls;
+use crate::tls::dtls::{with_dtls, DtlsCalls, DtlsSockets, HostDtls, WithDtls};
+use crate::tls::{own_keys, HostTls, HostTlsError, MbedTls};
 use crate::{ComposedLinks, CoopConfig, EngineHold, OpenError, Session};
 
 /// The world's IP links with `tls/` links over the secure channel of the build beside them.
@@ -109,7 +109,7 @@ fn open_under(
     };
     let streams = HostTls::from_session(SimTcpDial::on(host), &tls, 10_000, &sim.clock())
         .unwrap_or_else(|_| panic!("the session's tls/ keys"));
-    let datagrams = HostDtls::from_session((), host, &tls, sim.clock())
+    let datagrams = HostDtls::from_session((), host, &tls, sim.clock(), DtlsCalls::every())
         .unwrap_or_else(|_| panic!("the session's dtls/ keys"));
     let links = IpLinks::new(host, SimTcpDial::on(host))
         .counted_by::<crate::LinkCount>()
@@ -658,8 +658,14 @@ fn flight_sent_again_after(seed: u64, linked: bool) -> u64 {
         }],
         ..SessionTls::default()
     };
-    let dialler = HostDtls::<SimUdpSocket, SetClock>::from_session((), SILENT, &tls, sim.clock())
-        .unwrap_or_else(|_| panic!("the silent peer's key"));
+    let dialler = HostDtls::<SimUdpSocket, SetClock>::from_session(
+        (),
+        SILENT,
+        &tls,
+        sim.clock(),
+        DtlsCalls::every(),
+    )
+    .unwrap_or_else(|_| panic!("the silent peer's key"));
     // The entries of the listener's wait lie as reads at rest leave them.
     for _ in 0..4 {
         let _ = SessionDrive::read(&*listener, false);
@@ -868,4 +874,41 @@ fn a_step_takes_all_its_link_holds_within_its_time() {
             }
         }
     });
+}
+
+/// A caller that hands no maker of pre-shared keys makes no channel of a key: a config that states
+/// one is refused, never met with a certificate's. The same config with the makers of the build is
+/// made. Turned red by a channel that makes the key itself.
+#[test]
+fn a_caller_without_the_pre_shared_keys_makes_no_channel_of_one() {
+    let sim = Sim::new(1);
+    let tls = SessionTls {
+        session: CapiTlsConfig {
+            psk: PskMaterial::of(TlsPsk {
+                key: KEY.to_vec().into(),
+                identity: NAME.to_vec(),
+                takes_tls12: false,
+            }),
+            ..CapiTlsConfig::default()
+        },
+        ..SessionTls::default()
+    };
+    let made = |keys| {
+        let mut place = core::mem::MaybeUninit::<HostTls<SimTcpDial, SetClock>>::uninit();
+        let made = HostTls::from_session_in(
+            SimTcpDial::on(LISTENER),
+            &tls,
+            keys,
+            10_000,
+            &sim.clock(),
+            &mut place,
+        );
+        if made.is_ok() {
+            // SAFETY: written whole where the maker answered `Ok`, and read by nothing after.
+            unsafe { place.assume_init_drop() };
+        }
+        made
+    };
+    assert!(matches!(made(None), Err(HostTlsError::Config(_))));
+    assert!(made(own_keys::<MbedTls>()).is_ok());
 }
