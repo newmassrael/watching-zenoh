@@ -681,6 +681,9 @@ pub struct RowRead {
     pub former: bool,
     /// The next number of its reliable channel the last JOIN from there stated.
     pub stated: u64,
+    /// Of a node whose JOINs say the life it is in: the number of that one, the word of its changes
+    /// heard, and the number of the one before; each 0 of one whose JOINs say none.
+    pub life: (u32, u32, u32),
     /// The next number the row waits for on it, of the first byte's; `None` where no member stands.
     pub next: Option<u64>,
 }

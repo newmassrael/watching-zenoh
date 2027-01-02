@@ -73,6 +73,12 @@ const CHANGES_RING: u32 = u32::MAX >> 1;
 const ASKED: u32 = CHANGES_RING + 1;
 
 impl HeldLife {
+    /// The number of the life, the word of its changes, and the number of the life before it.
+    #[cfg(feature = "test-doors")]
+    pub(crate) fn read(self) -> (u32, u32, u32) {
+        (self.number, self.changes, self.last)
+    }
+
     /// One more change of the life was heard.
     pub(crate) fn changed(self) -> Self {
         self.counts(1)

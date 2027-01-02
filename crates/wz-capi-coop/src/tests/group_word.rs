@@ -35,7 +35,7 @@ use wz_session_core::wireexpr_resolve::id_and_suffix;
 use wz_session_core_test_support as fx;
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP};
-use super::group_wire::{hand_in_from, params, walk_datagram, Ask};
+use super::group_wire::{hand_in_from, params, saying_life, walk_datagram, Ask};
 use crate::engine::GroupRead;
 use crate::EngineHold;
 
@@ -101,6 +101,31 @@ enum Kind {
     AnswersAndBegins,
     /// They answer that ask nothing, as zenoh-pico's.
     Pico,
+    /// They answer it, and their JOINs say the life they are in and how often what they declare
+    /// changed in it: one that opens its transport anew as the program it was goes on in its life.
+    Named,
+    /// The first is such a one, the other one of zenoh-pico's.
+    NamedAndPico,
+}
+
+impl Kind {
+    /// Whether `node` reads the ask made where a token may be lost.
+    fn reads(self, node: usize) -> bool {
+        match self {
+            Kind::Answers | Kind::AnswersAndBegins | Kind::Named => true,
+            Kind::Pico => false,
+            Kind::NamedAndPico => node == 0,
+        }
+    }
+
+    /// Whether the JOINs of `node` say its life.
+    fn names(self, node: usize) -> bool {
+        match self {
+            Kind::Answers | Kind::AnswersAndBegins | Kind::Pico => false,
+            Kind::Named => true,
+            Kind::NamedAndPico => node == 0,
+        }
+    }
 }
 
 /// What happens in the group.
@@ -183,6 +208,26 @@ struct Node {
     kept: [bool; 2],
     /// The keys it said a token on, in whichever life, since the last was told gone.
     said: [bool; 2],
+    /// The number of its life, where its JOINs say one.
+    life: u32,
+    /// How often what it declares had changed in that life ahead of each of its numbers.
+    changes: Vec<u32>,
+    /// Whether the session heard no JOIN of that life.
+    unjoined: bool,
+    /// Whether that JOIN found the life before held, whose words may come behind it: one that is not the
+    /// next of this life then waits for a JOIN of its, and so does each behind it.
+    behind: bool,
+    adrift: bool,
+    /// The keys of the tokens the session heard it say since its last JOIN heard.
+    since: Vec<usize>,
+}
+
+impl Node {
+    /// How often what it declares changed in its life by now, and by so many numbers ago.
+    fn changes_by(&self, ago: u8) -> u32 {
+        let at = usize::from(self.next - ago);
+        self.changes.get(at).copied().unwrap_or(0)
+    }
 }
 
 struct Group {
@@ -348,11 +393,6 @@ impl Group {
         }
     }
 
-    /// Whether the nodes read the ask made where a token may be lost.
-    fn reads(&self) -> bool {
-        self.kind != Kind::Pico
-    }
-
     /// The JOIN of `node` of so many reliable messages ago, one that begins a life behind the word that
     /// the one before is over.
     fn joins(&mut self, node: usize, ago: u8, begins: bool) {
@@ -366,7 +406,28 @@ impl Group {
         let end = join.len() - if join.ends_with(&level) { 2 } else { 0 };
         join[end - 2..end].fill(self.nodes[node].next - ago);
         self.nodes[node].stated = self.nodes[node].next - ago;
+        let mut begun = false;
+        if self.kind.names(node) {
+            let of = &mut self.nodes[node];
+            begun = of.unjoined;
+            join = saying_life(join, of.life, of.changes_by(ago));
+            if !of.loses && core::mem::take(&mut of.unjoined) {
+                // What it said in this life ahead of its first JOIN went to the one before.
+                of.before = of.heard.clone();
+                of.let_go.clear();
+            }
+        }
         if !self.nodes[node].loses {
+            // What a node said before it was met is kept, and read behind the JOIN it is met by.
+            let rows = self.session.group_read().rows;
+            let met = rows.iter().any(|row| at_and_node(row).1 == Some(node));
+            let of = &mut self.nodes[node];
+            of.adrift = false;
+            of.behind = met && (of.behind || begun);
+            of.since.clear();
+            if !met {
+                of.since.extend(of.tokens.iter().map(|token| token.1));
+            }
             self.stands_at(node, self.nodes[node].at.expect("it stands"));
         }
         if begins {
@@ -381,27 +442,46 @@ impl Group {
         self.nodes[node].said[key] |= !self.nodes[node].loses;
         if self.is_heard(node) {
             self.nodes[node].fresh.push(id);
+            self.nodes[node].since.push(key);
             self.nodes[node].before.retain(|said| *said != id);
         } else if asked.is_none() {
             self.misses(node);
         }
-        self.declares(node, token(id, key, asked.map(|ask| ask.id)));
+        let changes = u32::from(asked.is_none());
+        self.declares(node, token(id, key, asked.map(|ask| ask.id)), changes);
+    }
+
+    /// Whether what `node` says next reaches the session from an address it knows it by.
+    fn reaches(&self, node: usize) -> bool {
+        let at = self.nodes[node].at.expect("it stands");
+        !self.nodes[node].loses && (self.whose[at] == Some(node) || self.goes_on(node, at))
     }
 
     /// Whether the session reads what `node` says next.
     fn is_heard(&self, node: usize) -> bool {
         let at = self.nodes[node].at.expect("it stands");
-        !self.nodes[node].loses
-            && (self.whose[at] == Some(node) || self.goes_on(node, at))
+        // Where a node that names its life was not met last, a word may be of either life.
+        let met = !self.kind.names(node) || self.met[node] == Some(at);
+        self.reaches(node)
+            && met
+            && !self.goes_adrift(node)
             && u64::from(self.nodes[node].next) >= self.waits_for(at)
+    }
+
+    /// Whether what `node` says next waits for a JOIN of its.
+    fn goes_adrift(&self, node: usize) -> bool {
+        let of = &self.nodes[node];
+        let next = self.waits_for(of.at.expect("it stands"));
+        of.behind && (of.adrift || u64::from(of.next) != next)
     }
 
     /// The session does not hear what `node` says of a token now: it asks for them again, which one of
     /// zenoh-pico's reads nothing of, and what a loss told gone is not told there again.
     fn misses(&mut self, node: usize) {
-        let reads = self.reads();
+        let (reads, names) = (self.kind.reads(node), self.kind.names(node));
         let node = &mut self.nodes[node];
-        node.untold |= !reads || !node.unheard;
+        // Of one that says how often it changed the session knows that it missed a change.
+        node.untold |= !names && (!reads || !node.unheard);
         node.let_go.clear();
     }
 
@@ -409,9 +489,13 @@ impl Group {
         &mut self,
         node: usize,
         said: wz_session_core::transport_profile::owned::DeclareOwned,
+        changes: u32,
     ) {
+        self.nodes[node].adrift |= self.reaches(node) && self.goes_adrift(node);
         let sn = u64::from(self.nodes[node].next);
+        let changed = self.nodes[node].changes_by(0) + changes;
         self.nodes[node].next += 1;
+        self.nodes[node].changes.push(changed);
         assert!(self.nodes[node].next < 128, "a number of one byte");
         let frame = encode_frame_with_declare(sn, fx::stamped(said), true);
         self.sends(node, &frame);
@@ -429,8 +513,11 @@ impl Group {
 
     /// Whether a JOIN of `node` lost as it opens at `at` leaves the session with the numbers it said
     /// there before.
-    fn opens_hidden(&self, node: usize, at: usize) -> bool {
-        self.nodes[node].loses && self.owner(at) == Some(node) && self.waits_for(at) != 0
+    fn opens_hidden(&self, node: usize, at: usize, again: bool) -> bool {
+        (again || !self.kind.names(node))
+            && self.nodes[node].loses
+            && self.owner(at) == Some(node)
+            && self.waits_for(at) != 0
     }
 
     /// Whether `does` can happen now.
@@ -444,7 +531,7 @@ impl Group {
                     // that one, which nothing on the wire tells apart.
                     && !(self.nodes[node].loses && self.owner(at).is_some_and(|whose| whose != node))
                     && !(!again && !self.nodes[node].tokens.is_empty()
-                        && self.opens_hidden(node, at))
+                        && self.opens_hidden(node, at, again))
                     // The first of the addresses that nothing tells apart.
                     && (self.owner(at).is_some()
                         || (0..at).all(|before| self.owner(before).is_some()))
@@ -486,13 +573,15 @@ impl Group {
         let mut own = [0; 2];
         match does {
             Does::Opens { node, at, again } => {
-                let hidden = self.opens_hidden(node, at);
+                let hidden = self.opens_hidden(node, at, again);
+                let names = self.kind.names(node);
+                let goes_on = names && !again;
                 let begins = again && self.kind == Kind::AnswersAndBegins;
-                let ends = begins && !self.nodes[node].loses;
+                let ends = (begins || again && names) && !self.nodes[node].loses;
                 // It states the number the session waits for from there: nothing says of it that the
                 // life it had is over.
                 let alike = !ends && self.owner(at) == Some(node) && self.waits_for(at) == 0;
-                let reads = self.reads();
+                let reads = self.kind.reads(node);
                 let opened = &mut self.nodes[node];
                 opened.shows &= alike;
                 opened.kept = opened.kept.map(|kept| kept && alike);
@@ -501,20 +590,30 @@ impl Group {
                 }
                 opened.hidden = hidden;
                 opened.at = Some(at);
-                opened.next = 0;
                 opened.knows = false;
                 opened.asked.clear();
+                if !goes_on {
+                    opened.next = 0;
+                    opened.changes = vec![0];
+                }
+                if names && (again || opened.life == 0) {
+                    opened.life += 1;
+                    opened.unjoined = true;
+                }
                 if again {
                     opened.tokens.clear();
                     opened.heard.clear();
                     opened.ids = 0;
                 }
-                opened.before = opened.heard.clone();
-                opened.let_go.clear();
+                if !goes_on {
+                    opened.before = opened.heard.clone();
+                    opened.let_go.clear();
+                }
                 opened.untold = false;
+                let since = self.nodes[node].since.clone();
                 self.joins(node, 0, begins);
                 if ends {
-                    self.has_ended(node)?;
+                    self.has_ended(node, if names { &since } else { &[] })?;
                 }
                 for (id, key) in self.nodes[node].tokens.clone() {
                     self.says(node, id, key, None);
@@ -531,8 +630,11 @@ impl Group {
                 let rows = self.session.group_read().rows;
                 let row = rows.iter().find(|row| at_and_node(row).0 == Some(at));
                 let stated = row.map_or(0, |row| row.stated);
+                let names = self.kind.names(node);
                 let late = &mut self.nodes[node];
-                if late.unheard {
+                if names {
+                    // It says the life that is held, whatever number it states.
+                } else if late.unheard {
                     // It states less than the node was heard to send, as another life of it does.
                     late.let_go.clear();
                 } else if u64::from(late.next - ago) < stated {
@@ -561,13 +663,14 @@ impl Group {
                 own[key] = 1;
                 if !self.is_heard(node) {
                     self.misses(node);
-                    let reads = self.reads();
+                    let reads = self.kind.reads(node);
                     let node = &mut self.nodes[node];
                     node.kept[key] = !reads && !node.shows;
                 }
                 self.declares(
                     node,
                     fx::declare_envelope_undecl_token(fx::undecl_token(id)),
+                    1,
                 );
             }
             Does::Goes(node) => self.nodes[node].at = None,
@@ -604,12 +707,13 @@ impl Group {
             Does::Lapse(deaf) => {
                 if let Some(node) = deaf {
                     let stood = self.whose.iter().filter(|whose| **whose == Some(node));
-                    let once = stood.count() == 1;
+                    // A life that was taken for over ends with the lease, and is not gone on with.
+                    let goes_on = stood.count() == 1 && !self.is_doubted(node);
                     let node = &mut self.nodes[node];
                     let named = node.heard.iter().filter(|id| !node.before.contains(id));
                     let named: Vec<u64> = named.copied().collect();
                     node.let_go.extend(named);
-                    if !once {
+                    if !goes_on {
                         node.let_go.clear();
                     }
                 }
@@ -688,7 +792,14 @@ impl Group {
             }
             let key = KEYS.iter().position(|key| *key == held.key).unwrap();
             let since = self.unnamed[key].unwrap_or(self.now_ms);
-            if self.now_ms - since > 2 * LEASE_MS && !doubted(row) {
+            // No lease ends a life that is named: its node is asked on, further apart each beat.
+            let names = at_and_node(row).1.is_some_and(|node| self.kind.names(node));
+            let most_ms = if names {
+                TOLD_IN_WINDOWS as u64 * WINDOW_MS
+            } else {
+                2 * LEASE_MS
+            };
+            if self.now_ms - since > most_ms && !doubted(row) {
                 return Err("held under no name past the time to answer".to_owned());
             }
             unnamed[key] = Some(since);
@@ -697,12 +808,19 @@ impl Group {
         Ok(())
     }
 
-    /// The session holds nothing of the life of `node` that is said to be over.
-    fn has_ended(&self, node: usize) -> Result<(), String> {
+    /// The session holds nothing of the life of `node` that is said to be over, but for the tokens
+    /// on the keys `since`, which it heard behind the last JOIN of that life: they may be of the one that begins, and
+    /// the node is asked for them.
+    fn has_ended(&self, node: usize, since: &[usize]) -> Result<(), String> {
         let read = self.session.group_read();
         let of = |id| row_of(&read, id).and_then(|row| at_and_node(row).1);
         let its = |id| of(id) == Some(node);
-        if read.tokens.iter().any(|held| held.holds && its(held.id)) {
+        let asked = |held: &crate::engine::TokenRead| {
+            let asks = row_of(&read, held.id).is_some_and(waits);
+            held.unheard && asks && since.iter().any(|key| KEYS[*key] == held.key)
+        };
+        let mut held = read.tokens.iter().filter(|held| held.holds && its(held.id));
+        if held.any(|held| !asked(held)) {
             return Err("held of a life that is said to be over".to_owned());
         }
         Ok(())
@@ -710,7 +828,7 @@ impl Group {
 
     /// Have each node take what the session sent since.
     fn hears(&mut self) {
-        let reads = self.reads();
+        let kind = self.kind;
         let datagrams = self.network.datagrams.lock().unwrap();
         for (_, datagram) in &datagrams[self.read..] {
             // A key an ask names by a number is declared ahead of it, where it is asked.
@@ -723,7 +841,11 @@ impl Group {
                     }
                 }
             });
-            for node in self.nodes.iter_mut().filter(|node| node.at.is_some()) {
+            for (nth, node) in self.nodes.iter_mut().enumerate() {
+                if node.at.is_none() {
+                    continue;
+                }
+                let reads = kind.reads(nth);
                 node.knows |= read_join(datagram).is_some();
                 if !node.knows {
                     continue;
@@ -765,7 +887,11 @@ impl Group {
                     self.says(node, id, key, Some(ask));
                 }
             }
-            self.declares(node, fx::declare_envelope_decl_final_with_interest(ask.id));
+            self.declares(
+                node,
+                fx::declare_envelope_decl_final_with_interest(ask.id),
+                0,
+            );
         }
     }
 
@@ -901,7 +1027,9 @@ impl Group {
     fn print(&self) -> u64 {
         let read = self.session.group_read();
         let mut least = u64::MAX;
-        for nodes in [[0, 1], [1, 0]] {
+        // Two of a kind are told apart by nothing else.
+        let apart = self.kind == Kind::NamedAndPico;
+        for nodes in [[0, 1], [1, 0]].into_iter().take(if apart { 1 } else { 2 }) {
             for keys in [[0, 1], [1, 0]] {
                 for at in [
                     [0, 1, 2],
@@ -946,6 +1074,19 @@ impl Group {
                     ),
                     None => (next.min(1), row.stated.min(1)),
                 };
+                // What is held of its life counts for whether it is the one it is in.
+                let life = node.map(|node| {
+                    let (number, changes, last) = row.life;
+                    let missed = node.changes_by(0).wrapping_sub(changes);
+                    (
+                        number != 0,
+                        number == node.life,
+                        missed,
+                        last != 0,
+                        last == node.life,
+                    )
+                });
+                let ahead = (ahead, life);
                 let whose = whose.map(|node| nodes[node]);
                 let debt = (row.states, row.due as u8, row.asks, row.former, row.last);
                 (at.map(|at| ats[at]), whose, debt, ahead)
@@ -972,7 +1113,11 @@ impl Group {
         (said, held, read.asked).hash(&mut into);
         let mut whose = [(None, None, 0); 3];
         for (at, node) in self.whose.iter().enumerate() {
-            let fell = self.fell[at].map(|(node, _)| (nodes[node], self.met[node] == Some(at)));
+            // The session goes on from the numbers it held there.
+            let fell = self.fell[at].map(|(node, next)| {
+                let ahead = u64::from(self.nodes[node].next).wrapping_sub(next);
+                (nodes[node], self.met[node] == Some(at), ahead)
+            });
             whose[ats[at]] = (node.map(|node| nodes[node]), fell, self.silent[at]);
         }
         let mut told = [(0, false, None); 2];
@@ -1006,6 +1151,12 @@ impl Group {
                     node.hidden,
                     node.untold,
                     node.shows,
+                    (node.unjoined, node.behind, node.adrift),
+                    keys.map(|key| node.since.contains(&key)),
+                    [1, 2].map(|ago| {
+                        let before = node.next.checked_sub(ago);
+                        before.map(|_| node.changes_by(0) - node.changes_by(ago))
+                    }),
                     keys.map(|key| (node.kept[key], node.said[key])),
                 );
                 (
@@ -1186,4 +1337,19 @@ fn every_way_of_two_nodes_that_say_a_life_begins_is_told_as_they_stand() {
 #[test]
 fn every_way_of_two_nodes_that_say_it_all_as_they_open_is_told_as_they_stand() {
     walks_every_way(Kind::Pico);
+}
+
+/// The same of two whose JOINs say the life they are in and how often what they declare changed in it:
+/// nothing of a life is held once a JOIN of another is heard, none that goes on is told gone as its node
+/// opens its transport anew or a JOIN of its comes late, and every change that was lost is asked for, so
+/// that no loss leaves one unknown at rest.
+#[test]
+fn every_way_of_two_nodes_that_name_their_life_is_told_as_they_stand() {
+    walks_every_way(Kind::Named);
+}
+
+/// The same of one of those beside one of zenoh-pico's, each told by its own rules.
+#[test]
+fn every_way_of_a_node_that_names_its_life_beside_one_that_does_not_is_told_as_they_stand() {
+    walks_every_way(Kind::NamedAndPico);
 }
