@@ -6762,6 +6762,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let again = super::replay::ToldAgain {
             asks: false,
             kinds: InterestKinds::TOKENS.bits(),
+            #[cfg(feature = "interest-answer")]
             most: usize::MAX,
         };
         self.hold_sends(false);
