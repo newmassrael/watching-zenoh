@@ -90,21 +90,22 @@ fn hears_all(turns: &Turns, what: &str, alive: &Mutex<BTreeSet<String>>, stand: 
     );
 }
 
-/// How many datagrams with a token's Declare each member sent of `sent`.
-fn tellings(sent: &[(u8, Vec<u8>)]) -> BTreeMap<u8, usize> {
-    let mut told = BTreeMap::new();
-    for (from, datagram) in sent {
-        let mut tells = false;
-        walk_datagram(datagram, |message| {
-            tells |= matches!(
-                message,
-                Some(NetworkMessage::Declare(declare))
-                    if matches!(&declare.body, DeclareVariantIn::CodecZenohDeclToken(_))
-            );
-        });
-        *told.entry(*from).or_insert(0) += usize::from(tells);
-    }
-    told
+/// How many tokens each datagram of `sent` that `member` sent declares, those with none aside.
+fn tellings(sent: &[(u8, Vec<u8>)], member: u8) -> Vec<usize> {
+    (sent.iter().filter(|(from, _)| *from == member))
+        .map(|(_, datagram)| {
+            let mut tells = 0;
+            walk_datagram(datagram, |message| {
+                tells += usize::from(matches!(
+                    message,
+                    Some(NetworkMessage::Declare(declare))
+                        if matches!(&declare.body, DeclareVariantIn::CodecZenohDeclToken(_))
+                ));
+            });
+            tells
+        })
+        .filter(|tells| *tells > 0)
+        .collect()
 }
 
 /// A member that joins a group hears every token another holds, though its stack has room for no more
@@ -131,8 +132,7 @@ fn a_long_answer_goes_a_datagram_a_step() {
             for _ in 0..200 {
                 let since = network.datagrams.lock().unwrap().len();
                 turns.turn();
-                let told = tellings(&network.datagrams.lock().unwrap()[since..]);
-                let told = told.get(&1).copied().unwrap_or(0);
+                let told = tellings(&network.datagrams.lock().unwrap()[since..], 1).len();
                 assert!(told <= 1, "{told} at once of {batch} bytes, seed {seed:#x}");
                 parts += told;
             }
@@ -145,16 +145,23 @@ fn a_long_answer_goes_a_datagram_a_step() {
     });
 }
 
-/// Several members that answer one ask, each in more than one datagram, are each heard whole by a member
-/// whose stack has room for one: each draws the steps it goes on in apart from the others
-/// (`multicast_dispatch::answer_slot`). A member that joins while they answer hears them whole as well.
-/// Turned red by members that go on in step. Run under each seed of `SEEDS`.
+/// Several members that answer one ask are each heard whole by a member whose stack has room for one of
+/// their datagrams, whether the answer of each is of one or of several: each draws the steps it says them in
+/// apart from the others (`multicast_dispatch::answer_slot`). So are they by a member that joins while
+/// they answer. The CONTROLS are how many datagrams the first answer of the first is of. Turned red by
+/// members that answer in step. Run under each seed of `SEEDS`.
 #[test]
-fn long_answers_of_several_members_are_heard_whole() {
-    const TOKENS: usize = 30;
+fn answers_of_several_members_are_heard_whole() {
     const MEMBERS: u8 = 4;
+    let [short, long] = BATCHES;
     each_seed(|seed| {
-        for batch in BATCHES {
+        for (batch, tokens, whole, joins) in [
+            (short, 12, true, false),
+            (long, 18, true, false),
+            (short, 30, false, false),
+            (short, 30, false, true),
+            (long, 30, false, true),
+        ] {
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
             let members: Vec<_> = (1..=MEMBERS)
@@ -162,7 +169,7 @@ fn long_answers_of_several_members_are_heard_whole() {
                 .collect();
             let mut stand = BTreeSet::new();
             for (member, session) in (1..).zip(&members) {
-                for nth in 0..TOKENS {
+                for nth in 0..tokens {
                     let key = key_of(member, nth);
                     says(session, &key);
                     stand.insert(key);
@@ -170,15 +177,23 @@ fn long_answers_of_several_members_are_heard_whole() {
                 turns.for_ms(200);
             }
             turns.for_ms(2_000);
+            let what = format!("{tokens} tokens in batches of {batch}, seed {seed:#x}");
+            let since = network.datagrams.lock().unwrap().len();
             let asker = open(&turns, &network, MEMBERS + 1, batch);
             let alive = watch(&asker);
             turns.for_ms(15);
-            let newcomer = open(&turns, &network, MEMBERS + 2, batch);
-            let beside = watch(&newcomer);
-            let what = format!("batches of {batch}, seed {seed:#x}");
+            let newcomer = joins.then(|| {
+                let newcomer = open(&turns, &network, MEMBERS + 2, batch);
+                (watch(&newcomer), newcomer)
+            });
             hears_all(&turns, &format!("the asker, {what}"), &alive, &stand);
-            hears_all(&turns, &format!("the newcomer, {what}"), &beside, &stand);
-            for session in members.iter().chain([&asker, &newcomer]) {
+            let first = tellings(&network.datagrams.lock().unwrap()[since..], 1);
+            assert_eq!(first[0] == tokens, whole, "CONTROL: {first:?}, {what}");
+            if let Some((beside, newcomer)) = newcomer {
+                hears_all(&turns, &format!("the newcomer, {what}"), &beside, &stand);
+                SessionDrive::close(&*newcomer);
+            }
+            for session in members.iter().chain([&asker]) {
                 SessionDrive::close(&**session);
             }
         }
@@ -223,14 +238,14 @@ fn what_changes_between_two_datagrams_of_an_answer_is_heard() {
 }
 
 /// A member whose process reads its stack only now and then hears a long answer whole: what it lost it
-/// asks for again, and another answer of the same datagrams meets its reads elsewhere. The CONTROL is that
-/// its stack dropped some. Turned red by an answer that begins at each of its asks at one distance of its
-/// reads. Run under each seed of `SEEDS`.
+/// asks for again, and the answer to that meets its reads elsewhere. The CONTROL is that its stack dropped
+/// some. Turned red by an answer each of whose datagrams lies as far from the ask as it lay the last time
+/// (`GroupNotes::answers_apart_ms`). Run under each seed of `SEEDS`.
 #[test]
 fn a_member_that_reads_seldom_hears_a_long_answer_whole() {
     const TOKENS: usize = 60;
     each_seed(|seed| {
-        for apart_ms in [20, 50] {
+        for apart_ms in [20, 50, 100] {
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
             // A stack that keeps two datagrams of a batch.
@@ -244,15 +259,17 @@ fn a_member_that_reads_seldom_hears_a_long_answer_whole() {
             turns.for_ms(1_000);
             let asker = open(&turns, &network, 2, BATCHES[0]);
             let alive = watch(&asker);
-            for _ in 0..SOON_MS / apart_ms {
-                if *alive.lock().unwrap() == stand {
-                    break;
-                }
+            let mut reads = 0;
+            while *alive.lock().unwrap() != stand && reads * apart_ms < SOON_MS {
                 turns.for_ms_without(1, apart_ms);
                 turns.turn();
+                reads += 1;
             }
-            let what = format!("read each {apart_ms} ms, seed {seed:#x}");
-            hears_all(&turns, &what, &alive, &stand);
+            let heard = alive.lock().unwrap().len();
+            let dropped = network.dropped.load(Ordering::SeqCst);
+            let what = format!("read each {apart_ms} ms, {dropped} dropped, seed {seed:#x}");
+            assert_eq!(heard, TOKENS, "{what}");
+            assert!(apart_ms < 50 || dropped > 0, "CONTROL: {what}");
             SessionDrive::close(&*asker);
             SessionDrive::close(&*first);
         }
