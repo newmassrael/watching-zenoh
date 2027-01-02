@@ -91,7 +91,7 @@ mod port {
     pub(super) use crate::result::WZ_CAPI_C_E_POLICY_OFF as POLICY_OFF;
     pub(super) use crate::sub::z_closure_sample;
 
-    use super::codes::{ZResult, NO_MEMORY, NULL};
+    use super::codes::{ZResult, NO_MEMORY, NULL, OK};
     use super::z_id_t;
     use crate::abi::{
         z_moved_bytes_t, z_moved_closure_sample_t, z_moved_subscriber_t, z_owned_bytes_t,
@@ -114,6 +114,15 @@ mod port {
         pub(super) link_peer_carried: bool,
         /// Whether a put may be addressed to one node (`targeted-publication`).
         pub(super) targeted_publication: bool,
+    }
+
+    /// What the core answers a binding of a session opened without it: no open of this library
+    /// names the behaviours a session is opened with, so every session is admitted.
+    ///
+    /// # Safety
+    /// `session` is a loaned session.
+    pub(super) unsafe fn admits(_session: *const z_loaned_session_t) -> ZResult {
+        OK
     }
 
     /// What `session` carries for a binding; `Err` with the code of a session that is gone.
