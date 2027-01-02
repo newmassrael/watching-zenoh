@@ -92,6 +92,22 @@ const ALL: u64 = 1 << u32::BITS;
 const OWED: u64 = ALL | u32::MAX as u64;
 /// The bit of a frame that was sent on a period.
 const PERIODIC: u64 = ALL << 1;
+/// Where a frame every link is owed keeps, from this bit up, to how many links without an answer of
+/// their own it was to go as it was recorded ([`ReplayPublisher::send`]): each is counted if it is
+/// given up.
+const OTHERS_AT: u32 = 34;
+const OTHERS_MOST: u32 = u32::MAX >> (OTHERS_AT - u32::BITS);
+
+/// How many events a link was to have are lost as those `to` says give up a frame owed as `owed`.
+const fn missed_by(owed: u64, to: u64) -> u64 {
+    let given = owed & to & OWED;
+    let links = (given & !ALL).count_ones() as u64;
+    if given & ALL == 0 {
+        links
+    } else {
+        links.saturating_add(owed >> OTHERS_AT)
+    }
+}
 
 /// How a cache is laid out: its depth, its instances and the longest frame it keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +232,8 @@ pub struct OwedFrame {
     pub as_of: u32,
     seq: u64,
     periodic: bool,
+    /// What giving it up counts for those it is handed out for ([`missed_by`]).
+    missed: u64,
 }
 
 /// Says that every frame of an answer went; the cache alone makes one.
@@ -293,7 +311,8 @@ pub struct Counts {
     pub recorded: u64,
     /// Event frames that a link was owed and will not be sent, once for each such link: the storage
     /// had no place for one more, or the link was gone or refused it. One owed to every link
-    /// ([`Owed::All`]) is counted once: whose links those are is decided as it is sent.
+    /// ([`Owed::All`]) counts one for each link it was to go to as it was recorded that has no answer
+    /// of its own, which the host says ([`ReplayPublisher::send`]).
     pub deferred_overwritten: u64,
     /// Periodic frames that a link was owed and will not be sent, counted as the events are: replaced
     /// by a later one of their instance, or as an event's.
@@ -791,18 +810,22 @@ impl<'a> ReplayPublisher<'a> {
     /// Record `frame` as [`ReplayPublisher::record`] does, and say whether it goes out now: to every
     /// link that is not passed over, but where the sends wait for an answer whose link cannot be told
     /// apart, which holds each for every link.
+    ///
+    /// Of one held for every link, `others` is asked, with the number by which a send passes a link over
+    /// ([`Sent::as_of`]), to how many links a send made now would go.
     pub fn send(
         &mut self,
         instance: usize,
         time: u64,
         frame: &[u8],
         kind: SendKind,
+        others: impl FnOnce(u32) -> u32,
     ) -> Result<Sent, RecordRefused> {
         let before = self.counts;
         let for_all = self.holding && (self.unlinked != 0 || self.owed_to_any() & ALL != 0);
         let mut owed = u64::from(self.owing);
         if for_all {
-            owed |= ALL;
+            owed |= ALL | u64::from(others(self.begun).min(OTHERS_MOST)) << OTHERS_AT;
         }
         if kind == SendKind::Periodic {
             owed |= PERIODIC;
@@ -901,7 +924,7 @@ impl<'a> ReplayPublisher<'a> {
         let owed = self.owed_at(place);
         self.set_owed(place, owed & !(to & OWED));
         let count = self.given_up(owed & PERIODIC != 0);
-        *count = count.saturating_add((owed & to & OWED).count_ones().into());
+        *count = count.saturating_add(missed_by(owed, to));
     }
 
     /// The count of the frames given up that are `periodic`, or else events.
@@ -1091,8 +1114,13 @@ impl<'a> ReplayPublisher<'a> {
                 let mut owed = self.owed_at(place);
                 let handed = self.handed_at(place);
                 let moves = u64::from(before) & owed & !handed;
-                if moves != 0 || (before == 0 && owed & !handed & ALL != 0) {
+                let from_all = before == 0 && owed & !handed & ALL != 0;
+                if moves != 0 || from_all {
                     owed = owed & !moves | bit;
+                }
+                // A link that is owed on its own from here is counted on its own, not among the others.
+                if from_all && owed >> OTHERS_AT != 0 {
+                    owed = owed.saturating_sub(1 << OTHERS_AT);
                 }
                 self.set_owed(place, owed);
             }
@@ -1293,6 +1321,7 @@ impl<'a> ReplayPublisher<'a> {
         let len = frame.len();
         room.get_mut(..len)?.copy_from_slice(frame);
         let seq = self.place_seq(place);
+        let owed = self.owed_at(place);
         self.handed |= to.bit();
         match self.links.get_mut(to.bit().trailing_zeros() as usize) {
             Some(of) => of.handed = seq,
@@ -1308,7 +1337,8 @@ impl<'a> ReplayPublisher<'a> {
             len,
             again,
             seq,
-            periodic: self.owed_at(place) & PERIODIC != 0,
+            periodic: owed & PERIODIC != 0,
+            missed: missed_by(owed, to.bit()),
         })
     }
 
@@ -1323,7 +1353,7 @@ impl<'a> ReplayPublisher<'a> {
         let Some(place) = place.filter(|&place| self.place_seq(place) == frame.seq) else {
             if sent {
                 let count = self.given_up(frame.periodic);
-                *count = count.saturating_sub(1);
+                *count = count.saturating_sub(frame.missed);
             }
             self.release_ends();
             return;
@@ -1912,7 +1942,7 @@ mod tests {
 
     /// Send `frame` as `kind` at its own time, and say so once it went: what its sender is told.
     fn put(cache: &mut ReplayPublisher<'_>, frame: &[u8], kind: SendKind) -> Dispatch {
-        let sent = cache.send(0, 1, frame, kind).unwrap();
+        let sent = cache.send(0, 1, frame, kind, |_| 1).unwrap();
         if sent.goes {
             cache.send_went(&sent);
         }
@@ -2509,7 +2539,7 @@ mod tests {
         let first = begin(&mut cache, 0);
         assert_eq!(cache.phase(), Phase::Serving);
         for kind in [SendKind::Periodic, SendKind::Event] {
-            let sent = cache.send(0, 1, b"now", kind).unwrap();
+            let sent = cache.send(0, 1, b"now", kind, |_| 1).unwrap();
             assert_eq!((sent.goes, sent.told), (true, Dispatch::Now));
             cache.send_went(&sent);
         }
@@ -2550,7 +2580,7 @@ mod tests {
             (1, b"p1a", SendKind::Periodic, held(false)),
             (0, b"e2_", SendKind::Event, DEFERRED),
         ] {
-            let sent = cache.send(instance, 2, frame, kind).unwrap();
+            let sent = cache.send(instance, 2, frame, kind, |_| 1).unwrap();
             assert_eq!((sent.goes, sent.told), (false, told));
         }
         assert_eq!(cache.held(), 4);
@@ -2614,7 +2644,7 @@ mod tests {
         put(&mut cache, b"old", SendKind::Event);
         let answer = begin(&mut cache, 7);
         let to = Owed::Link(answer);
-        let sent = cache.send(0, 2, b"new", SendKind::Event).unwrap();
+        let sent = cache.send(0, 2, b"new", SendKind::Event, |_| 1).unwrap();
         assert_eq!((sent.goes, sent.told), (true, DEFERRED));
         let mut out = [0u8; 4];
         assert_eq!(cache.next_owed(to, &mut out), None, "its answer is first");
@@ -2680,7 +2710,7 @@ mod tests {
                 } else {
                     let frame = [(steps / 4) as u8];
                     match steps % 4 {
-                        0 => sent = Some(cache.send(0, 1, &frame, SendKind::Event).unwrap()),
+                        0 => sent = Some(cache.send(0, 1, &frame, SendKind::Event, |_| 1).unwrap()),
                         1 => {
                             let as_of = sent.as_ref().unwrap().as_of;
                             let over = |from: u32| as_of != 0 && from != 0 && as_of >= from;
@@ -2764,7 +2794,7 @@ mod tests {
             let s = shape(depth, 1, 4);
             let mut bytes = storage_keeping(s, 16);
             let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, holds).unwrap();
-            let ahead = cache.send(0, 1, b"p", SendKind::Event).unwrap();
+            let ahead = cache.send(0, 1, b"p", SendKind::Event, |_| 1).unwrap();
             assert!(ahead.goes, "CONTROL");
             let answer = begin(&mut cache, 7);
             assert_eq!(send(&mut cache, answer, usize::MAX).0, [b"p"]);
@@ -2772,7 +2802,7 @@ mod tests {
             cache.answer_over(answer, false);
             let later: Vec<[u8; 1]> = (0..=depth as u8).map(|at| [at]).collect();
             for (time, frame) in (2..).zip(&later) {
-                let sent = cache.send(0, time, frame, SendKind::Event).unwrap();
+                let sent = cache.send(0, time, frame, SendKind::Event, |_| 1).unwrap();
                 cache.send_went(&sent);
                 assert_eq!(cache.due(), 0, "{depth} deep, {holds}: it is not first");
                 assert!(!cache.may_let_go(answer));
@@ -2803,9 +2833,9 @@ mod tests {
         let s = shape(4, 1, 4);
         let mut bytes = storage_keeping(s, 4);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
-        let ahead = cache.send(0, 1, b"p", SendKind::Event).unwrap();
+        let ahead = cache.send(0, 1, b"p", SendKind::Event, |_| 1).unwrap();
         let first = begin(&mut cache, 7);
-        let since = cache.send(0, 2, b"q", SendKind::Event).unwrap();
+        let since = cache.send(0, 2, b"q", SendKind::Event, |_| 1).unwrap();
         assert!(since.goes, "CONTROL: to the other links");
         let last = begin(&mut cache, 7);
         for answer in [first, last] {
@@ -2824,6 +2854,59 @@ mod tests {
         assert!(cache.may_let_go(last));
     }
 
+    /// A frame held for every link counts, as it is given up, once for each link it was to go to that
+    /// has no answer of its own: as the host said when it was recorded, less each link that began an
+    /// answer since, which counts by its own. Turned red by a frame of every link's counted once, or a
+    /// link counted twice.
+    #[test]
+    fn a_frame_held_for_every_link_counts_each_link_without_an_answer_of_its_own() {
+        let s = shape(2, 1, 4);
+        let mut bytes = storage_keeping(s, 16);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
+        let unknown = begin(&mut cache, 0);
+        let held = cache.send(0, 1, b"a", SendKind::Event, |_| 3).unwrap();
+        assert!(!held.goes, "CONTROL: held for every link");
+        let _ = cache.send(0, 2, b"b", SendKind::Event, |_| 3).unwrap();
+        // A queue of one: the first goes for the three links it was to go to.
+        assert_eq!(cache.counts().deferred_overwritten, 3);
+        let linked = begin(&mut cache, 7);
+        let _ = cache.send(0, 3, b"c", SendKind::Event, |_| 2).unwrap();
+        // "b" is given up for the two others and for the new link by its own list: three more.
+        assert_eq!(cache.counts().deferred_overwritten, 6);
+        cache.leave_answer(unknown, true);
+        cache.end_answer(false);
+        let mut out = [0u8; 4];
+        let all = cache.next_owed(Owed::All, &mut out).expect("due");
+        cache.owed_went(Owed::All, &all, false);
+        // "c" is taken by no link: the two others; the linked one is still owed it.
+        assert_eq!(cache.counts().deferred_overwritten, 8);
+        cache.link_gone(linked);
+        assert_eq!(cache.counts().deferred_overwritten, 9);
+    }
+
+    /// One given up for want of room after it was handed out, and then sent, counts no more for any of
+    /// the links it counted for; one that was not sent stays counted, once.
+    #[test]
+    fn a_frame_of_every_links_given_up_as_it_goes_is_counted_for_each_link_unless_it_went() {
+        for sent in [false, true] {
+            let s = shape(2, 1, 4);
+            let mut bytes = storage_keeping(s, 0);
+            let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
+            let unknown = begin(&mut cache, 0);
+            let _ = cache.send(0, 1, b"a", SendKind::Event, |_| 3).unwrap();
+            cache.leave_answer(unknown, true);
+            cache.end_answer(false);
+            let mut out = [0u8; 4];
+            let all = cache.next_owed(Owed::All, &mut out).expect("due");
+            cache.record(0, 2, b"x").unwrap();
+            cache.record(0, 3, b"y").unwrap();
+            assert_eq!(cache.counts().deferred_overwritten, 3, "CONTROL: given up");
+            cache.owed_went(Owed::All, &all, sent);
+            let stays = if sent { 0 } else { 3 };
+            assert_eq!(cache.counts().deferred_overwritten, stays);
+        }
+    }
+
     /// What every link is owed is handed out whenever it is said to be due, though a send under way is
     /// ahead of what a link with an answer is owed: that link is passed over, and has the frame behind
     /// that send. Turned red by one of the two that asks of that send and one that does not, which has
@@ -2833,11 +2916,11 @@ mod tests {
         let s = shape(4, 1, 4);
         let mut bytes = storage_keeping(s, 4);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
-        let ahead = cache.send(0, 1, b"p", SendKind::Event).unwrap();
+        let ahead = cache.send(0, 1, b"p", SendKind::Event, |_| 1).unwrap();
         let place = cache.take_place().unwrap();
         let from = cache.begin_answer(place, 7);
         let unknown = begin(&mut cache, 0);
-        let held = cache.send(0, 2, b"q", SendKind::Event).unwrap();
+        let held = cache.send(0, 2, b"q", SendKind::Event, |_| 1).unwrap();
         assert!(!held.goes, "CONTROL");
         for answer in [place, unknown] {
             send(&mut cache, answer, usize::MAX);
@@ -2904,7 +2987,7 @@ mod tests {
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
         let first = begin(&mut cache, 7);
         for (time, frame) in (1..).zip([b"a", b"b", b"c"]) {
-            let sent = cache.send(0, time, frame, SendKind::Event).unwrap();
+            let sent = cache.send(0, time, frame, SendKind::Event, |_| 1).unwrap();
             cache.send_went(&sent);
         }
         cache.leave_answer(first, true);
@@ -2913,7 +2996,7 @@ mod tests {
         let part = cache.next_owed(Owed::Link(first), &mut out).unwrap();
         assert_eq!(out[..part.len], *b"a");
         let last = begin(&mut cache, 7);
-        let sent = cache.send(0, 4, b"d", SendKind::Event).unwrap();
+        let sent = cache.send(0, 4, b"d", SendKind::Event, |_| 1).unwrap();
         cache.send_went(&sent);
         assert_eq!(cache.next_owed(Owed::Link(last), &mut out), None);
         assert_eq!(send(&mut cache, last, usize::MAX).0, [b"a", b"b", b"c"]);
@@ -3107,7 +3190,7 @@ mod tests {
         let link = begin(&mut cache, 7);
         cache.leave_answer(link, true);
         cache.answer_over(link, false);
-        let sent = cache.send(0, 1, b"e2", SendKind::Event).unwrap();
+        let sent = cache.send(0, 1, b"e2", SendKind::Event, |_| 1).unwrap();
         assert!(!sent.goes, "behind \"e1\"");
         assert_eq!(cache.counts().deferred_overwritten, 1, "\"e1\" given up");
         assert!(cache.next_owed(Owed::Link(link), &mut out).is_none());
@@ -3150,7 +3233,12 @@ mod tests {
             assert!(cache.may_let_go(link));
             cache.let_go(link);
             assert_eq!(cache.phase(), Phase::Idle);
-            assert!(cache.send(0, 1, b"e3", SendKind::Event).unwrap().goes);
+            assert!(
+                cache
+                    .send(0, 1, b"e3", SendKind::Event, |_| 1)
+                    .unwrap()
+                    .goes
+            );
         }
     }
 

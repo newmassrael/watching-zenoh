@@ -31529,6 +31529,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// Whether `put` passes over the link of the face at `at`, which a node stands for.
+    #[cfg(all(feature = "push", feature = "replay-cache", wz_owes_answers))]
+    pub(super) fn passes_over_face(&self, put: wz_capi_port::LeftPut, at: usize) -> bool {
+        let generation = self.direct.get(at).map_or(0, |face| face.generation());
+        self.answered.passes_over(put, at, generation)
+    }
+
     /// Whether an answer over `face`'s link is to be gone on with before the Requests kept behind it are
     /// handed (`answered::Answered::goes_on`).
     #[cfg(wz_owes_answers)]

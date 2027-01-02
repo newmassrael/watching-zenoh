@@ -186,11 +186,12 @@ typedef struct zext_replay_publisher_counts_t {
                                     many), or the link was lost. The put that
                                     gave one up did not wait for the link,
                                     under Z_CONGESTION_CONTROL_BLOCK either,
-                                    and answered no error for it. This one
-                                    and the next count a frame held for every
-                                    link once, however many links there are,
-                                    and may fall again by a frame counted while
-                                    it was being sent that then went */
+                                    and answered no error for it. A frame held
+                                    for every link counts for each link it was
+                                    to go to as it was put that gets it behind
+                                    no answer of its own. This one and the next
+                                    may fall again by a frame counted while it
+                                    was being sent that then went */
   uint64_t periodic_replaced; /* periodic frames a link was to have so and has
                                  not: replaced by a later one, or so lost */
   uint64_t answers;
