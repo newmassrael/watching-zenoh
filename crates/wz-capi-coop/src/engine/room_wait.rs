@@ -377,7 +377,8 @@ impl<'w> From<Option<&'w DropWait>> for StateTurn<'w> {
 
 #[cfg(any(
     all(feature = "gossip", not(wz_told_at_once)),
-    all(wz_tokens_first, wz_plans)
+    all(wz_tokens_first, wz_plans),
+    wz_group_tokens_first
 ))]
 impl StateTurn<'_> {
     /// Whether the take, and every other lock taken for the message, is waited for within a bound.
@@ -2407,6 +2408,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (mut owed, mut from) = (false, 0);
         while let Some(at) = faces.next_from(from) {
             from = at.saturating_add(1);
+            #[cfg(wz_group_tokens_first)]
+            if self.tell_group_first(at, turn) {
+                owed = true;
+                continue;
+            }
             if !self
                 .live_by(turn)
                 .is_ok_and(|mut live| live.0.ask_first(at))

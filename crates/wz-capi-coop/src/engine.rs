@@ -16993,6 +16993,27 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     where
         C: Clone;
 
+    /// Whether the session holds a token the group whose row lies at `at` is told of: `None` for a group
+    /// no member asks for them, whose dialect answers no Interest.
+    #[cfg(all(feature = "group", feature = "liveliness"))]
+    fn holds_tokens_of(&self, at: usize) -> Option<bool>
+    where
+        C: Clone;
+
+    /// Whether what is sent on the group whose row lies at `at` waits for the tokens the session holds
+    /// behind a JOIN its members know this node anew by: where the session tells its faces itself.
+    #[cfg(wz_group_tokens_first)]
+    fn says_tokens_first(&self, at: usize) -> bool
+    where
+        C: Clone;
+
+    /// Say the group whose row lies at `at`, through `push`, the tokens its sends wait for, where they
+    /// wait for some: whether they go from here on (`group::GroupTx::say_tokens_first`).
+    #[cfg(wz_group_tokens_first)]
+    fn let_group_send(&self, at: usize, push: &group::GroupTx<SinkOf<L>, C>) -> bool
+    where
+        C: Clone;
+
     /// Ask the members of the group at place `at`, through `push`, for all they declare
     /// (`GroupFace::ask_returned`): as the session `joins`, and where one of them is to be asked by now
     /// (`GroupFace::ask_due`), whose machine is given so once the ask left. What the members declared is
@@ -17372,16 +17393,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 group.tell_held(push, tables_mut(&mut self.app));
             }
         }
-        // None on a group no member asks for them, whose dialect answers no Interest.
         #[cfg(feature = "liveliness")]
-        if let Some(group) =
-            group_at(&self.faces, at).filter(|group| group.declarations().answers_interests())
-        {
-            let mut held = tables(&self.app).tokens().iter();
-            push.say_tokens(
-                held.any(|(_, row)| link_sets::reaches_group(row.links(), group.nth())),
-            );
+        if let Some(holds) = self.holds_tokens_of(at) {
+            push.say_tokens(holds);
         }
+    }
+
+    #[cfg(all(feature = "group", feature = "liveliness"))]
+    fn holds_tokens_of(&self, at: usize) -> Option<bool>
+    where
+        C: Clone,
+    {
+        let group =
+            group_at(&self.faces, at).filter(|group| group.declarations().answers_interests())?;
+        let mut held = tables(&self.app).tokens().iter();
+        Some(held.any(|(_, row)| link_sets::reaches_group(row.links(), group.nth())))
+    }
+
+    #[cfg(wz_group_tokens_first)]
+    fn says_tokens_first(&self, at: usize) -> bool
+    where
+        C: Clone,
+    {
+        #[cfg(feature = "router")]
+        if !self.engine.tells_faces() {
+            return false;
+        }
+        self.holds_tokens_of(at) == Some(true)
+    }
+
+    #[cfg(wz_group_tokens_first)]
+    fn let_group_send(&self, at: usize, push: &group::GroupTx<SinkOf<L>, C>) -> bool
+    where
+        C: Clone,
+    {
+        !push.holds_sends() || push.say_tokens_first(tables(&self.app), self.says_tokens_first(at))
     }
 
     #[cfg(feature = "group")]
@@ -29809,6 +29855,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // leg owes the members it is written to, one that joined since the get began among them.
                     #[cfg(feature = "group")]
                     if let Some((at, _)) = row {
+                        // The get waits for the tokens as a put does, and says them itself.
+                        #[cfg(wz_group_tokens_first)]
+                        if let Some(tx) = place.as_mut().and_then(|place| place.tx()) {
+                            let _ = core.let_group_send(at, tx);
+                        }
                         let reached = core
                             .groups_reached(reach)
                             .is_none_or(|reached| reached.contains(at));
