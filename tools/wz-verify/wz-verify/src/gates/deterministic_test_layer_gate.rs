@@ -67,7 +67,7 @@ use wz_corpus::{py, Corpus, InlineMod, Literals, ModDecl, ObjectId, SourceFile};
 
 use crate::base_tree;
 use crate::counts::Parts;
-use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+use crate::gate::{prog, Context, Found, Gate, Moved, Origin, Reads, Report};
 use crate::test_code::{self, Code, ModPath, Sources, CLOCK, THREAD, VERDICT};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -269,8 +269,13 @@ impl<'c> Held<'c> {
     /// What nothing was read into yet, with what `cx` keeps for this gate: another gate that asks
     /// what a module reaches is told what this one read.
     pub(crate) fn of(cx: &'c Context) -> Self {
+        Held::keeping(cx.parts(GATE.name()))
+    }
+
+    /// The same, what a module and a target reach kept in `parts`.
+    pub(crate) fn keeping(parts: Parts<'c>) -> Self {
         Held {
-            parts: cx.parts(GATE.name()),
+            parts,
             ..Held::default()
         }
     }
@@ -759,6 +764,12 @@ impl Reached {
         if t.files.is_empty() {
             return Err("read no test module; the gate lost its subject".to_string());
         }
+        Self::reaching(t, held)
+    }
+
+    /// What each module of `t` reaches, none where it has none: a change is compared with a tree
+    /// that may hold no test yet, where the check of a whole tree refuses that.
+    fn reaching<'c>(t: Tracked<'c>, held: &mut Held<'c>) -> Result<Self, String> {
         let sets = sets_of(&t.files, &t.tree, Some(&t.crates), &t.roots, held)?;
         let named = |(path, set): (String, Sources)| {
             let bench = in_bench(&path, &t.crates);
@@ -803,12 +814,20 @@ impl Reached {
     }
 }
 
+/// [`judged`] as its sentences, each said once.
+pub(crate) fn judge(here: &Reached, base: &Reached) -> Vec<String> {
+    let mut said: Vec<String> = judged(here, base).into_iter().map(|f| f.text).collect();
+    said.dedup();
+    said
+}
+
 /// Every module of `here` that is owed a move and was not in `base`, the tree it stands on, both
 /// read by one reader: one that reaches a source it did not, and a new one. A module that takes a
 /// new name in its crate is none: a crate's new modules are let through where as many of its modules
 /// that were owed are gone, and reach nothing those did not. One that is clean now and still there
-/// makes room for none.
-pub(crate) fn judge(here: &Reached, base: &Reached) -> Vec<String> {
+/// makes room for none. Each finding is keyed by its module, the sentence of a crate's new ones
+/// standing once for each of them.
+fn judged(here: &Reached, base: &Reached) -> Vec<Found> {
     let mut found = Vec::new();
     let mut fresh: BTreeMap<String, Vec<(&str, &[&'static str])>> = BTreeMap::new();
     for (path, sources) in here.owed() {
@@ -825,10 +844,10 @@ pub(crate) fn judge(here: &Reached, base: &Reached) -> Vec<String> {
             .filter(|source| !before.contains(source))
             .collect();
         if !gained.is_empty() {
-            found.push(format!(
-                "`{path}` reaches {}, which it did not",
-                gained.join(", ")
-            ));
+            found.push(Found {
+                key: path.to_string(),
+                text: format!("`{path}` reaches {}, which it did not", gained.join(", ")),
+            });
         }
     }
     for (krate, modules) in fresh {
@@ -845,12 +864,16 @@ pub(crate) fn judge(here: &Reached, base: &Reached) -> Vec<String> {
                 .iter()
                 .map(|(path, sources)| format!("`{path}` reaches {}", sources.join(", ")))
                 .collect();
-            found.push(format!(
+            let text = format!(
                 "{krate} has {} new module(s) that reach the host outside its {PLACE}, and {} gone: {}",
                 modules.len(),
                 gone.len(),
                 named.join("; ")
-            ));
+            );
+            found.extend(modules.iter().map(|(path, _)| Found {
+                key: path.to_string(),
+                text: text.clone(),
+            }));
         }
     }
     found
@@ -917,6 +940,23 @@ pub(crate) fn tracked<'c>(
 
 fn failed(message: impl std::fmt::Display) -> Report {
     Report::refused(format!("deterministic-test-layer: FAIL -- {message}"))
+}
+
+/// What `tree` is owed a move for that `parent` was not, both read by one reader.
+fn between<'c>(
+    tree: &'c Corpus,
+    parent: &'c Corpus,
+    parts: Parts<'c>,
+) -> Result<Vec<Found>, String> {
+    let mut held = Held::keeping(parts);
+    let before = reached_in(parent, &mut held).map_err(|e| format!("a parent: {e}"))?;
+    let here = reached_in(tree, &mut held)?;
+    Ok(judged(&here, &before))
+}
+
+fn reached_in<'c>(corpus: &'c Corpus, held: &mut Held<'c>) -> Result<Reached, String> {
+    let t = tracked(corpus, "crates", held)?;
+    Reached::reaching(t, held)
 }
 
 /// The tree read, and judged against the tree it left `base` at where that is named.
@@ -2565,6 +2605,22 @@ impl Gate for DeterministicTestLayer {
 
     fn check(&self, cx: &Context) -> Report {
         check(cx, None)
+    }
+
+    fn change_from(
+        &self,
+        tree: &Corpus,
+        parent: &Corpus,
+        moved: &Moved,
+        _merge: bool,
+        parts: &Parts<'_>,
+    ) -> Option<Result<Vec<Found>, String>> {
+        // A test reaches the host through what it calls, so the modules judged are not only
+        // those that moved: a moved file of a crate asks the whole of both trees.
+        if !moved.paths.iter().any(|path| path.starts_with("crates/")) {
+            return None;
+        }
+        Some(between(tree, parent, *parts))
     }
 
     fn selftest(&self, _cx: &Context) -> Report {

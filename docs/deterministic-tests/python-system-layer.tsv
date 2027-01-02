@@ -27,6 +27,7 @@ scripts/lib/capi_unknown_value_policy.py	pending	process	census 2026-11-28: reac
 scripts/lib/cargo_locks.py	system	process	its subject is a lock as cargo resolves it: the selftest has cargo resolve the lock of a fixture workspace it makes from crates it writes into a download cache of its own
 scripts/lib/cargo_workspaces.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/changed_crate_packages.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/commit_gates.py	system	clock,process,thread	its subject is a commit as git holds it: the selftest commits a fixture repository it makes, judges its index against those commits, and runs each gate as a program of its own, a thread waiting for each and its end bounded on the host clock
 scripts/lib/commit_verdict.py	pending	clock,thread,process	owed a seam: the selftest runs main, which asks git of this checkout for the commit it reads, and reads its prints through lane_digest's planner, whose own row is pending
 scripts/lib/debt_plane_census.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/derive_inputs.py	system	process	its subject is a commit's content as git writes it: the selftest projects commits of a fixture repository it makes and compares each projection's tree with the one git writes

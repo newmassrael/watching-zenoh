@@ -427,3 +427,20 @@ a refusal ends what it started. It says at its end how long it took and each gat
 - docs/design/bx-request-flow-tracing.md gives land.sh's steps spans of a trace. The records of
   section 6 are the measure asked for now, in a file a session reads with one command; when the
   spans land, a step's line and its span name the same boundaries.
+
+## 9. The landing's delta gates are asked of each commit
+
+A refusal of a gate that compares two commits reached a lane at its landing, and a queue that
+collected several lanes collected their refusals at once. What such a gate refuses is decided by the
+commit that adds it, so the commit hook asks it (Check 15: `scripts/lib/change-gates.sh`, and beside
+it the hook's own call of `scripts/lib/commit_gates.py`):
+
+| the landing's gate | asked at commit by |
+|---|---|
+| 1g, 1n | `wz-verify change`: `Gate::change_from`, the gate's own comparison of two trees |
+| 1m, 1o, `rows`, `legs` | `scripts/lib/commit_gates.py`: the gate's own `--range` or `--new-legs`, over the index as a commit made in an object directory of the call's own |
+| `change` (fact_owner_gate among them) | `wz-verify change`; the hook first fetches the binary bx keeps where the machine lacks it |
+
+Each parent of the commit is compared by itself and what every comparison finds is refused, so a
+merge is not charged with what a side brought. `land_preflight.py` and the pre-push hook still ask
+their own: a commit made where no hook runs, and what two items make together, are theirs.

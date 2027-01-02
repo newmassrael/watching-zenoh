@@ -404,6 +404,19 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."commit_gates.py"]
+mem_mb = 512
+where = "local"
+
+# One gate run as a program in the scope of the commit made to be read: what the largest of them holds.
+[tool."commit_gates.py --run"]
+mem_mb = 1024
+where = "local"
+
+[tool."commit_gates.py --selftest"]
+mem_mb = 512
+where = "local"
+
 # Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."commit_verdict.py"]
 mem_mb = 12288
