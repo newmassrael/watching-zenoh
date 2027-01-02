@@ -233,6 +233,17 @@ pub(super) fn says_behind_a_join<'a>(sent: impl IntoIterator<Item = &'a [u8]>, k
     says
 }
 
+/// How many JOINs `member` sent its group alone in a datagram, and not ahead of a message in one
+/// (`GroupTx::lays_join`), since the group carried `since` of them.
+#[cfg(all(feature = "liveliness", feature = "multicast-beside-unicast"))]
+pub(super) fn joins_alone(network: &Network, member: u8, since: usize) -> usize {
+    let sent = network.datagrams.lock().unwrap();
+    let alone = |(from, datagram): &&(u8, Vec<u8>)| {
+        *from == member && read_join(datagram).is_some_and(|(_, len)| len == datagram.len())
+    };
+    sent[since..].iter().filter(alone).count()
+}
+
 /// Hand `each` what `datagram` carries: `None` for a JOIN, and each network message of its
 /// frame.
 pub(super) fn walk_datagram(datagram: &[u8], mut each: impl FnMut(Option<NetworkMessage>)) {

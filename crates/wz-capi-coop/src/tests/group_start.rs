@@ -31,7 +31,7 @@ use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP, TURN
 #[cfg(feature = "liveliness")]
 use super::group_wire::says_behind_a_join;
 use super::group_wire::{
-    asks_what_stands, beacon, beacon_at, hand_in, hand_in_from, walk_datagram,
+    asks_what_stands, beacon, beacon_at, hand_in, hand_in_from, joins_alone, walk_datagram,
 };
 use super::sim::{each_seed, Sim, OPENING_MS};
 use super::{rejoined_after, CatchAll};
@@ -1399,7 +1399,8 @@ fn a_node_of_either_upstream_is_answered_whole_behind_one_join_of_each_member() 
 
 /// Members that open their transports anew at their addresses again and again are answered by JOINs that
 /// come to stand one interval apart, not by one each, where nothing is said to them meanwhile but what
-/// the session asks of them itself, which takes one ahead. Beside a
+/// the session asks of them itself, which takes one ahead. Those are the JOINs that leave alone: one in
+/// the datagram of what is said costs the group none of its own. Beside a
 /// program that puts all the while each put takes one ahead, and where each asks the group right behind
 /// its JOIN each ask is answered at once behind one, and whole: the three ask under one id for different
 /// keys. Nor are there more than were met by then. A
@@ -1433,7 +1434,7 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
             network.keeps.store(true, Ordering::SeqCst);
             let members = open_members(&turns, &network, 1, 0, 60_000);
             turns.for_ms(OPENING_MS);
-            let joins = || network.beacons_of(1);
+            let joins = || joins_alone(&network, 1, 0);
             // The number whose id the next node opens under, another at each opening.
             let named = Cell::new(0);
             let opens = |stock: u8, key: &str, asks: bool| {
@@ -1505,7 +1506,7 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
                 let mut behind: Vec<Vec<NetworkMessage>> = Vec::new();
                 for (from, datagram) in &network.datagrams.lock().unwrap()[begins..] {
                     if *from == 1 {
-                        if super::is_beacon(datagram) {
+                        if read_join(datagram).is_some_and(|(_, len)| len == datagram.len()) {
                             behind.push(Vec::new());
                         }
                         walk_datagram(datagram, |said| {
@@ -3714,16 +3715,13 @@ fn a_member_that_was_silent_for_its_lease_joins_ahead_of_its_first_value() {
             assert!(hears.group_member_zids().is_empty(), "CONTROL: {case}");
             assert_eq!(let_go, puts_on, "CONTROL: {case}");
             heard.lock().unwrap().clear();
-            let since = network.beacons.lock().unwrap().len();
+            let since = network.datagrams.lock().unwrap().len();
             network.full.lock().unwrap().clear();
             network.writable(1);
             for value in 1..=3 {
                 put(value).expect("a put the group has room for");
             }
-            let joins = || {
-                let beacons = network.beacons.lock().unwrap();
-                beacons[since..].iter().filter(|of| **of == 1).count()
-            };
+            let joins = || joins_alone(&network, 1, since);
             assert_eq!(joins(), 1, "{case}");
             turns.for_ms(LEASE_MS / 8);
             assert_eq!(*heard.lock().unwrap(), [1, 2, 3], "{case}");
@@ -6342,9 +6340,9 @@ fn what_a_node_said_before_it_was_met_is_read_in_its_order() {
 /// it had, as zenoh-pico does at each declaration that names a key by a number it was not told
 /// (`vendor/zenoh-pico/src/session/interest.c` @ `_Z_ERROR_RETURN(_Z_ERR_KEYEXPR_UNKNOWN);`), hears
 /// each value put and each query while it stands, and is answered each time it asks: what is said to it
-/// goes behind a JOIN, however lately the last left. Each member's JOINs are no more than the node's
-/// openings and its asks, a silent member's too, each opening being at a new address; and none leaves
-/// once the node stays, two members answering no JOIN of each other's. The CONTROL is a JOIN each
+/// goes behind a JOIN, however lately the last left. Each member's JOINs alone in a datagram are no more
+/// than the node's openings and its asks, a silent member's too, each opening being at a new address; and
+/// none leaves once the node stays, two members answering no JOIN of each other's. The CONTROL is a JOIN each
 /// interval of a member that says nothing. Turned red by a message that takes no JOIN ahead
 /// (`MulticastDispatcher::tells_owed_join`), by an answer kept for the JOIN's time
 /// (`DirectSink::answer_member`), or by more JOINs than one for each opening and ask. Run under
@@ -6370,7 +6368,7 @@ fn a_node_that_opens_anew_all_the_while_hears_what_is_said_to_it() {
         network.keeps.store(true, Ordering::SeqCst);
         let members = open_members(&turns, &network, 2, 0, 60_000);
         turns.for_ms(OPENING_MS);
-        let joins = || [1, 2].map(|member| network.beacons_of(member));
+        let joins = || [1, 2].map(|member| joins_alone(&network, member, 0));
         let lasts_ms = u64::from(OPENINGS) * APART_MS;
         // At most: one an interval, and those the interval widens by.
         let apart = usize::try_from(lasts_ms / JOIN_APART_MS).expect("a few")
@@ -6452,13 +6450,16 @@ fn a_node_that_opens_anew_all_the_while_hears_what_is_said_to_it() {
 
 /// A node that opens its transport again and again beside a member that stays and puts, each time at
 /// another port under the id it had and with its numbers from 0, and that takes nothing of the member
-/// before a JOIN of it, hears each value put once its last JOIN is two milliseconds old: behind two
-/// openings 5 ms apart, whether it leaves with a Close or not, and 80 or 400 ms between the rounds. The
-/// CONTROL is a value put ahead of that JOIN, which it does not take. Turned red by a JOIN from an address no
-/// member stood at that is paced as one from its own (`JoinDebt::owe`). Run under each seed of `SEEDS`.
+/// before a JOIN of it, hears each value put once the member read its first JOIN. It opens anew 5 ms
+/// behind that one and says so 5 ms later: no datagram tells the member of the socket that opened
+/// meanwhile, so each value it puts then brings the JOIN itself. So whether the member names keys by a
+/// list or holds none, as the list that has the node open anew is another's, whether it leaves with a
+/// Close or not, and 80 or 400 ms between the rounds. Turned red by a value that leaves apart from the
+/// JOIN ahead of it (`GroupTx::lays_join`), and by a JOIN from an address no member stood at that is
+/// paced as one from its own (`JoinDebt::owe`). Run under each seed of `SEEDS`.
 #[cfg(all(feature = "push", feature = "group-key-form"))]
 #[test]
-fn a_node_that_opens_twice_in_a_row_hears_what_is_put_behind_its_last_join() {
+fn a_node_that_opens_twice_in_a_row_hears_what_is_put_since_its_first_join() {
     use wz_session_core_test_support as fx;
     /// The milliseconds of a round, and when in it the node forgets the member and opens again.
     const PUTS_MS: u64 = 60;
@@ -6467,12 +6468,16 @@ fn a_node_that_opens_twice_in_a_row_hears_what_is_put_behind_its_last_join() {
     let options = wz_session_core::publish_options::PublishOptions::put()
         .with_locality(wz_session_core::locality::Locality::Remote);
     each_seed(|seed| {
-        for (closes, rest_ms) in [(false, 80), (false, 400), (true, 80)] {
-            let case = format!("closes {closes}, {rest_ms} ms apart, seed {seed:#x}");
+        let cases = [(false, 80), (false, 400), (true, 80)];
+        for (lists, (closes, rest_ms)) in [false, true]
+            .into_iter()
+            .flat_map(|lists| cases.map(|case| (lists, case)))
+        {
+            let case = format!("lists {lists}, closes {closes}, {rest_ms} ms, seed {seed:#x}");
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
             network.keeps.store(true, Ordering::SeqCst);
-            let members = open_members(&turns, &network, 1, 0, 2_500);
+            let member = open_naming(&turns, &network, 1, lists);
             turns.for_ms(1_000);
             let at = |port: u16| format!("udp/192.0.2.{STOCK}:{port}");
             let opens = |port: u16| {
@@ -6483,7 +6488,7 @@ fn a_node_that_opens_twice_in_a_row_hears_what_is_put_behind_its_last_join() {
                 hand_in_from(&network, 1, &at(port), &said);
             };
             let mut port = 10_000;
-            let (mut lost, mut unheard) = (Vec::new(), 0);
+            let mut lost = Vec::new();
             for round in 0..20 {
                 opens(port);
                 let mut stock = Stock::opens(&network, true);
@@ -6502,15 +6507,12 @@ fn a_node_that_opens_twice_in_a_row_hears_what_is_put_behind_its_last_join() {
                     }
                     turns.turn_of(1, 0);
                     let before = stock.puts;
-                    members[0]
+                    member
                         .publish_on_wire_all("demo/said", &WireKey::literal(), b"v", &options)
                         .expect("a put the group carries");
                     stock.reads(&network);
-                    if stock.puts != before {
-                    } else if ms >= AGAIN_MS + 2 {
+                    if stock.puts == before {
                         lost.push((round, ms));
-                    } else {
-                        unheard += 1;
                     }
                     turns.turn_of(1, 1);
                 }
@@ -6518,10 +6520,106 @@ fn a_node_that_opens_twice_in_a_row_hears_what_is_put_behind_its_last_join() {
                 turns.for_ms(rest_ms);
             }
             assert!(lost.is_empty(), "{lost:?} (round, ms) unheard, {case}");
-            assert_ne!(unheard, 0, "CONTROL: none ahead of its JOIN, {case}");
-            for session in &members {
-                SessionDrive::close(&**session);
+            SessionDrive::close(&*member);
+        }
+    });
+}
+
+/// A node that opens its transport anew at another's declaration of a key by a number it was not told,
+/// long after a member met it, hears each value the member puts from that declaration on: the member
+/// reads it too, and the values it puts within [`JOIN_APART_MS`] of the first behind it bring the JOIN
+/// themselves, ahead of any word of the socket that opened. So whether the member names keys by a list
+/// or holds none. The CONTROLs are a declaration of a key in full, which has no node open anew and no
+/// value take a JOIN along, and a value put later, which goes alone. Turned red by a member that marks no
+/// JOIN to go along at such a declaration (`GroupNotes::hear_numbered`), by one that marks it at each, or
+/// by a mark that the end of the time before it takes with it (`GroupTx::lays_join`). Run under each seed
+/// of `SEEDS`.
+#[cfg(all(feature = "push", feature = "group-key-form"))]
+#[test]
+fn a_value_put_behind_anothers_declaration_by_number_is_heard_where_its_socket_opens() {
+    use wz_session_core_test_support as fx;
+    const LISTS: u8 = STOCK + 1;
+    /// How long after the declaration the node says that it opened.
+    const AGAIN_MS: u64 = 5;
+    let declares = |sn: u64, number: u16| {
+        let key = if number == 0 { "demo/other" } else { "/other" };
+        let said = fx::decl_subscriber_nonlocal(1 + sn, number, Some(key));
+        let said = fx::declare_envelope_decl_subscriber(said);
+        wz_session_core::frame_encode::encode_frame_with_declare(sn, said, true)
+    };
+    each_seed(|seed| {
+        for lists in [false, true] {
+            let case = format!("lists {lists}, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            network.keeps.store(true, Ordering::SeqCst);
+            let member = open_naming(&turns, &network, 1, lists);
+            turns.for_ms(1_000);
+            let at = |port: u16| format!("udp/192.0.2.{STOCK}:{port}");
+            hand_in(&network, 1, LISTS, &beacon(LISTS));
+            hand_in_from(&network, 1, &at(10_000), &beacon(STOCK));
+            turns.for_ms(4 * JOIN_APART_MS);
+            let alone = |what: &str| {
+                let sent = datagrams_of_a_put(&network, &member, b"v");
+                let rides = sent.iter().any(|datagram| is_heard_alone(datagram));
+                assert!(!sent.is_empty() && !rides, "CONTROL: {what}, {case}");
+            };
+            alone("before any");
+            // Apart by more than the time the values take a JOIN along, and by less.
+            for (round, rest_ms) in [4 * JOIN_APART_MS, JOIN_APART_MS - 10, JOIN_APART_MS]
+                .into_iter()
+                .enumerate()
+            {
+                let sn = 2 * round as u64;
+                if rest_ms != JOIN_APART_MS {
+                    hand_in(&network, 1, LISTS, &declares(sn, 0));
+                }
+                turns.turn_of(1, 0);
+                if round == 0 {
+                    alone("a key in full");
+                }
+                hand_in(&network, 1, LISTS, &declares(sn + 1, 7));
+                let mut stock = Stock::opens(&network, true);
+                turns.turn_of(1, 0);
+                for ms in 0..JOIN_APART_MS - 10 {
+                    if ms == AGAIN_MS {
+                        let port = 10_001 + round as u16;
+                        hand_in_from(&network, 1, &at(port), &beacon(STOCK));
+                        // The socket that says so hears nothing said before, its own answer but.
+                        stock.known.clear();
+                    }
+                    turns.turn_of(1, 0);
+                    let before = stock.puts;
+                    let _ = datagrams_of_a_put(&network, &member, b"v");
+                    stock.reads(&network);
+                    assert_ne!(
+                        stock.puts, before,
+                        "{ms} ms behind it, round {round}, {case}"
+                    );
+                    turns.turn_of(1, 1);
+                }
+                turns.for_ms(rest_ms);
             }
+            turns.for_ms(4 * JOIN_APART_MS);
+            alone("once the node stays");
+            // One read while the values take a JOIN along begins that time anew.
+            let sent = || datagrams_of_a_put(&network, &member, b"v");
+            for sn in [20, 21] {
+                hand_in(&network, 1, LISTS, &declares(sn, 7));
+                turns.turn_of(1, 0);
+                assert!(
+                    sent().iter().any(|sent| is_heard_alone(sent)),
+                    "{sn}, {case}"
+                );
+                turns.for_ms(JOIN_APART_MS * 3 / 5);
+            }
+            assert!(
+                sent().iter().any(|sent| is_heard_alone(sent)),
+                "anew, {case}"
+            );
+            turns.for_ms(JOIN_APART_MS);
+            alone("once that time is over");
+            SessionDrive::close(&*member);
         }
     });
 }
@@ -6589,11 +6687,11 @@ fn is_heard_alone(datagram: &[u8]) -> bool {
 }
 
 /// A node beside one that holds the group's list, which opens its transport anew over and over, hears
-/// each value a session that names keys by that list puts within [`JOIN_APART_MS`] of the JOIN that
-/// answered it, wherever between two of them its socket opened: each leaves in one datagram with a JOIN
-/// that states its number. A node that stood all the while hears each once, and so does a member of
-/// this engine. A value put later goes alone, whatever JOIN left meanwhile, and so does each of a session
-/// that holds no list. Turned red by a value that leaves apart from the JOIN ahead of it
+/// each value a session that names keys by that list or holds none puts within [`JOIN_APART_MS`] of the
+/// JOIN that answered it, wherever between two of them its socket opened: each leaves in one datagram with
+/// a JOIN that states its number. A node that stood all the while hears each once, and so does a member of
+/// this engine. A value put later goes alone, whatever JOIN left meanwhile. Turned red by a value that
+/// leaves apart from the JOIN ahead of it
 /// (`GroupTx::lays_join`), by a JOIN asked for meanwhile that keeps the values at it
 /// (`GroupTx::join_at_once`), or by a JOIN that states another number than its frame's. Run under each
 /// seed of `SEEDS`.
@@ -6633,11 +6731,7 @@ fn a_value_put_behind_a_node_that_opened_anew_is_heard_wherever_its_socket_opens
                 let value = &said[said.len() - 1..];
                 let sent = datagrams_of_a_put(&network, says, value);
                 let is_heard = sent.iter().any(|datagram| is_heard_alone(datagram));
-                let goes_with_one = lists && within;
-                assert_eq!(
-                    is_heard, goes_with_one,
-                    "{what}, lists {lists}, seed {seed:#x}"
-                );
+                assert_eq!(is_heard, within, "{what}, lists {lists}, seed {seed:#x}");
                 assert!(!sent.is_empty(), "CONTROL: it left, {what}, seed {seed:#x}");
             };
             alone(false, "before the node opened");

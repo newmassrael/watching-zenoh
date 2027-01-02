@@ -1235,12 +1235,18 @@ const JOIN_LEFT: u8 = 8;
 /// A member met is yet to hear a JOIN of this session, and drops all else it sends.
 const JOIN_AWAITED: u8 = 16;
 /// A JOIN left for a member met that may open its transport anew while it stands beside a node that holds the
-/// group's list: what the session says within `JOIN_APART_MS` of it takes another with it, in one datagram
-/// ([`GroupTx::lays_join`]).
+/// group's list, or that node declared by a number ([`NUMBER_HEARD`]): what the session says within
+/// `JOIN_APART_MS` of it takes another with it, in one datagram ([`GroupTx::lays_join`]).
 #[cfg(feature = "group-key-form")]
 const JOIN_GOES_ALONG: u8 = 32;
 #[cfg(not(feature = "group-key-form"))]
 const JOIN_GOES_ALONG: u8 = 0;
+/// Every member that stands holds the session's list (`RowCells::naming`).
+#[cfg(feature = "group-key-form")]
+const BY_NUMBER: u8 = 1;
+/// A member declared by a number (`GroupNotes::hear_numbered`), and nothing was said since.
+#[cfg(feature = "group-key-form")]
+const NUMBER_HEARD: u8 = 2;
 /// A JOIN asked of the session (`RowCells::ask_join`) that has not left: the next message or the
 /// session's next step sends it, whichever comes first.
 const JOIN_ASKED: u8 = 128;
@@ -1718,12 +1724,12 @@ pub(super) struct RowCells {
     /// tokens said ahead of what is sent ([`TOKENS_FIRST`], [`TOKENS_OWED`]).
     #[cfg(feature = "liveliness")]
     heeds: AtomicU8,
-    /// Whether the group is named keys by the numbers of the session's list: every member that
+    /// Whether the group is named keys by the numbers of the session's list ([`BY_NUMBER`]): every member that
     /// stands holds it, as the session's last step and each JOIN since found
     /// (`wz_session_core::peer_list`). Written under the session's lock, and read by the holder of
-    /// the row's send place for each key it names.
+    /// the row's send place for each key it names. Beside it, [`NUMBER_HEARD`], which that holder takes.
     #[cfg(feature = "group-key-form")]
-    by_number: crate::atomic::AtomicBool,
+    naming: AtomicU8,
     /// Whether a message left the group's frame open for the messages after it
     /// ([`GroupTx::push`]), which the session's next step sends where its try of the row's send
     /// place takes it (`RowSends::tx`): written by holders of that place, so a word another
@@ -1814,7 +1820,7 @@ impl RowCells {
             #[cfg(feature = "liveliness")]
             heeds: AtomicU8::new(0),
             #[cfg(feature = "group-key-form")]
-            by_number: crate::atomic::AtomicBool::new(false),
+            naming: AtomicU8::new(0),
             #[cfg(wz_tx_coalesce)]
             drive_owed: crate::atomic::AtomicBool::new(false),
             #[cfg(any(
@@ -1866,7 +1872,7 @@ impl RowCells {
         }
         #[cfg(feature = "group-key-form")]
         {
-            *self.by_number.get_mut() = false;
+            *self.naming.get_mut() = 0;
         }
         #[cfg(wz_tx_coalesce)]
         {
@@ -2138,14 +2144,25 @@ impl RowCells {
     /// Name the group keys by the numbers of the session's list from here on, or in full.
     #[cfg(feature = "group-key-form")]
     fn name_by_number(&self, by_number: bool) {
-        self.by_number.store(by_number, Ordering::Release);
+        // Each step says it, and the holder of the session's lock alone writes it.
+        if self.names_by_number() != by_number {
+            self.naming.fetch_xor(BY_NUMBER, Ordering::AcqRel);
+        }
     }
 
     /// Whether the group is named keys by those numbers.
     #[cfg(feature = "group-key-form")]
     #[inline(always)]
     fn names_by_number(&self) -> bool {
-        self.by_number.load(Ordering::Acquire)
+        self.naming.load(Ordering::Acquire) & BY_NUMBER != 0
+    }
+
+    /// A member declared by a number: what is said from here on takes a JOIN along.
+    #[cfg(feature = "group-key-form")]
+    fn note_number_heard(&self) {
+        // Ahead of the mark that has the next message ask of it (`GroupTx::lays_join`).
+        self.naming.fetch_or(NUMBER_HEARD, Ordering::SeqCst);
+        self.await_join(JOIN_GOES_ALONG);
     }
 
     /// Whether any of `what` is marked.
@@ -5344,7 +5361,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// Lay a JOIN ahead of `message` in its datagram where one left lately for a member that may open its
-    /// transport anew ([`JOIN_GOES_ALONG`]): whether it lies there
+    /// transport anew ([`JOIN_GOES_ALONG`]), or where a member declared by a number since the last message
+    /// ([`NUMBER_HEARD`]), whose time begins with this one: whether it lies there
     /// (`SessionLinkActions::lay_join_saying`).
     ///
     /// A zenoh-pico opens its transport anew at each declaration that names a key by a number it was not
@@ -5354,14 +5372,21 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// socket that opened between the two; in one datagram it is heard with it or both are not.
     #[cfg(feature = "group-key-form")]
     fn lays_join(&self, conduit: wz_session_core::transport_tx::Conduit) -> bool {
-        if !self.cells().awaits(JOIN_GOES_ALONG) {
+        let cells = self.cells();
+        // Taken ahead of what set it, and set behind that (`RowCells::note_number_heard`): a number heard
+        // meanwhile is taken here or leaves it set for the next message.
+        if cells.take_awaits(JOIN_GOES_ALONG) == 0 {
             return false;
         }
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
+        if cells.naming.fetch_and(!NUMBER_HEARD, Ordering::SeqCst) & NUMBER_HEARD != 0 {
+            self.steps.answered.set(true);
+            self.steps.answered_ms.set(now_ms as u32);
+        }
         if !self.steps.answers_near(now_ms) {
-            self.cells().take_awaits(JOIN_GOES_ALONG);
             return false;
         }
+        cells.await_join(JOIN_GOES_ALONG);
         self.lay_join(conduit, false)
     }
 
@@ -6254,12 +6279,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             self.steps.let_go.set(now_ms.saturating_add(lease_ms));
         }
         if met != 0 {
-            #[cfg(feature = "group-key-form")]
-            if self.facts().list.is_some() {
-                self.cells().await_join(JOIN_GOES_ALONG);
-            } else if !self.steps.answers_near(now_ms) {
-                self.cells().take_awaits(JOIN_GOES_ALONG);
-            }
+            // Whether this session holds the group's list or none: the one that has the member open anew
+            // is another node's, which nothing it sends tells of.
+            self.cells().await_join(JOIN_GOES_ALONG);
             self.steps.answered.set(true);
             self.steps.answered_ms.set(now_ms as u32);
         }
@@ -8687,6 +8709,20 @@ impl<
     #[cfg(feature = "group-key-form")]
     pub(super) fn name_in_full(&self) {
         self.cells().name_by_number(false);
+    }
+
+    /// What a member declares names its key by a number: a zenoh-pico that was not told it opens its
+    /// transport anew there, and drops all said before it heard a JOIN of this session again. None stands
+    /// among members that each showed they hold the session's list.
+    #[cfg(feature = "group-key-form")]
+    pub(super) fn hear_numbered(
+        &self,
+        declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
+    ) {
+        let numbered = declare.declared_parts().is_some_and(|parts| parts.id != 0);
+        if numbered && !self.cells().names_by_number() {
+            self.cells().note_number_heard();
+        }
     }
 
     /// Read `record`, a declaration of the member whose records are handed under its tag, for what it

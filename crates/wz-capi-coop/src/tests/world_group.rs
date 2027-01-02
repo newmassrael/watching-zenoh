@@ -1786,9 +1786,10 @@ fn a_member_whose_link_is_laid_again_puts_nothing_ahead_of_the_tokens_it_holds()
 
     use wz_capi_port::{ListenerAsk, SessionDrive, SubscriberSink, WireKey};
     use wz_codecs::declare::DeclareVariantIn;
-    use wz_codecs::wire_const::T_MID_JOIN;
+    use wz_session_core::join_decode::read_join;
     use wz_session_core::locality::Locality;
     use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core::policy::DeclarationSyncPacing;
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;
     use wz_session_core::replay_pacing::ReplayPacing;
@@ -1802,25 +1803,22 @@ fn a_member_whose_link_is_laid_again_puts_nothing_ahead_of_the_tokens_it_holds()
     const SUBSCRIBED: [&str; 3] = ["demo/heard/1", "demo/heard/2", "demo/heard/3"];
     const VALUE: &str = "demo/value";
 
-    let paces = [None, ReplayPacing::new(1, 300)];
-    let paces = &paces[..1 + usize::from(ReplayPacing::REACHABLE)];
     let mut cases = Vec::new();
-    for paced in paces {
+    for paced in &[false, true][..1 + usize::from(ReplayPacing::REACHABLE)] {
         for kept_out in [false, true] {
             if kept_out && !cfg!(feature = "threads") {
                 continue;
             }
             cases.extend([true, false].map(|holds| (*paced, kept_out, holds, false)));
         }
-        if paced.is_some() {
+        if *paced {
             cases.push((*paced, false, true, true));
         }
     }
     each_seed(|seed| {
-        for &(pacing, kept_out, holds, amid) in &cases {
+        for &(paced, kept_out, holds, amid) in &cases {
             let case = format!(
-                "paced {}, kept out {kept_out}, holds {holds}, amid {amid}, seed {seed:#x}",
-                pacing.is_some()
+                "paced {paced}, kept out {kept_out}, holds {holds}, amid {amid}, seed {seed:#x}"
             );
             let sim = Sim::new(seed);
             let lan: &'static Lan = Box::leak(Box::default());
@@ -1834,8 +1832,9 @@ fn a_member_whose_link_is_laid_again_puts_nothing_ahead_of_the_tokens_it_holds()
             let (keep, walk) = (Arc::clone(&sent), Arc::clone(&walks));
             sim.carry_by(move |from, bytes| {
                 if from.ip() != SESSION_HOST {
-                    let join = bytes.first().map(|head| head & 0x1f) == Some(T_MID_JOIN);
-                    return if amid && !join {
+                    // A JOIN may go along with an ask, which is lost with it.
+                    let says = read_join(bytes).map_or(0, |(_, len)| len) < bytes.len();
+                    return if amid && says {
                         Carried::Lost
                     } else {
                         Carried::Once
@@ -1849,10 +1848,22 @@ fn a_member_whose_link_is_laid_again_puts_nothing_ahead_of_the_tokens_it_holds()
                 }
                 Carried::Once
             });
-            let member = open_member_on(&sim, groups, 0xb6, short, |_| {});
-            member
-                .set_replay_pacing(pacing)
-                .expect("a build that reaches a pace takes one");
+            // One declaration a turn, and 300 ms between two.
+            let stated = |config: &mut crate::tests::Stated| {
+                short(config);
+                if paced {
+                    let limits = &mut config.limits;
+                    let burst = limits.select_declaration_sync_burst_messages(1);
+                    let apart = limits.select_declaration_sync_interval_ms(300);
+                    assert!(burst.is_ok() && apart.is_ok(), "a test build takes both");
+                }
+            };
+            let member = open_member_on(&sim, groups, 0xb6, stated, |policy| {
+                if paced {
+                    (policy.select_declaration_sync_pacing(DeclarationSyncPacing::On))
+                        .expect("a build that reaches a pace takes one");
+                }
+            });
             for key in KEYS.iter().filter(|_| holds) {
                 member
                     .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))

@@ -512,7 +512,7 @@ fn a_group_of_unlike_members_hears_every_key() {
 /// each member there is has shown that it holds the list. A member of no list is told a token that
 /// stood under its key as it comes. One that says no list and names a key by the number shows it, and
 /// one that then declares a key of its own shows that it does not. The CONTROL is the member that was
-/// there all along. Turned red by a word raised or lowered by none of these (`RowCells::by_number`),
+/// there all along. Turned red by a word raised or lowered by none of these (`RowCells::naming`),
 /// and by an opening counted from the session's own JOIN interval, a hundred milliseconds here
 /// (`GroupNaming::opening_ms`).
 #[test]
@@ -581,6 +581,38 @@ fn a_listed_key_goes_by_number_while_every_member_holds_the_list() {
             "it declared the listed key whole"
         );
         close(&[&says, &same]);
+    });
+}
+
+/// Among members that each showed they hold the group's list a declaration by its number has no node
+/// open its transport anew, and a value put behind one goes alone. The CONTROL is that the declaration
+/// leaves by the number. Turned red by a member that takes a JOIN along there
+/// (`GroupNotes::hear_numbered`).
+#[test]
+fn a_value_behind_a_number_every_member_holds_takes_no_join_along() {
+    use wz_session_core::join_decode::read_join;
+    each_seed(|seed| {
+        let world = World::new(seed);
+        let [says, declares] = [1, 2].map(|member| world.open(member, Holds::Same));
+        world.meet(&[&says, &declares]);
+        world.opened();
+        let _heard = hear(&declares, KEY);
+        world.turns.for_ms(20);
+        assert!(!world.said(KEY), "CONTROL: by its number");
+        let declared = world
+            .said_with("")
+            .iter()
+            .any(|said| said.contains("Subscriber"));
+        assert!(declared, "CONTROL: it left");
+        world.forget();
+        put(&says, KEY, b"probed");
+        let sent = world.network.datagrams.lock().unwrap().clone();
+        let joins = |datagram: &[u8]| read_join(datagram).map_or(0, |(_, len)| len);
+        let says_more = |datagram: &&(u8, Vec<u8>)| joins(&datagram.1) < datagram.1.len();
+        let values: Vec<_> = sent.iter().filter(says_more).collect();
+        assert_eq!(values.len(), 1, "CONTROL: one datagram of the value");
+        assert_eq!(joins(&values[0].1), 0, "seed {seed:#x}");
+        close(&[&says, &declares]);
     });
 }
 
