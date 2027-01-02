@@ -124,9 +124,10 @@
 //! the message whose push sent it is answered congested and its sender charges
 //! it, as the message that found no room, and the place charges each other
 //! message the frame held, once (`send_place::PlaceWire::dropped_for_room`);
-//! the driver's refusal of that frame is not charged beside them. Every other
-//! refusal, and every refusal on a unicast session's link, is charged from the
-//! hook.
+//! the driver's refusal of that frame is not charged beside them. A unicast
+//! session's place does the same for what it gives up, and the stop of a chain
+//! that was cut, which holds no message, is charged as none wherever its link
+//! refuses it. Every other refusal is charged from the hook.
 //!
 //! The counter therefore holds upstream's QUANTITY (transport messages the
 //! transport did not put on the wire) under upstream's NAME, for a REASON

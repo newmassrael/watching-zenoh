@@ -7027,12 +7027,14 @@ mod chain_cut_without_a_stop_fragment {
 
     /// A link that has room while it holds fewer than `room_until` frames, lends its one slot
     /// while it holds fewer than `lend_until` and has granted fewer than `grant_until` asks
-    /// (`grants` counts them), and keeps each frame sent.
+    /// (`grants` counts them), and keeps each frame sent while it holds fewer than `take_until`,
+    /// refusing the others.
     struct CuttingLink {
         room_until: AtomicUsize,
         lend_until: AtomicUsize,
         grants: AtomicUsize,
         grant_until: AtomicUsize,
+        take_until: AtomicUsize,
         slot: Mutex<Vec<u8>>,
         sent: Mutex<Vec<Vec<u8>>>,
     }
@@ -7044,6 +7046,7 @@ mod chain_cut_without_a_stop_fragment {
                 lend_until: AtomicUsize::new(lend_until),
                 grants: AtomicUsize::new(0),
                 grant_until: AtomicUsize::new(usize::MAX),
+                take_until: AtomicUsize::new(usize::MAX),
                 slot: Mutex::new(alloc::vec![0; 8192]),
                 sent: Mutex::new(Vec::new()),
             })
@@ -7113,6 +7116,9 @@ mod chain_cut_without_a_stop_fragment {
             _reliability: Reliability,
             _priority: Priority,
         ) -> LinkSendOutcome {
+            if self.held() >= self.take_until.load(Ordering::SeqCst) {
+                return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
+            }
             let written = self.slot.lock().expect("the slot")[start..start + len].to_vec();
             self.sent.lock().expect("the sends").push(written);
             LinkSendOutcome::Sent
@@ -7376,6 +7382,31 @@ mod chain_cut_without_a_stop_fragment {
         assert_eq!(actions.tx_refusals().no_slot, 0, "no message lacked a slot");
         #[cfg(feature = "transport-stats")]
         assert_eq!(actions.stats_report().tx.n_dropped, 1, "the message alone");
+    }
+
+    /// The stop of a chain cut for want of room, written in the slot its link lent and refused as it
+    /// is handed over, is no drop either: the chain's message is the one. The CONTROL is a message
+    /// whole that the link refuses so, one drop more. Turned red by a refused stop charged as a
+    /// frame that held a message is (`TransportTx::told`), or by no refused frame charged.
+    #[cfg(all(feature = "tx-fragment-credit", feature = "transport-stats"))]
+    #[test]
+    fn a_stop_its_link_refuses_is_no_drop_of_its_own() {
+        let link = CuttingLink::new(1, usize::MAX);
+        link.take_until.store(1, Ordering::SeqCst);
+        let actions = session(&link);
+        let long = chain_len(&actions);
+        assert_eq!(put(&actions, long), Some(Ok(())), "dropped, not refused");
+        assert_eq!(link.held(), 1, "only the first fragment left");
+        assert_eq!(
+            link.grants.load(Ordering::SeqCst),
+            2,
+            "the first fragment's slot, and the stop's"
+        );
+        assert_eq!(actions.stats_report().tx.n_dropped, 1, "the message alone");
+        link.free();
+        let _ = put(&actions, 1);
+        assert_eq!(link.held(), 1, "the link refuses it");
+        assert_eq!(actions.stats_report().tx.n_dropped, 2, "and it is a drop");
     }
 
     /// The first fragment of a message its frame's slot is found too small for is written in that

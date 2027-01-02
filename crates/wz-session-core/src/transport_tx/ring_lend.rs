@@ -122,7 +122,7 @@ impl RingLend {
             self.claim = None;
             return PlaceOffer::Failed;
         };
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(wz_place_loss)]
         if let Some(record) = &mut self.claim {
             record.carry(wire.carried.get());
         }

@@ -2221,23 +2221,24 @@ pub trait BoxedLinkDriver {
 }
 
 /// What a frame handed to its link carries of the session's, for the link to count where it answered
-/// the frame sent and drops it unwritten all the same ([`BoxedLinkDriver::take_unwritten`]).
-/// Nothing in a build that counts no loss (`link-loss-count`).
+/// the frame sent and drops it unwritten all the same ([`BoxedLinkDriver::take_unwritten`]), and for
+/// its session to charge as a drop where the link refused it. Nothing in a build that counts
+/// neither (`link-loss-count`, `transport-stats`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Carried {
     /// How many messages, and how many of them are data where the build tells them apart.
     // One array and not a field each: a call takes it in one register, and it is handed down every
     // send to the link.
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     counts: [u16; Self::COUNTS],
 }
 
 impl Carried {
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     const COUNTS: usize = 1 + cfg!(feature = "link-loss-detail") as usize;
 
     /// The counts of a frame of `messages`, none of them data.
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     const fn counted(messages: u16) -> Self {
         let mut counts = [0; Self::COUNTS];
         counts[0] = messages;
@@ -2247,7 +2248,7 @@ impl Carried {
     /// Nothing of a message: a KeepAlive's, a Close's, a handshake message's, which no count of what
     /// the session lost holds.
     pub const NONE: Self = Self {
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(wz_place_loss)]
         counts: [0; Self::COUNTS],
     };
 
@@ -2258,19 +2259,19 @@ impl Carried {
 
     /// No message the link counts, in a frame that is one of the session's all the same: the stop of a
     /// chain's.
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     const NO_MESSAGE: u16 = u16::MAX - 1;
 
     /// The first count that says a place in a chain and its priority ([`Self::of_chain`]) and not a
     /// number of messages.
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     const CHAIN: u16 = Self::NO_MESSAGE - 3 * Self::PRIORITIES;
 
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     const PRIORITIES: u16 = crate::qos::Priority::NUM as u16;
 
     /// `messages` network messages whole: no batch holds as many as bound the count.
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     pub const fn messages(messages: u32) -> Self {
         const MOST: u32 = Carried::CHAIN as u32 - 1;
         Self::counted(match messages {
@@ -2280,9 +2281,16 @@ impl Carried {
         })
     }
 
+    /// Whether the frame is the stop of a chain: one that carries no message, whose refusal by its
+    /// link is no message dropped.
+    #[cfg(all(feature = "transport-stats", any(wz_emits_bytes, wz_ring_place)))]
+    pub(crate) const fn is_stop(self) -> bool {
+        self.counts[0] == Self::NO_MESSAGE
+    }
+
     /// The fragment at `place` of a chain sent at `priority`, which a send place cuts.
     #[cfg(all(
-        feature = "link-loss-count",
+        wz_place_loss,
         any(
             test,
             all(
@@ -2342,7 +2350,7 @@ impl Carried {
 }
 
 /// Where a fragment stands in its chain ([`Carried::fragment`]).
-#[cfg(feature = "link-loss-count")]
+#[cfg(wz_place_loss)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChainPlace {
     /// It begins the chain, and more follow it.
@@ -2617,7 +2625,7 @@ impl RingRecord {
     }
 
     /// The frame written in the record carries `carried`.
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     pub const fn carry(&mut self, carried: Carried) {
         self.carried = carried;
     }
