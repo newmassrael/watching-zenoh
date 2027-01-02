@@ -33296,19 +33296,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The dial role's face is at the first place.
             let drops = (droppable && first_pass).then(|| wait.began());
             let mut held = match self.leg_place_of(face, 0, drops) {
-                Ok(Some(held)) => held,
-                // The leg answers for a put whose link was lost as it waited: the pass that found it
-                // no room had decided it.
-                Ok(None) if !first_pass => {
-                    let sent = send(FaceTx { wire: None });
-                    let mut dial = DroppedOn::none(0);
-                    dial.insert(0);
-                    #[cfg(feature = "link-facts")]
-                    self.count_lost_waiting(wait, 1, &dial);
-                    self.lost_in_wait(wait, Some((&dial, &DroppedOn::none(0))));
-                    return sent;
-                }
-                Ok(None) => return Ok(0),
+                Ok(held) => held,
                 Err(_) if self.is_in_program_call() => return Err(FanoutError::NoRoom),
                 Err(why) => {
                     #[cfg(wz_beats_wait)]
@@ -33321,9 +33309,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return dropped.take().map_or(Ok(0), |dropped| dropped(told));
                 }
             };
-            send(FaceTx {
-                wire: held.tx().and_then(|tx| tx.wire()),
-            })
+            if first_pass && held.is_none() {
+                return Ok(0);
+            }
+            let wire = held.as_mut().and_then(|held| held.tx()?.wire());
+            if first_pass {
+                return send(FaceTx { wire });
+            }
+            // A link that ended as the put waited for its room takes no send, whether its place
+            // still holds it or not.
+            let tx = FaceTx { wire };
+            if tx
+                .alone_wire()
+                .is_some_and(|alone| alone.actions.sends_open())
+            {
+                return send(tx);
+            }
+            // The leg answers for it: the pass that found it no room had decided it.
+            let sent = send(FaceTx { wire: None });
+            let mut dial = DroppedOn::none(0);
+            dial.insert(0);
+            #[cfg(feature = "link-facts")]
+            self.count_lost_waiting(wait, 1, &dial);
+            self.lost_in_wait(wait, Some((&dial, &DroppedOn::none(0))));
+            sent
         };
         let mut no_room = DroppedOn::none(0);
         let made = pass(false, None, &mut no_room);
