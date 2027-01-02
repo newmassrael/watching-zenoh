@@ -893,6 +893,15 @@ where = "local"
 mem_mb = 512
 where = "local"
 
+# It runs land_preflight.py's judgment in its own process, once for a candidate and again by halves.
+[tool."int_merge.py"]
+mem_mb = 1024
+where = "local"
+
+[tool."int_merge.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."inventory_denominator_lint.py"]
 mem_mb = 512
 where = "local"

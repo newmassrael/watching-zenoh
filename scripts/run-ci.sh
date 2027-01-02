@@ -4564,6 +4564,9 @@ layer_c0_test_discipline() {
     # What scripts/land.sh says before it submits: an item's conflict with main or with an item
     # ahead, and a merge gate 0m refuses, on fixture repositories with a queue of literals.
     _runci_leg land_preflight.selftest -- python3 scripts/lib/land_preflight.py --selftest
+    # Lane commits merged onto a branch and judged by the two above and gate 1p (scripts/int-merge.sh): which
+    # commit is blamed and where the branch moves, on a fixture repository with stand-ins for gates and builds.
+    _runci_leg int_merge.selftest -- python3 scripts/lib/int_merge.py --selftest
     # The compile of the queue's open items at its tip (scripts/lib/queue_forms.py): merges git makes and
     # a compiler refuses, over a fleet that stands in for the machines.
     _runci_leg queue_forms.selftest -- python3 scripts/lib/queue_forms.py --selftest
