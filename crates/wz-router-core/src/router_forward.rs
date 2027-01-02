@@ -11662,11 +11662,11 @@ impl<
             if target_tier == inbound_tier {
                 continue;
             }
-            // R2901 — a mesh source takes the default send to a gateway only when its region
+            // A mesh source takes the default sends (`Self::owed_unsaid`) only when its region
             // lies south (`src_region.bound().is_south()`): a subregion's peers, on a node with a
-            // partition. A transit message from the north is not owed to a gateway.
-            let gateways = if inbound_tier.bound().is_south() {
-                self.gateways_owed(target_tier, keyexpr, false)
+            // partition. A transit message from the north is owed to none of them.
+            let unsaid = if inbound_tier.bound().is_south() {
+                self.owed_unsaid(target_tier, keyexpr, false)
             } else {
                 Vec::new()
             };
@@ -11680,7 +11680,7 @@ impl<
                 },
                 stamp,
                 keyexpr,
-                &gateways,
+                &unsaid,
                 |dst| {
                     self.crosses(
                         Crossing::Push(stamp),
@@ -11950,9 +11950,10 @@ impl<
             // dropped there, its source being a gateway itself. (Zenoh also
             // inserts `mcast_groups` faces -- an unbuilt wz plane, deferred with
             // multicast.)
-            // R2901 — and, on a peer node, every gateway of the hat: the source is south.
-            let gateways = self.gateways_owed(tier, keyexpr, false);
-            self.self_publish_into_tier(tier, egress, stamp, keyexpr, &gateways, |dst| {
+            // And, on a peer node, every gateway of the hat and every peer still telling what it
+            // declares: the source is south.
+            let unsaid = self.owed_unsaid(tier, keyexpr, false);
+            self.self_publish_into_tier(tier, egress, stamp, keyexpr, &unsaid, |dst| {
                 self.crosses(
                     Crossing::Push(stamp),
                     source_tier,
@@ -12608,10 +12609,12 @@ impl<
         faces
     }
 
-    /// R2901 — the gateways a message whose source lies SOUTH of this peer node is owed on the
-    /// `tier` hat: every gateway face, whether or not a declaration names it, less the gateways
+    /// The faces a message whose source lies SOUTH of this peer node is owed on the `tier` hat though
+    /// no declaration names them: every gateway (R2901), less those
     /// that have finalized their interest on exactly this resource and declared nothing matching
-    /// it ([`gateway_withholds`](Self::gateway_withholds), R2904).
+    /// it ([`gateway_withholds`](Self::gateway_withholds), R2904), and every peer that has not ended
+    /// its initial declarations, which may hold what it has not said yet
+    /// (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `dst.has_unfinalized_initial_interest = true`).
     ///
     /// A gateway does not tell its peer what its other remotes subscribe to. The pin's peer hat
     /// is in PULL mode toward it: declarations cross only in answer to an interest
@@ -12627,7 +12630,7 @@ impl<
     /// (`zenoh/src/net/routing/hat/client/pubsub.rs` @ `dst.has_unfinalized_subscriber_interest = true`
     /// and `zenoh/src/net/routing/hat/client/queries.rs` @ `dst.has_unfinalized_queryable_interest = true`),
     /// which is south-bound as a gateway is: the node a client is attached to.
-    fn gateways_owed(&self, tier: Region, keyexpr: &str, queryables: bool) -> Vec<FaceId> {
+    fn owed_unsaid(&self, tier: Region, keyexpr: &str, queryables: bool) -> Vec<FaceId> {
         let owed = match hat_kind(&tier, self.tables.node_mode) {
             HatKind::Client => true,
             HatKind::Peer => self.tables.node_mode == WhatAmI::Peer,
@@ -12636,9 +12639,12 @@ impl<
         if !owed {
             return Vec::new();
         }
-        let mut gateways = self.gateway_faces();
-        gateways.retain(|g| !self.gateway_withholds(*g, keyexpr, queryables));
-        gateways
+        let mut owed = self.gateway_faces();
+        owed.retain(|g| !self.gateway_withholds(*g, keyexpr, queryables));
+        let north = self.tables.faces.of_tier(NORTH_REGION);
+        let telling = north.filter(|(_, face)| self.owes_initial_end(face));
+        owed.extend(telling.map(|(id, _)| id));
+        owed
     }
 
     /// Without the interest broker nothing is ever brokered, so nothing is ever finalized and no
@@ -15560,8 +15566,10 @@ impl<
         // no info passes its completeness filter), and BestMatching when its region has no
         // complete queryable. A query from a peer is transit and does not take the arm; R2904
         // leaves out the gateways that finalized a QUERYABLES interest on this resource.
+        // So is one to a peer that has not ended its initial declarations, by the same arm
+        // (`dst.has_unfinalized_initial_interest = true`).
         let mut gateways = if tier.bound().is_south() {
-            self.gateways_owed(NORTH_REGION, &keyexpr, true)
+            self.owed_unsaid(NORTH_REGION, &keyexpr, true)
         } else {
             Vec::new()
         };
@@ -16244,8 +16252,9 @@ impl<
         forwarded
     }
 
-    /// The Query to each of `gateways` (R2902), one pending-return entry apiece, stamped as a
-    /// client's query is: a literal keyexpr and no node id. A gateway that declared a matching
+    /// The Query to each of `gateways` (R2902), and of the peers still telling what they declare among
+    /// them ([`Self::owed_unsaid`]), one pending-return entry apiece, stamped as a
+    /// client's query is: a literal keyexpr and no node id. One that declared a matching
     /// queryable is a tree hop too, one of `hops`, and is asked here alone. One left out beside an
     /// older gateway is looked at again once those were asked (`handing_over`): once the sends to
     /// them were made, where the query is the node's own session's and owes them, its branch open
