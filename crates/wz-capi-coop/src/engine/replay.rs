@@ -4397,12 +4397,13 @@ impl ToldAgain {
 /// from the place `from` on in the order of the one walk of what a peer is told
 /// (`SessionTables::next_declared`): the place of the first there was no room for, or of the first
 /// past the most told in one call, which is told first as the walk goes on, or `None` once each was
-/// told.
+/// told. Where `group`, its face's place and which of the session's groups it is, was never told one, it
+/// is held as told it from here on: told no second time, and owed its end.
 #[cfg(feature = "group")]
 #[inline(never)]
 pub(super) fn tell_group_again<Abi: EngineCallbacks>(
-    tables: &super::CoopTables<Abi>,
-    group: super::group::NthGroup,
+    tables: &mut super::CoopTables<Abi>,
+    (at_face, group): (usize, super::group::NthGroup),
     again: ToldAgain,
     from: usize,
     tell: &mut dyn FnMut(&Delta<'_>) -> bool,
@@ -4415,7 +4416,7 @@ pub(super) fn tell_group_again<Abi: EngineCallbacks>(
     loop {
         let here = at;
         let mut said: Option<Delta<'_>> = None;
-        reach.next_told(tables, &mut at, read, &mut said)?;
+        let row = reach.next_told(tables, &mut at, read, &mut said)?;
         let Some(change) = said else {
             continue;
         };
@@ -4429,6 +4430,10 @@ pub(super) fn tell_group_again<Abi: EngineCallbacks>(
         if !tell(&change) {
             return Some(here);
         }
+        #[cfg(not(wz_told_at_once))]
+        tables.settle_owed(at_face, Owed::Declared(row));
+        #[cfg(wz_told_at_once)]
+        let _ = (at_face, row);
     }
 }
 
