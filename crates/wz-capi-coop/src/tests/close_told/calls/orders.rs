@@ -357,6 +357,186 @@ fn a_call_behind_a_put_the_close_overtakes_is_heard_or_told_of_it() {
     });
 }
 
+/// A message that may be dropped beside a close that waits for a stopped thread no longer than its time.
+#[cfg(wz_close_hands_on)]
+mod refused {
+    use wz_capi_port::{FanoutError, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    use super::super::{States, KEY};
+    use super::*;
+
+    /// Which thread of [`BesideAStop`] stands.
+    #[derive(Debug, Clone, Copy)]
+    enum Stops {
+        /// One that makes a message of its own, which the message judged is made behind and the close
+        /// called behind that: where the message judged waits for what the one that stands holds, the close
+        /// begins amid its wait.
+        Ahead,
+        /// The one that makes the message judged, the close called behind another's message.
+        Sender,
+        /// The one that closes the session, the message judged made as it stands.
+        Closer,
+    }
+
+    /// A message that may be dropped, beside the session's close, where a thread stands after `at` of its
+    /// steps for longer than such a message waits.
+    struct BesideAStop {
+        call: Call,
+        payload: &'static [u8],
+        stops: Stops,
+        at: usize,
+    }
+
+    /// What a put carries that is more than a link keeps laid of those another thread's hold kept out.
+    const LONG: &[u8] = &[0xb5; 70_000];
+
+    /// How long a message of [`BesideAStop`] waits before it is dropped, in microseconds.
+    const DROP_US: u64 = 10_000;
+
+    /// How long its thread stands: past that wait, and short of the close's.
+    const PAST_A_DROP_NS: u64 = 4_000 * DROP_US;
+
+    /// What a message that may be dropped came to, and whether the session's close had marked it by then.
+    type Dropping = (Result<usize, FanoutError>, bool);
+
+    impl Act for BesideAStop {
+        /// What the message judged came to; `None` where no thread stood.
+        type Out = Option<Dropping>;
+
+        fn states(&self) -> States {
+            States {
+                wait_before_drop_us: Some(DROP_US),
+                ..States::default()
+            }
+        }
+
+        fn on<L: CoopLinks + 'static>(self, sim: &Sim, scene: Scene<L>, over: Over) -> Self::Out {
+            use wz_host_sync::model::{stand_back_after, stood_back};
+
+            let Self {
+                call,
+                payload,
+                stops,
+                at,
+            } = self;
+            let (router, engine) = (scene.router, scene.engine);
+            sim.waits_sleep();
+            let before = router.seen(|seen| seen.pushes);
+            let droppable = |call| -> Dropping {
+                let options = match call {
+                    Call::Delete => PublishOptions::del(),
+                    _ => PublishOptions::put(),
+                };
+                let sent = engine.publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    payload,
+                    &options
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Drop),
+                );
+                (sent, engine.life().is_closed())
+            };
+            let stands = |call| {
+                stand_back_after(at, PAST_A_DROP_NS);
+                (droppable(call), stood_back())
+            };
+            let (judged, other, stood) = scope(|threads| match stops {
+                Stops::Ahead => {
+                    let ahead = threads.spawn(|| stands(Call::Put));
+                    let judged = threads.spawn(|| droppable(call));
+                    stands_behind();
+                    SessionDrive::close(&*engine);
+                    let (other, stood) = ahead.join();
+                    (judged.join(), Some(other), stood)
+                }
+                Stops::Sender => {
+                    let sender = threads.spawn(|| stands(call));
+                    let other = threads.spawn(|| droppable(Call::Put)).join();
+                    SessionDrive::close(&*engine);
+                    let (judged, stood) = sender.join();
+                    (judged, Some(other), stood)
+                }
+                Stops::Closer => {
+                    let closer = threads.spawn(|| {
+                        stand_back_after(at, PAST_A_DROP_NS);
+                        SessionDrive::close(&*engine);
+                        stood_back()
+                    });
+                    stands_behind();
+                    (droppable(call), None, closer.join())
+                }
+            });
+            sim.turns_to_rest();
+            let heard = router.seen(|seen| seen.pushes) - before;
+            let answers = [Some(judged), other].into_iter().flatten();
+            let taken = answers.filter(|(sent, _)| sent.is_ok()).count();
+            // The peer counts no chain of fragments.
+            let heard = if payload == LONG { taken } else { heard };
+            assert_eq!(
+                heard, taken,
+                "{call:?} over {over:?}, {stops:?} standing after {at} steps: {judged:?}, another {other:?}"
+            );
+            stood.then_some(judged)
+        }
+    }
+
+    /// A message that may be dropped, answered once the session's close has marked it, is heard or told of
+    /// that close, wherever a thread ahead of it, the one that makes it or the closing one stands past the
+    /// message's wait: none is told that it was dropped for want of its turn, which its program would
+    /// make again. Turned red by a turn on the session that did not come answered as a drop with the
+    /// close's mark not asked for (`Session::live_in_turn`).
+    #[test]
+    fn a_droppable_message_refused_beside_the_close_is_told_the_close() {
+        const SHORT: &[u8] = b"beside";
+        // No laying of a long one beside the others: they end before it is asked for.
+        const CASES: [(Call, &[u8], &[Stops]); 3] = [
+            (
+                Call::Put,
+                SHORT,
+                &[Stops::Ahead, Stops::Sender, Stops::Closer],
+            ),
+            (Call::Delete, b"", &[Stops::Ahead]),
+            (Call::Put, LONG, &[Stops::Ahead]),
+        ];
+        for (call, payload, stands) in CASES {
+            for &stops in stands {
+                let (mut told_closed, mut dropped) = (0, Vec::new());
+                for at in 0.. {
+                    let came_to = in_one_order(move |sim| {
+                        on_scene(
+                            sim,
+                            Over::Tcp,
+                            BesideAStop {
+                                call,
+                                payload,
+                                stops,
+                                at,
+                            },
+                        )
+                    });
+                    let Some((sent, closed)) = came_to else {
+                        break;
+                    };
+                    match sent {
+                        Err(FanoutError::SessionClosed) => told_closed += 1,
+                        Err(other) if closed => dropped.push((at, other)),
+                        _ => {}
+                    }
+                }
+                assert!(dropped.is_empty(), "{call:?}, {stops:?}: {dropped:?}");
+                assert!(
+                    told_closed > 0,
+                    "CONTROL: {call:?}, {stops:?} met the close"
+                );
+            }
+        }
+    }
+}
+
 /// How many steps of a put lie between two at which it stands across the close's mark: fewer than one
 /// hold of its link's place takes.
 const HOLD_STRIDE: usize = 3;
@@ -389,14 +569,15 @@ fn a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close(
 }
 
 // A close beside a put whose thread stands still inside its send. Only a close that leaves what is
-// left of it to that thread ends within its time, so the other builds have nothing to hold it to.
-#[cfg(wz_close_hands_on)]
+// left of it to that thread ends within its time, so the other builds have nothing to hold it to. What
+// each link did not take is read from the log, which counts it where the links keep their facts.
+#[cfg(all(feature = "link-facts", wz_close_hands_on))]
 mod stands {
     use wz_capi_port::{BatchStep, FanoutError};
 
     use super::super::super::super::sim::{SESSION_HOST, STAND_IN_AT};
     use super::super::super::super::warnings;
-    use super::super::{CongestionControl, Locality, PublishOptions, WireKey, KEY};
+    use super::super::{CongestionControl, Locality, PublishOptions, States, WireKey, KEY};
     use super::*;
 
     /// What a thread makes beside a put whose thread stands still, before it closes the session.
@@ -513,8 +694,11 @@ mod stands {
     impl Act for Stood {
         type Out = Option<CameTo>;
 
-        fn lease_ms(&self) -> Option<u64> {
-            self.lease_ms
+        fn states(&self) -> States {
+            States {
+                lease_ms: self.lease_ms,
+                ..States::default()
+            }
         }
 
         fn on<L: CoopLinks + 'static>(
@@ -766,8 +950,11 @@ mod stands {
         /// How long the close took, in the microseconds of its clock, where the put stood.
         type Out = Option<u64>;
 
-        fn lease_ms(&self) -> Option<u64> {
-            Some(6 * CLOSE_US / 1_000)
+        fn states(&self) -> States {
+            States {
+                lease_ms: Some(6 * CLOSE_US / 1_000),
+                ..States::default()
+            }
         }
 
         fn on<L: CoopLinks + 'static>(self, sim: &Sim, scene: Scene<L>, _over: Over) -> Self::Out {

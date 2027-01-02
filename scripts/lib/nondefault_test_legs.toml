@@ -2868,6 +2868,42 @@
 "wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:f0911a22 queryable" = ""
 "wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:f0911a22 tx-lend-only" = ""
 
+# What a message that may be dropped is told beside a close in such a build.
+"wz-capi-coop:tests::close_told::calls::orders::refused:::2cf2f983" = "wz-capi-coop|hook|tests::close_told::calls::orders::refused::|"
+"wz-capi-coop:tests::close_told::calls::orders::refused:::2cf2f983 app-transport" = ""
+"wz-capi-coop:tests::close_told::calls::orders::refused:::2cf2f983 connectivity" = ""
+"wz-capi-coop:tests::close_told::calls::orders::refused:::2cf2f983 declare" = ""
+"wz-capi-coop:tests::close_told::calls::orders::refused:::2cf2f983 entity-change" = ""
+"wz-capi-coop:tests::close_told::calls::orders::refused:::2cf2f983 interest-answer" = ""
+"wz-capi-coop:tests::close_told::calls::orders::refused:::2cf2f983 lease-beside-read" = ""
+"wz-capi-coop:tests::close_told::calls::orders::refused:::2cf2f983 link-facts" = ""
+"wz-capi-coop:tests::close_told::calls::orders::refused:::2cf2f983 listen" = ""
+"wz-capi-coop:tests::close_told::calls::orders::refused:::2cf2f983 liveliness" = ""
+"wz-capi-coop:tests::close_told::calls::orders::refused:::2cf2f983 liveliness-get" = ""
+"wz-capi-coop:tests::close_told::calls::orders::refused:::2cf2f983 model" = ""
+"wz-capi-coop:tests::close_told::calls::orders::refused:::2cf2f983 query" = ""
+"wz-capi-coop:tests::close_told::calls::orders::refused:::2cf2f983 queryable" = ""
+"wz-capi-coop:tests::close_told::calls::orders::refused:::2cf2f983 read-team" = ""
+"wz-capi-coop:tests::close_told::calls::orders::refused:::2cf2f983 task-deadlines" = ""
+
+# A close beside a thread that stands inside a call, in a build whose close leaves what is left to it.
+"wz-capi-coop:tests::close_told::calls::orders::stands:::2cf2f983" = "wz-capi-coop|lane|tests::close_told::calls::orders::stands::|"
+"wz-capi-coop:tests::close_told::calls::orders::stands:::2cf2f983 app-transport" = ""
+"wz-capi-coop:tests::close_told::calls::orders::stands:::2cf2f983 connectivity" = ""
+"wz-capi-coop:tests::close_told::calls::orders::stands:::2cf2f983 declare" = ""
+"wz-capi-coop:tests::close_told::calls::orders::stands:::2cf2f983 entity-change" = ""
+"wz-capi-coop:tests::close_told::calls::orders::stands:::2cf2f983 interest-answer" = ""
+"wz-capi-coop:tests::close_told::calls::orders::stands:::2cf2f983 lease-beside-read" = ""
+"wz-capi-coop:tests::close_told::calls::orders::stands:::2cf2f983 link-facts" = ""
+"wz-capi-coop:tests::close_told::calls::orders::stands:::2cf2f983 listen" = ""
+"wz-capi-coop:tests::close_told::calls::orders::stands:::2cf2f983 liveliness" = ""
+"wz-capi-coop:tests::close_told::calls::orders::stands:::2cf2f983 liveliness-get" = ""
+"wz-capi-coop:tests::close_told::calls::orders::stands:::2cf2f983 model" = ""
+"wz-capi-coop:tests::close_told::calls::orders::stands:::2cf2f983 query" = ""
+"wz-capi-coop:tests::close_told::calls::orders::stands:::2cf2f983 queryable" = ""
+"wz-capi-coop:tests::close_told::calls::orders::stands:::2cf2f983 read-team" = ""
+"wz-capi-coop:tests::close_told::calls::orders::stands:::2cf2f983 task-deadlines" = ""
+
 # The same calls over a stream and the datagrams of a program's own transport (`app-transport`),
 # whose holds another thread's sends wait in. Scope `lane`: its 19 tests ran 199 s (2026-12-31).
 "wz-capi-coop:tests::close_told::calls::program:::acfc0fdd" = "wz-capi-coop|lane|tests::close_told::calls::program::|"
@@ -2959,6 +2995,16 @@
 "wz-capi-coop:tests::congestion:::21519900" = "wz-capi-coop|hook|tests::congestion::|"
 "wz-capi-coop:tests::congestion:::21519900 listen" = ""
 "wz-capi-coop:tests::congestion:::21519900 local-subscriber" = ""
+
+# A droppable publish kept out of the one face's place beside the close of its session.
+"wz-capi-coop:tests::congestion::a_droppable_publish_kept_out:f82600b2" = "wz-capi-coop|hook|tests::congestion::a_droppable_publish_kept_out|"
+"wz-capi-coop:tests::congestion::a_droppable_publish_kept_out:f82600b2 -default" = ""
+"wz-capi-coop:tests::congestion::a_droppable_publish_kept_out:f82600b2 declare" = ""
+"wz-capi-coop:tests::congestion::a_droppable_publish_kept_out:f82600b2 model" = ""
+"wz-capi-coop:tests::congestion::a_droppable_publish_kept_out:f82600b2 push" = ""
+"wz-capi-coop:tests::congestion::a_droppable_publish_kept_out:f82600b2 reader-never-waits" = ""
+"wz-capi-coop:tests::congestion::a_droppable_publish_kept_out:f82600b2 std" = ""
+"wz-capi-coop:tests::congestion::a_droppable_publish_kept_out:f82600b2 threads" = ""
 
 # The rest of a close on the rooms of its links, where its sends sleep on a bell beside the reader and
 # a group's room is named with a link's.

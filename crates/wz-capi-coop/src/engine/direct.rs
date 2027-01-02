@@ -468,8 +468,8 @@ pub(super) enum LegUnplaced {
     /// Another thread held the place past the leg's wait.
     #[cfg(wz_place_turns)]
     Held,
-    /// As `Held`, and the session's close takes no more puts laid: its caller is told the close.
-    #[cfg(wz_lays_puts)]
+    /// As `Held`, and the session's close came by then: its caller is told the close.
+    #[cfg(wz_kept_out)]
     Closing,
 }
 
@@ -492,12 +492,18 @@ pub(super) trait FaceLeg<C: ClockSource + 'static, D: ?Sized + DynSink, P: ?Size
     fn no_link(&mut self, _at: usize) {}
 
     /// Lay the leg for whoever holds the place of the face at place `at` past its wait, or takes it next,
-    /// to send, or say why not. By default it is laid nowhere, and dropped there.
+    /// to send: whether it was laid. By default it is laid nowhere.
     #[cfg(wz_lays_puts)]
     #[inline(always)]
-    fn lays_at(&mut self, _at: usize) -> Result<(), LegUnplaced> {
-        Err(LegUnplaced::Held)
+    fn lays_at(&mut self, _at: usize) -> bool {
+        false
     }
+
+    /// The session closed as the leg waited for the place of the face at place `at`. Nothing by default:
+    /// its sender is told by what the walk answers.
+    #[cfg(wz_kept_out)]
+    #[inline(always)]
+    fn closed_at(&mut self, _at: usize) {}
 
     /// Whether a face's link keeps a chain of the publish from a pass before: what one that could not be
     /// laid waits for the place with, as no one else sends the chain on or cuts it.
@@ -27012,7 +27018,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Lay `leg` in the ring of `face`, the one at place `at`, for the link the take that read `reached`
     /// found up there, with nothing of the session held, and have the face's reader send it where no other
-    /// takes the place first, or say why it was not laid (`Self::not_laid`). A link that ends beside it lets
+    /// takes the place first: whether it was laid. A link that ends beside it lets
     /// go of what lies laid once it took its generation back (`DirectIo::lose`), and this one is taken back
     /// where that end came first, so each put is answered by one of the two.
     #[cfg(wz_lays_puts)]
@@ -27022,9 +27028,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached: &DroppedOn,
         leg: super::push::put::Leg<'_, '_>,
         sender: u64,
-    ) -> Result<(), LegUnplaced> {
+    ) -> bool {
         let Some(face) = self.direct.get(at) else {
-            return Err(LegUnplaced::Held);
+            return false;
         };
         let stands = || face.up_when_read(reached);
         self.laid_for(face, sender, stands, |free| {
@@ -27037,15 +27043,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_lays_on_groups)]
     #[cold]
     #[inline(never)]
-    fn laid_on_group(
-        &self,
-        row: &DirectFace<L, C, Abi>,
-        put: &GroupPut<'_>,
-        sender: u64,
-    ) -> Result<(), LegUnplaced> {
+    fn laid_on_group(&self, row: &DirectFace<L, C, Abi>, put: &GroupPut<'_>, sender: u64) -> bool {
         use wz_session_core::session_actions::{write_put, PushParts, SendAs};
         let Some(key) = wz_session_core::named_key::NamedKey::literal(put.keyexpr) else {
-            return Err(LegUnplaced::Held);
+            return false;
         };
         let parts = PushParts {
             kind: put.kind,
@@ -27066,7 +27067,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Lay what `write` writes for the link or the join `face` holds where it `stands` still
-    /// (`Self::laid_on`).
+    /// (`Self::laid_on`): not once the session's close takes no more, nor where there is no room for it or
+    /// no link to lay it for.
     #[cfg(wz_lays_puts)]
     fn laid_for(
         &self,
@@ -27076,15 +27078,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         write: impl FnOnce(
             wz_session_core::laid_puts::PutRoom<'_, '_>,
         ) -> Option<wz_session_core::session_actions::WrittenPut>,
-    ) -> Result<(), LegUnplaced> {
+    ) -> bool {
         let generation = face.generation();
         if generation == 0 || !stands() {
-            return Err(self.not_laid());
+            return false;
         }
         let mark = &face.words.owes;
         let laid = (self.answers_owed).lay(face.at(), mark, (generation, sender), write);
         let Some(laid) = laid else {
-            return Err(self.not_laid());
+            return false;
         };
         #[cfg(wz_keeps_puts)]
         let amid = laid.amid;
@@ -27092,23 +27094,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let amid = false;
         crate::atomic::fence(Ordering::SeqCst);
         if face.generation() != generation && laid.take_back() {
-            return Err(self.not_laid());
+            return false;
         }
         // Those behind the end of the declarations are sent as it leaves.
         if !amid {
             self.wake_face(face);
         }
-        Ok(())
+        true
     }
 
-    /// Why a put kept out of a place was not laid for it: the session's close takes no more of them, or
-    /// there was no room for it, or no link to lay it for.
-    #[cfg(wz_lays_puts)]
-    fn not_laid(&self) -> LegUnplaced {
-        if self.answers_owed.lays_over() {
+    /// Why a leg that no one laid has no place of its row, `why` being what its turn there came to: one
+    /// another thread's hold outlasted as the session closed, or once its close began, is ended by that
+    /// close. Asked once its wait is over, as the close may come amid it.
+    #[cfg(wz_kept_out)]
+    fn outlasted(&self, why: LegUnplaced) -> LegUnplaced {
+        if matches!(why, LegUnplaced::Held) && Session::is_closed(self) {
             LegUnplaced::Closing
         } else {
-            LegUnplaced::Held
+            why
         }
     }
 
@@ -32030,10 +32033,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 sent
             }
             // One judged on all of its faces together goes to none where the first is told the close.
-            #[cfg(wz_lays_puts)]
+            #[cfg(wz_kept_out)]
             Err(LegUnplaced::Closing) => {
+                leg.closed_at(at);
                 walk.failed = Some(FanoutError::SessionClosed);
-                return !walk.whole || walk.judged;
+                #[cfg(wz_lays_puts)]
+                let goes_on = walk.judged;
+                // One sent to the first waits for every other place.
+                #[cfg(not(wz_lays_puts))]
+                let goes_on = false;
+                return !walk.whole || goes_on;
             }
             Err(why) => {
                 let told = self.dropped_unplaced(at, why, walk.tries);
@@ -32175,13 +32184,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut place = self.leg_place_of(face, at, drops);
         #[cfg(wz_lays_puts)]
         if let Err(why) = place {
-            let why = match why {
-                LegUnplaced::Held => match leg.lays_at(at) {
-                    Ok(()) => return Ok(Some(None)),
-                    Err(why) => why,
-                },
-                why => why,
-            };
+            if matches!(why, LegUnplaced::Held) && leg.lays_at(at) {
+                return Ok(Some(None));
+            }
+            let why = self.outlasted(why);
             let goes_on = judged || leg.has_begun();
             if !goes_on || drops.is_none() || matches!(why, LegUnplaced::Closing) {
                 return Err(why);
@@ -32191,7 +32197,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let send = match &mut place {
             Ok(Some(send)) => send,
             Ok(None) => return Ok(None),
-            Err(why) => return Err(*why),
+            Err(why) => {
+                let why = *why;
+                #[cfg(all(wz_kept_out, not(wz_lays_puts)))]
+                let why = self.outlasted(why);
+                return Err(why);
+            }
         };
         // Read with the place held: a link given the place since the take is not the one it found.
         // On one thread the walk read it already (`Self::send_on_place`), and nothing ran since: a
@@ -32278,7 +32289,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             LegUnplaced::Dropped(told) => told,
             #[cfg(wz_place_turns)]
             LegUnplaced::Held => self.tells_drop(),
-            #[cfg(wz_lays_puts)]
+            #[cfg(wz_kept_out)]
             LegUnplaced::Closing => true,
         }
     }
@@ -33032,12 +33043,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let held = self.leg_place_of(row, at, drops);
         #[cfg(wz_lays_on_groups)]
         let held = match held {
-            Err(LegUnplaced::Held) => match self.laid_on_group(row, put, sender) {
-                Ok(()) => return Err(GroupsSent::row(Ok(0), true)),
-                Err(why) => Err(why),
-            },
+            Err(LegUnplaced::Held) if self.laid_on_group(row, put, sender) => {
+                return Err(GroupsSent::row(Ok(0), true));
+            }
             held => held,
         };
+        #[cfg(wz_kept_out)]
+        let held = held.map_err(|why| self.outlasted(why));
         // The chain the group keeps of it is for no one else to send or to cut.
         #[cfg(wz_lays_on_groups)]
         let mut held = held;
@@ -33048,7 +33060,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match held {
             Ok(Some(send)) => Ok(send),
             Ok(None) => Err(self.lost_group(row).unwrap_or(GroupsSent::MISSED)),
-            #[cfg(wz_lays_on_groups)]
+            #[cfg(wz_kept_out)]
             Err(LegUnplaced::Closing) => {
                 Err(GroupsSent::row(Err(FanoutError::SessionClosed), false))
             }
@@ -33673,6 +33685,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut held = match self.leg_place_of(face, 0, drops) {
                 Ok(held) => held,
                 Err(_) if self.is_in_program_call() => return Err(FanoutError::NoRoom),
+                #[cfg(wz_kept_out)]
+                Err(why) if matches!(self.outlasted(why), LegUnplaced::Closing) => {
+                    return Err(FanoutError::SessionClosed);
+                }
                 Err(why) => {
                     #[cfg(wz_beats_wait)]
                     if wait.restates() {
