@@ -668,7 +668,8 @@ impl DatagramSocket for WindowsUdpSocket {
         }
     }
 
-    // Winsock's buffer counts the datagrams' bytes.
+    // Winsock charges a datagram for more than its bytes (some 900 beside each was measured at 1,441
+    // bytes) and tells the amount nowhere, so one byte is the bound a datagram is charged at least.
     fn receive_room(&self) -> ReceiveRoom {
         let mut bytes: i32 = 0;
         let mut len = core::mem::size_of::<i32>() as i32;

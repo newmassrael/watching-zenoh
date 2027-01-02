@@ -12756,6 +12756,7 @@
 "wz-runtime-posix:multicast::tests:::dad002a1 interface-by-address" = ""
 "wz-runtime-posix:multicast::tests:::dad002a1 interface-list-no-heap" = ""
 "wz-runtime-posix:multicast::tests:::dad002a1 multicast-locator-keys" = ""
+"wz-runtime-posix:multicast::tests:::dad002a1 multicast-loopback" = ""
 "wz-runtime-posix:multicast::tests:::dad002a1 stream-socket-buffers" = ""
 
 # The burst of a group's reads with destinations read (`group-destinations`), whose burst is

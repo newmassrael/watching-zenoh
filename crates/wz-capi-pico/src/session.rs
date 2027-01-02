@@ -85,9 +85,13 @@ use wz_capi_port::ReadTaskStartRefused;
 ))]
 use wz_platform::tls_material::SessionTls;
 use wz_session_core::endpoint::read_endpoint;
+#[cfg(all(feature = "os-host", feature = "multicast-transport"))]
+use wz_session_core::group_locator::{parse_group_locator, LEAST_STATED_RECEIVE_BYTES};
 use wz_session_core::group_locator::{udp_link_of, OpenSide, PairRule, UdpLink};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::placed::{place_within, ValuePlace, ValueWritten};
+#[cfg(all(feature = "os-host", feature = "multicast-transport"))]
+use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::policy::{
     AggregateFilterMatch, HandshakeCookie, Original, SessionPolicy, SnResolution,
     TxExpiryKeepsSession,
@@ -1746,6 +1750,38 @@ fn is_programs(cfg: &ConfigState, locator: &str) -> bool {
     }
 }
 
+/// The code `z_open` refuses the group `endpoint` with where its link is opened on the host's own
+/// sockets, for what those sockets could not carry out: a receive buffer stated too small for a
+/// burst of the group's members, and `loopback` off where the socket option is the receiver's
+/// (Windows). `loopback` is the group's own, its row's or the session's. `None` where the open goes
+/// on, and for a text that names no group, which the open's reading of it refuses. A group that
+/// rides the program's transport is not asked: its sockets are the program's.
+#[cfg(all(feature = "os-host", feature = "multicast-transport"))]
+fn host_group_refused(endpoint: &str, loopback: MulticastLoopback) -> Option<ZResult> {
+    let group = parse_group_locator(endpoint, PairRule::OF_THE_BUILD).ok()?;
+    let udp = group.udp()?;
+    let shown = wz_session_core::endpoint::ShownEndpoint(endpoint);
+    if let Some(bytes) = udp.receive_stated_too_small() {
+        wz_session_core::diag_warn!(
+            "z_open: the endpoint {shown} is refused: its so_rcvbuf of {bytes} bytes is under \
+             {LEAST_STATED_RECEIVE_BYTES}, the least that holds what a group's members send while \
+             its reader comes late"
+        );
+        return Some(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+    }
+    #[cfg(all(windows, feature = "multicast-loopback"))]
+    if loopback == MulticastLoopback::Off {
+        wz_session_core::diag_warn!(
+            "z_open: the endpoint {shown} is refused: multicast-loopback is off, and this system's \
+             socket option is the receiver's, so it cannot keep what this node sends from the \
+             members on its host"
+        );
+        return Some(crate::result::ZEXT_ERR_UNSUPPORTED);
+    }
+    let _ = loopback;
+    None
+}
+
 /// Whether the address of `group`, the one the config's keys name to join, is one the stack that
 /// carries it joins ([`crate::endpoint::group_judged`]), or the code the open is refused with. The
 /// address of a group a row names is read by the row's door, which takes numbers alone
@@ -2224,6 +2260,10 @@ pub(crate) enum OpenRefused {
     /// session admits, one joined twice, or an option the session or its stack cannot carry out.
     #[cfg(feature = "session-groups")]
     Groups(ZResult),
+    /// A group whose sockets on the host could not carry out what it states
+    /// ([`host_group_refused`]).
+    #[cfg(all(feature = "os-host", feature = "multicast-transport"))]
+    GroupSockets(ZResult),
     /// A session the application drives asked for what waits or for a task of the library's
     /// ([`judge_drive`]).
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
@@ -2247,6 +2287,8 @@ impl OpenRefused {
             Self::LinkSettings(code) => code,
             #[cfg(feature = "session-groups")]
             Self::Groups(code) => code,
+            #[cfg(all(feature = "os-host", feature = "multicast-transport"))]
+            Self::GroupSockets(code) => code,
             #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
             Self::Drive(code) => code,
             #[cfg(any(
@@ -2588,6 +2630,16 @@ fn read_asked<'cfg>(
         );
         return Err(OpenRefused::UnpinnedGroup);
     }
+    // What the host's sockets of the group the keys name could not carry out.
+    #[cfg(all(feature = "os-host", feature = "multicast-transport"))]
+    if let Some(code) = reading
+        .group
+        .filter(|group| !is_programs(cfg, group))
+        .and_then(|group| host_group_refused(group, policy.multicast_loopback()))
+    {
+        cold_path();
+        return Err(OpenRefused::GroupSockets(code));
+    }
     // A build without the multicast transport has no link for a group.
     #[cfg(not(feature = "multicast-transport"))]
     if reading.group.is_some() {
@@ -2607,6 +2659,23 @@ fn read_asked<'cfg>(
         crate::session_groups::admission(cfg),
     ) {
         tables.groups = or_refuse!(admit(cfg, reading.group, limits), OpenRefused::Groups);
+        // The rows' groups, as the keys' group above.
+        #[cfg(all(feature = "os-host", feature = "multicast-transport"))]
+        if let Some(code) = tables
+            .groups
+            .iter()
+            .filter(|row| !is_programs(cfg, &row.endpoint))
+            .find_map(|row| {
+                let loopback = row.options.loopback;
+                host_group_refused(
+                    &row.endpoint,
+                    loopback.unwrap_or_else(|| policy.multicast_loopback()),
+                )
+            })
+        {
+            cold_path();
+            return Err(OpenRefused::GroupSockets(code));
+        }
     }
     // A group row a set names by id is read as the slot the session gives that row's group, so the
     // rows are composed before the sets are judged: a row the session has not refuses the set.

@@ -125,8 +125,9 @@ typedef uint8_t zext_group_loopback_t;
 #define ZEXT_GROUP_LOOPBACK_OS_DEFAULT ((zext_group_loopback_t)1) /* the
                                                          system's default */
 #define ZEXT_GROUP_LOOPBACK_ON ((zext_group_loopback_t)2)  /* what the session
-                                     sends to the group comes back to it */
-#define ZEXT_GROUP_LOOPBACK_OFF ((zext_group_loopback_t)3) /* it does not */
+                          sends to the group reaches the members on its host */
+#define ZEXT_GROUP_LOOPBACK_OFF ((zext_group_loopback_t)3) /* it does not; a
+                              Windows host cannot carry this out (z_open) */
 
 /* Which end opened a link (zext_link_facts_t). */
 typedef uint8_t zext_link_role_t;
@@ -898,9 +899,13 @@ ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options
  *
  * In a library with link-settings a group's locator, here, in a document and
  * in the listen key, may state the buffers of its sockets in bytes:
- * "#so_rcvbuf=" holds what the group's members send in one burst, and
- * "#so_sndbuf=" what this node sends. The system holds a size to its own
- * maximum (net.core.rmem_max on Linux), which the log tells.
+ * "#so_rcvbuf=" holds what the group's members send while its reader comes
+ * late, and "#so_sndbuf=" what this node sends. z_open refuses a receive size
+ * under 400000 with ZEXT_ERR_CONFIG_INVALID_VALUE. A group that states none is
+ * given the larger of 1310720 and four of the longest message the build
+ * rejoins, and a stated size under that is told in the log. The system holds a
+ * size to its own maximum, which the log tells: on Linux raise it with
+ * sysctl -w net.core.rmem_max=1310720 (or the size the log names).
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL config or locator; Z_EINVAL for a
  * struct_size under the struct, text that is not UTF-8, a locator that names
@@ -918,8 +923,14 @@ ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options
  * z_open then refuses, before anything is bound or dialled, with
  * ZEXT_ERR_CONFIG_INVALID_VALUE more groups, the listen key's among them, than
  * the session's MAX_SESSION_GROUPS admits (zext/limits states it, up to the
- * build's), a group joined twice and a batch past the session's multicast
- * batch; with ZEXT_ERR_GROUP_DESTINATION_UNKNOWN two groups on one port whose
+ * build's), a group joined twice, a batch past the session's multicast batch
+ * and a receive buffer stated under 400000 for a group on the system's
+ * sockets, the listen key's among them; with ZEXT_ERR_UNSUPPORTED, on Windows,
+ * a loopback off, stated for such a group or the session's, since the socket
+ * option there is the receiver's and cannot keep what this node sends from the
+ * other members on its host (a scout's ask sockets are refused it the same,
+ * so z_scout and the look an open makes with no locator ask nobody there);
+ * with ZEXT_ERR_GROUP_DESTINATION_UNKNOWN two groups on one port whose
  * datagrams the links cannot tell apart (errors.h states which are told
  * apart); with ZEXT_ERR_UNSUPPORTED a loopback stated
  * for a group that rides the program's transport, whose sockets are the

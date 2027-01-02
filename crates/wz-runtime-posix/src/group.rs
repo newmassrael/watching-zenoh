@@ -198,6 +198,13 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     #[cfg(feature = "host-multicast")]
     const GIVES_DESTINATION: bool = false;
 
+    /// Whether the loopback option of this host's sockets is the sender's, so that turning it off
+    /// keeps what a node sends from the other members on its host, which is what the
+    /// `multicast-loopback` policy's off means. Winsock's option is the receiver's
+    /// (`IP_MULTICAST_LOOP` decides what a socket hears), so a Windows host cannot carry out off.
+    #[cfg(all(feature = "host-multicast", feature = "multicast-loopback"))]
+    const LOOPBACK_OFF_KEEPS_SENDS: bool = true;
+
     /// Whether this host hands a socket the datagrams of a group, of either family, only where that
     /// socket joined it, and only those of the interface it joined it on, with nothing asked of it:
     /// what lets group links share a port with nothing read of where a datagram was sent.

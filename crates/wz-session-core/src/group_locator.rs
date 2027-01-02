@@ -67,6 +67,12 @@ pub const BIND_KEY: &str = "bind";
 /// `dscp=<value>` (zenoh `DSCP`).
 pub const DSCP_KEY: &str = "dscp";
 
+/// The least a group's endpoint may state for the receive buffer of its joined socket
+/// (`so_rcvbuf`): what waits there while a reader comes late, so a size under it loses datagrams of
+/// one burst with nothing said. Judged on a host's sockets alone, of the stated value: what a system
+/// then gives is warned of, not refused.
+pub const LEAST_STATED_RECEIVE_BYTES: u32 = 400_000;
+
 /// The shortest text a group endpoint's config span can follow: the shortest multicast address
 /// written (`ff00::`) on port 0.
 const SHORTEST_GROUP_HEAD: usize = "udp/[ff00::]:0#".len();
@@ -249,6 +255,14 @@ impl UdpGroup {
         read_link_config(config, GROUP_BUFFERS, PairRule::OF_THE_BUILD)
             .row
             .buffers
+    }
+
+    /// The receive buffer the endpoint states, where it is under [`LEAST_STATED_RECEIVE_BYTES`] and
+    /// so refused on a host's sockets.
+    pub fn receive_stated_too_small(&self) -> Option<u32> {
+        self.buffers()
+            .receive
+            .filter(|&bytes| bytes < LEAST_STATED_RECEIVE_BYTES)
     }
 
     /// The words `words` took of `endpoint`'s config ([`read_udp_endpoint`]), for the group

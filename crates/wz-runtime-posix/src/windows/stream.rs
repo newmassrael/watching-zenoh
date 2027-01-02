@@ -70,9 +70,39 @@ pub(crate) fn size_buffers(
         if let Some(size) = size {
             let bytes = i32::try_from(size).unwrap_or(i32::MAX);
             set_option(socket, ws::SOL_SOCKET, name, &bytes).map_err(WindowsNetError::Buffer)?;
+            #[cfg(feature = "stream-socket-buffers")]
+            tell_capped(socket, name, bytes);
         }
     }
     Ok(())
+}
+
+/// Tell the process's diagnostics where Winsock holds fewer than the `asked` bytes in the buffer
+/// `name` of `socket`, having answered success.
+#[cfg(feature = "stream-socket-buffers")]
+fn tell_capped(socket: ws::SOCKET, name: i32, asked: i32) {
+    let mut held: i32 = 0;
+    let mut len = core::mem::size_of::<i32>() as i32;
+    // SAFETY: `held` and `len` are live and writable, and `len` is `held`'s size.
+    let rc = unsafe {
+        ws::getsockopt(
+            socket,
+            ws::SOL_SOCKET,
+            name,
+            (&mut held as *mut i32).cast(),
+            &mut len,
+        )
+    };
+    if rc == 0 && held < asked {
+        let key = if name == ws::SO_RCVBUF {
+            wz_session_core::locator_grammar::SO_RCVBUF_KEY
+        } else {
+            wz_session_core::locator_grammar::SO_SNDBUF_KEY
+        };
+        wz_session_core::diag_warn!(
+            "`{key}` asks for {asked} bytes and the system gave the socket {held}"
+        );
+    }
 }
 
 /// Give `socket`, one of `at`'s family, the options its endpoint and its kind state before it binds or
