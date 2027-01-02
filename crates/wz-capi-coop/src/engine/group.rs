@@ -7932,7 +7932,7 @@ impl<
     }
 
     /// Owe `what` behind that JOIN ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`], [`AWAITS_TELLING`]).
-    #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
+    #[cfg(any(wz_read_leaves, feature = "interest-answer", feature = "liveliness"))]
     pub(super) fn await_join(&self, what: u8) {
         self.cells().await_join(what);
     }
@@ -7971,7 +7971,7 @@ impl<
 
     /// What waited for a JOIN that left, taken, but for Interests that wait for others yet
     /// ([`Self::keep_asked`]): 0 where none left. Under the row's send place.
-    #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
+    #[cfg(any(wz_read_leaves, feature = "interest-answer", feature = "liveliness"))]
     pub(super) fn take_awaited(&self, tx: &GroupTx<K, C>) -> u8 {
         if !self.joined() {
             return 0;
@@ -8345,6 +8345,17 @@ impl<
         self.lend_row(PlaceTake::Read, key, f)
     }
 
+    /// Lend `f` the group's send part as an answer to a member's Interest takes it: as the read's
+    /// other sends ([`Self::read_row`]) where the Interest is kept while another holder has the place,
+    /// waited for in a build that keeps none ([`PlaceTake::Answer`]).
+    pub(super) fn answer_row(&self, key: PlaceKey<'_>, f: LendTx<'_, K, C>) -> bool {
+        #[cfg(feature = "interest-answer")]
+        let take = PlaceTake::Read;
+        #[cfg(not(feature = "interest-answer"))]
+        let take = PlaceTake::Answer;
+        self.lend_row(take, key, f)
+    }
+
     /// Lend `f` the group's send part, the row's send place taken as `take` says: `false` where
     /// another holder had it.
     pub(super) fn lend_row(&self, take: PlaceTake, key: PlaceKey<'_>, f: LendTx<'_, K, C>) -> bool {
@@ -8380,7 +8391,7 @@ impl<
     }
 
     /// Count the answer of a member's Interest no row could keep.
-    #[cfg(wz_read_leaves)]
+    #[cfg(all(wz_read_leaves, feature = "interest-answer"))]
     pub(super) fn count_reply_drop(&self) {
         self.cells().count_reply_drop();
     }
@@ -9823,6 +9834,10 @@ pub(super) enum PlaceTake {
     /// it came for left where another holder has the place (`GroupNotes::leave`). Waited for in a
     /// build that keeps nothing of it (`wz_read_leaves`).
     Read,
+    /// For the group's read answering a member's Interest in a build that keeps none: waiting, as the
+    /// member is told the end of what it asked by this answer alone.
+    #[cfg(not(feature = "interest-answer"))]
+    Answer,
 }
 
 wz_session_core::thin_fn! {
