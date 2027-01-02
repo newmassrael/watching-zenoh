@@ -6247,6 +6247,75 @@ mod alive {
         (id, heard)
     }
 
+    /// A token of a member stands at another until it is taken back, whether or not others of the member
+    /// do, and none stands from the moment the first is told gone as the member leaves, by its Close or by
+    /// its lease: what is asked as one goes is whether the member may still be reached. Turned red by a walk
+    /// of the faces alone, which a group's row holds none of (`Session::token_stands`), and by a member
+    /// that leaves with its tokens let go of one by one as each is told.
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[test]
+    fn a_members_tokens_stand_until_taken_back_or_until_it_leaves() {
+        use wz_capi_port::{EngineHolder, SessionApi};
+        const TOKENS: [&str; 3] = ["demo/alive/one", "demo/alive/two", "demo/alive/three"];
+        for closes in [true, false] {
+            each_seed(|seed| {
+                let case = format!("closes {closes}, seed {seed:#x}");
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let joins = |id| {
+                    turns
+                        .open(&network, id, member_config(id, GROUP))
+                        .expect("the member joins")
+                };
+                let (first, second) = (joins(1), joins(2));
+                members_know_each_other(&turns, &first, &second);
+                let stood: Arc<Mutex<Vec<usize>>> = Arc::default();
+                let (into, session) = (stood.clone(), EngineHolder::downgrade(&second));
+                let stand = |engine: &WorldMember| {
+                    let stands = |key: &&&str| SessionApi::token_stands(engine, key);
+                    TOKENS.iter().filter(stands).count()
+                };
+                let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                    if sample.kind == LivelinessSampleKind::Delete {
+                        let engine =
+                            <crate::EngineHold<WorldMember>>::upgrade(&session).expect("it stands");
+                        into.lock().unwrap().push(stand(&engine));
+                    }
+                });
+                second
+                    .declare_entity_on_wire(
+                        "demo/alive/**",
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::liveliness_subscriber(false, sink),
+                    )
+                    .expect("the engine has liveliness");
+                assert_eq!(stand(&second), 0, "CONTROL, {case}");
+                let tokens = TOKENS.map(|key| {
+                    let of = wz_capi_port::ListenerAsk::token(());
+                    first
+                        .declare_entity_on_wire(key, WireKey::literal(), None, of)
+                        .expect("the engine has liveliness")
+                        .id
+                });
+                turns.for_ms(200);
+                assert_eq!(stand(&second), 3, "{case}");
+                first.undeclare_entity(tokens[0]);
+                turns.for_ms(200);
+                assert_eq!(stand(&second), 2, "{case}: one taken back");
+                assert_eq!(*stood.lock().unwrap(), [2], "{case}: as it was told");
+                if closes {
+                    SessionDrive::close(&*first);
+                } else {
+                    network.unheard.lock().unwrap().push((1, 2));
+                }
+                turns.until("each token told gone", || stood.lock().unwrap().len() == 3);
+                assert_eq!(*stood.lock().unwrap(), [2, 0, 0], "{case}: as it leaves");
+                SessionDrive::close(&*second);
+            });
+        }
+    }
+
     /// A token the first member declared while it was alone in the group, whose announcement no
     /// one heard, reaches the second member's liveliness subscriber by the Interest the subscriber
     /// asks the group with: the first answers it from the tokens its session holds. Run under each
