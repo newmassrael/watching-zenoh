@@ -1011,6 +1011,99 @@ fn a_session_that_owes_a_group_with_no_room_rests() {
     });
 }
 
+/// A session whose read waits for the room of a group that owes a member met its JOIN is not woken by
+/// what else the program says on that group: each token declared offers the JOIN first, which the full
+/// stack refuses, and the read has nothing to do before the room comes. The CONTROLs are that the read
+/// waits for the room, that the stack took nothing, and that it has each token once there is room.
+/// Turned red by a JOIN refused that wakes the read each time (`GroupTx::arm_for_room`).
+#[cfg(all(
+    feature = "app-transport",
+    feature = "interest-answer",
+    feature = "lease-beside-read",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+#[test]
+fn a_read_that_waits_for_a_full_group_is_woken_by_no_join_refused() {
+    use std::sync::atomic::Ordering::SeqCst;
+    use wz_capi_port::{ListenerAsk, SessionDrive, WireKey};
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::app_link_table::ProgramEvent;
+
+    use super::{each_seed, Sim};
+    use crate::tests::group_stack::source;
+    use crate::tests::group_wire::beacon;
+
+    const LATE: u8 = 8;
+    const TOKENS: usize = 16;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (socket, transport, member) = super::open_on_program_socket(&sim, false);
+        let step = || SessionDrive::step_once(&*member, 0).expect("the session steps");
+        let link = socket.link.lock().unwrap().expect("the group was joined");
+        let declare = |key: &str| {
+            member
+                .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
+                .expect("the token is declared");
+        };
+        let key_of = |at: usize| format!("demo/woken/{at:02}");
+        socket.full.store(true, SeqCst);
+        let sent = socket.took.lock().unwrap().len();
+        transport
+            .received(link, &beacon(LATE), Some(&source(LATE)))
+            .expect("the stack takes the datagram");
+        declare("demo/woken/first");
+        for _ in 0..8 {
+            step();
+        }
+        assert!(
+            member.group_waits().iter().any(|wait| wait.room),
+            "CONTROL: the read waits for the room, seed {seed:#x}"
+        );
+        let clock = sim.clock();
+        let woken: Vec<usize> = (0..TOKENS)
+            .filter(|&at| {
+                declare(&key_of(at));
+                let due = member.rests_us(clock.now_us()) == 0;
+                if due {
+                    step();
+                }
+                due
+            })
+            .collect();
+        assert_eq!(
+            socket.took.lock().unwrap().len(),
+            sent,
+            "CONTROL: the stack took nothing, seed {seed:#x}"
+        );
+        assert_eq!(
+            woken, [0_usize; 0],
+            "the tokens that woke it, seed {seed:#x}"
+        );
+        socket.full.store(false, SeqCst);
+        let _ = transport.event(link, ProgramEvent::Writable);
+        for _ in 0..64 {
+            step();
+            sim.advance_ms(crate::engine::GROUP_TICK_MS.into());
+        }
+        let took = socket.took.lock().unwrap();
+        for at in 0..TOKENS {
+            let key = key_of(at);
+            assert!(
+                took.iter().any(|datagram| datagram
+                    .windows(key.len())
+                    .any(|text| text == key.as_bytes())),
+                "CONTROL: {key} was told, seed {seed:#x}"
+            );
+        }
+        drop(took);
+        SessionDrive::close(&*member);
+    });
+}
+
 /// An entity the full socket refused the declaration of, and which the answer to a member's Interest
 /// named since, is told to end once it is undeclared: no member that heard the answer holds it for
 /// good, whichever kind it is, and where the socket had room for a part of the answer alone. No end
