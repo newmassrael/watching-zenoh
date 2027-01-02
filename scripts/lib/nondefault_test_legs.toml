@@ -14387,6 +14387,13 @@
 "wz-session-core:pubsub::placed_names:::f0d4e116 static-key-ids" = ""
 "wz-session-core:pubsub::placed_names:::f0d4e116 storage-profile" = ""
 
+# The Push a link keeps to know its repeats by lends its holder one bit (`sample-link-peer`): whether
+# the node that sent it had still to end its declarations.
+"wz-session-core:pubsub::repeated_push:::adc31cbc" = "wz-session-core|hook|pubsub::repeated_push::|"
+"wz-session-core:pubsub::repeated_push:::adc31cbc pubsub-put" = ""
+"wz-session-core:pubsub::repeated_push:::adc31cbc sample-link-peer" = ""
+"wz-session-core:pubsub::repeated_push:::adc31cbc storage-profile" = ""
+
 # The three request slots a build may or may not honour (`query-target`, `query-timeout`,
 # `query-consolidation`): each test of `query_options::` asserts the slot read and carried in
 # this build and dropped in one without it, which the crate's wide row above builds (`query-get`
