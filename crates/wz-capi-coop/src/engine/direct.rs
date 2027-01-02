@@ -21882,7 +21882,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             key,
             super::group::LendTx::new(&mut |tx| {
                 if let Some(mut held) = session.live() {
-                    self.pay_group(&mut held.0, notes, tx);
+                    self.pay_group(
+                        &mut held.0,
+                        notes,
+                        tx,
+                        #[cfg(not(feature = "interest-answer"))]
+                        true,
+                    );
                 }
             }),
         );
@@ -21897,12 +21903,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Say through `tx`, the send part of the group `notes` note, what the group is owed, with its
     /// row's send place and the session held: the JOIN the read left ahead of it, the asks that wait,
     /// the rest of an answer, what is untold, and what the session's router routed to it meanwhile.
+    /// `reads`: with the row's read slot held, where a build without `interest-answer` keeps that rest.
     #[cfg(feature = "group")]
     fn pay_group(
         &self,
         session: &mut EngineState<L, C, Abi>,
         notes: &super::group::GroupNotes<SinkOf<L>, C, GroupOf<L>, Abi>,
         tx: &super::group::GroupTx<SinkOf<L>, C>,
+        #[cfg(not(feature = "interest-answer"))] reads: bool,
     ) {
         #[cfg(wz_read_leaves)]
         let left = notes.take_left();
@@ -21932,7 +21940,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(any(wz_read_leaves, feature = "interest-answer", feature = "liveliness")))]
         let yields = false;
         #[cfg(not(feature = "interest-answer"))]
-        let _ = notes.answer_owed(tx, super::tables(&session.app));
+        if reads {
+            let _ = notes.answer_owed(tx, super::tables(&session.app));
+        }
         if self.group_is_written(notes.at()) {
             let leaves = self.is_closing();
             notes.tell_untold(tx, super::tables_mut(&mut session.app), leaves, yields);
@@ -21953,10 +21963,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(group) = super::group_at(&held.0.faces, at) else {
             return;
         };
-        // SAFETY: `Self::pay_group` reaches the read slot only in a build that answers no Interest of a
-        // link's, which is none that leaves.
+        // SAFETY: `Self::pay_group` reaches what lies in the read slot, the rest of an answer that a build
+        // without `interest-answer` keeps there, only where it `reads`.
         let notes = unsafe { group.notes_beside_the_read() };
-        self.pay_group(&mut held.0, &notes, tx);
+        self.pay_group(
+            &mut held.0,
+            &notes,
+            tx,
+            #[cfg(not(feature = "interest-answer"))]
+            false,
+        );
     }
 
     /// Whether each telling decided for the group whose row lies at `at` was written it, so what it is
@@ -22392,7 +22408,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_read_leaves)]
         if most.is_none() && left_to_group(face, &pump.notes()) {
             if let Some(tx) = held.as_mut().and_then(|held| held.tx()) {
-                self.pay_group(&mut core.0, &pump.notes(), tx);
+                self.pay_group(
+                    &mut core.0,
+                    &pump.notes(),
+                    tx,
+                    #[cfg(not(feature = "interest-answer"))]
+                    true,
+                );
             }
         }
         #[cfg(feature = "connectivity")]
