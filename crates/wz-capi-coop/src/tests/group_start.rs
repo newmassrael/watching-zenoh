@@ -6452,13 +6452,16 @@ fn a_node_that_opens_anew_all_the_while_hears_what_is_said_to_it() {
 
 /// A node that opens its transport again and again beside a member that stays and puts, each time at
 /// another port under the id it had and with its numbers from 0, and that takes nothing of the member
-/// before a JOIN of it, hears each value put once its last JOIN is two milliseconds old: behind two
-/// openings 5 ms apart, whether it leaves with a Close or not, and 80 or 400 ms between the rounds. The
-/// CONTROL is a value put ahead of that JOIN, which it does not take. Turned red by a JOIN from an address no
-/// member stood at that is paced as one from its own (`JoinDebt::owe`). Run under each seed of `SEEDS`.
+/// before a JOIN of it, hears each value put once the member read its first JOIN. It opens anew 5 ms
+/// behind that one and says so 5 ms later: no datagram tells the member of the socket that opened
+/// meanwhile, so each value it puts then brings the JOIN itself. So whether the member names keys by a
+/// list or holds none, as the list that has the node open anew is another's, whether it leaves with a
+/// Close or not, and 80 or 400 ms between the rounds. Turned red by a value that leaves apart from the
+/// JOIN ahead of it (`GroupTx::lays_join`), and by a JOIN from an address no member stood at that is
+/// paced as one from its own (`JoinDebt::owe`). Run under each seed of `SEEDS`.
 #[cfg(all(feature = "push", feature = "group-key-form"))]
 #[test]
-fn a_node_that_opens_twice_in_a_row_hears_what_is_put_behind_its_last_join() {
+fn a_node_that_opens_twice_in_a_row_hears_what_is_put_since_its_first_join() {
     use wz_session_core_test_support as fx;
     /// The milliseconds of a round, and when in it the node forgets the member and opens again.
     const PUTS_MS: u64 = 60;
@@ -6467,12 +6470,16 @@ fn a_node_that_opens_twice_in_a_row_hears_what_is_put_behind_its_last_join() {
     let options = wz_session_core::publish_options::PublishOptions::put()
         .with_locality(wz_session_core::locality::Locality::Remote);
     each_seed(|seed| {
-        for (closes, rest_ms) in [(false, 80), (false, 400), (true, 80)] {
-            let case = format!("closes {closes}, {rest_ms} ms apart, seed {seed:#x}");
+        let cases = [(false, 80), (false, 400), (true, 80)];
+        for (lists, (closes, rest_ms)) in [false, true]
+            .into_iter()
+            .flat_map(|lists| cases.map(|case| (lists, case)))
+        {
+            let case = format!("lists {lists}, closes {closes}, {rest_ms} ms, seed {seed:#x}");
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
             network.keeps.store(true, Ordering::SeqCst);
-            let members = open_members(&turns, &network, 1, 0, 2_500);
+            let member = open_naming(&turns, &network, 1, lists);
             turns.for_ms(1_000);
             let at = |port: u16| format!("udp/192.0.2.{STOCK}:{port}");
             let opens = |port: u16| {
@@ -6483,7 +6490,7 @@ fn a_node_that_opens_twice_in_a_row_hears_what_is_put_behind_its_last_join() {
                 hand_in_from(&network, 1, &at(port), &said);
             };
             let mut port = 10_000;
-            let (mut lost, mut unheard) = (Vec::new(), 0);
+            let mut lost = Vec::new();
             for round in 0..20 {
                 opens(port);
                 let mut stock = Stock::opens(&network, true);
@@ -6502,15 +6509,12 @@ fn a_node_that_opens_twice_in_a_row_hears_what_is_put_behind_its_last_join() {
                     }
                     turns.turn_of(1, 0);
                     let before = stock.puts;
-                    members[0]
+                    member
                         .publish_on_wire_all("demo/said", &WireKey::literal(), b"v", &options)
                         .expect("a put the group carries");
                     stock.reads(&network);
-                    if stock.puts != before {
-                    } else if ms >= AGAIN_MS + 2 {
+                    if stock.puts == before {
                         lost.push((round, ms));
-                    } else {
-                        unheard += 1;
                     }
                     turns.turn_of(1, 1);
                 }
@@ -6518,10 +6522,7 @@ fn a_node_that_opens_twice_in_a_row_hears_what_is_put_behind_its_last_join() {
                 turns.for_ms(rest_ms);
             }
             assert!(lost.is_empty(), "{lost:?} (round, ms) unheard, {case}");
-            assert_ne!(unheard, 0, "CONTROL: none ahead of its JOIN, {case}");
-            for session in &members {
-                SessionDrive::close(&**session);
-            }
+            SessionDrive::close(&*member);
         }
     });
 }
@@ -6589,11 +6590,11 @@ fn is_heard_alone(datagram: &[u8]) -> bool {
 }
 
 /// A node beside one that holds the group's list, which opens its transport anew over and over, hears
-/// each value a session that names keys by that list puts within [`JOIN_APART_MS`] of the JOIN that
-/// answered it, wherever between two of them its socket opened: each leaves in one datagram with a JOIN
-/// that states its number. A node that stood all the while hears each once, and so does a member of
-/// this engine. A value put later goes alone, whatever JOIN left meanwhile, and so does each of a session
-/// that holds no list. Turned red by a value that leaves apart from the JOIN ahead of it
+/// each value a session that names keys by that list or holds none puts within [`JOIN_APART_MS`] of the
+/// JOIN that answered it, wherever between two of them its socket opened: each leaves in one datagram with
+/// a JOIN that states its number. A node that stood all the while hears each once, and so does a member of
+/// this engine. A value put later goes alone, whatever JOIN left meanwhile. Turned red by a value that
+/// leaves apart from the JOIN ahead of it
 /// (`GroupTx::lays_join`), by a JOIN asked for meanwhile that keeps the values at it
 /// (`GroupTx::join_at_once`), or by a JOIN that states another number than its frame's. Run under each
 /// seed of `SEEDS`.
@@ -6633,11 +6634,7 @@ fn a_value_put_behind_a_node_that_opened_anew_is_heard_wherever_its_socket_opens
                 let value = &said[said.len() - 1..];
                 let sent = datagrams_of_a_put(&network, says, value);
                 let is_heard = sent.iter().any(|datagram| is_heard_alone(datagram));
-                let goes_with_one = lists && within;
-                assert_eq!(
-                    is_heard, goes_with_one,
-                    "{what}, lists {lists}, seed {seed:#x}"
-                );
+                assert_eq!(is_heard, within, "{what}, lists {lists}, seed {seed:#x}");
                 assert!(!sent.is_empty(), "CONTROL: it left, {what}, seed {seed:#x}");
             };
             alone(false, "before the node opened");
