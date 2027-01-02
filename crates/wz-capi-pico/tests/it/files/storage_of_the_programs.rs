@@ -116,6 +116,7 @@ fn a_session_holds_them_until_its_drop() {
 ))]
 #[test]
 fn a_refused_close_and_what_outlives_the_session_keep_no_storage() {
+    let _program = crate::programs::admit();
     use wz_capi_pico::config_policy::zext_config_set_policy;
     use wz_capi_pico::open_declared::{
         zext_close, zext_close_options_default, zext_close_options_t, ZEXT_CLOSE_PENDING_REFUSE,
@@ -136,7 +137,6 @@ fn a_refused_close_and_what_outlives_the_session_keep_no_storage() {
         // SAFETY: the query of the call, and the test's slot, which outlives the queryable.
         assert_eq!(unsafe { z_query_clone(kept.cast(), query) }, Z_OK);
     }
-    let _program = crate::programs::admit();
     for told in TOLD {
         let mut supplied = Supplied::new(told);
         let mut config = supplied.config(LISTEN);
@@ -300,6 +300,7 @@ fn a_lent_place_holds_its_transport_until_the_last_commit() {
 #[cfg(feature = "object-pool-region")]
 #[test]
 fn a_sessions_region_starts_anywhere_and_is_free_after_its_drop() {
+    let _program = crate::programs::admit();
     use wz_capi_pico::result::Z_EINVAL;
     use wz_capi_pico::session_region::{
         zext_config_get_session_region_size, zext_config_set_session_region,
@@ -336,7 +337,6 @@ fn a_sessions_region_starts_anywhere_and_is_free_after_its_drop() {
         assert_eq!(named, Z_OK);
         opened(config)
     }
-    let _program = crate::programs::admit();
     let supplied = Supplied::new(true);
     let mut config = supplied.config(LISTEN);
     let mut asked = 0;
@@ -378,6 +378,7 @@ fn a_sessions_region_starts_anywhere_and_is_free_after_its_drop() {
 #[cfg(feature = "advanced-lent-storage")]
 #[test]
 fn a_historys_bytes_start_anywhere_and_are_free_from_their_release() {
+    let _program = crate::programs::admit();
     use crate::short_storage::lies_in_what_it_was_told;
     use wz_capi_pico::advanced::{
         ze_advanced_publisher_loan, ze_advanced_publisher_move,
@@ -411,7 +412,6 @@ fn a_historys_bytes_start_anywhere_and_are_free_from_their_release() {
         unsafe { (*context.cast_const().cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst) };
     }
     unsafe extern "C" fn hears(_: *const z_loaned_sample_t, _: *mut c_void) {}
-    let _program = crate::programs::admit();
     let supplied = Supplied::new(true);
     let session = supplied.session();
     let releases = AtomicUsize::new(0);
@@ -504,6 +504,7 @@ fn a_historys_bytes_start_anywhere_and_are_free_from_their_release() {
 #[cfg(feature = "replay-cache")]
 #[test]
 fn a_replay_caches_bytes_start_anywhere_and_are_free_after_its_drop() {
+    let _program = crate::programs::admit();
     use crate::short_storage::lies_in_what_it_was_told;
     use wz_capi_pico::replay_publisher::{
         zext_owned_replay_publisher_t, zext_replay_publisher_drop, zext_replay_publisher_loan,
@@ -525,7 +526,6 @@ fn a_replay_caches_bytes_start_anywhere_and_are_free_after_its_drop() {
         // SAFETY: the storage's own count.
         unsafe { zext_replay_publisher_storage_size(&SHAPE, out) }
     }
-    let _program = crate::programs::admit();
     let supplied = Supplied::new(true);
     let session = supplied.session();
     // SAFETY: a live session, values of this frame, and a cache dropped before each call answers.
@@ -703,6 +703,7 @@ fn a_transfer_receiver_holds_its_time_base_until_its_drop() {
 ))]
 #[test]
 fn a_bound_transfer_endpoint_holds_its_time_base_until_its_drop() {
+    let _program = crate::programs::admit();
     use wz_capi_pico::transfer_endpoint::{
         zext_owned_transfer_endpoint_t, zext_transfer_endpoint_bind, zext_transfer_endpoint_drive,
         zext_transfer_endpoint_drop, zext_transfer_endpoint_loan, zext_transfer_endpoint_move,
@@ -726,7 +727,6 @@ fn a_bound_transfer_endpoint_holds_its_time_base_until_its_drop() {
         wake_drop: *const c_void,
         wake_context: *mut c_void,
     }
-    let _program = crate::programs::admit();
     // The session's own objects, which outlive it.
     let mut under = Supplied::new(true);
     let session = under.session();
@@ -1019,6 +1019,7 @@ mod replaying {
 ))]
 #[test]
 fn a_session_dropped_beside_another_lets_go_by_the_last_sessions_drop() {
+    let _program = crate::programs::admit_sessions(2);
     use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
     use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
     use wz_capi_pico::{
@@ -1037,7 +1038,6 @@ fn a_session_dropped_beside_another_lets_go_by_the_last_sessions_drop() {
         assert_eq!(stepped, Z_OK);
         report.faces_up > 0
     }
-    let _program = crate::programs::admit();
     for told in TOLD {
         let (port, locator) = on_the_loopback();
         let mut supplied = Supplied::new(told);
@@ -1099,6 +1099,7 @@ fn a_session_dropped_beside_another_lets_go_by_the_last_sessions_drop() {
 /// library is done with the storage, which would write over the object just made.
 #[test]
 fn a_drop_may_give_its_storage_to_another_object() {
+    let _program = crate::programs::admit();
     struct Again {
         storage: ProgramStorage,
         next: Mutex<Option<zext_owned_time_base_t>>,
@@ -1131,7 +1132,6 @@ fn a_drop_may_give_its_storage_to_another_object() {
             made
         }
     }
-    let _program = crate::programs::admit();
     let this = Again {
         storage: ProgramStorage::of(zext_time_base_storage_size),
         next: Mutex::new(None),
