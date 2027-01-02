@@ -1,0 +1,11 @@
+title = "a behaviour the program names by a door is linked only by a program that calls the door"
+design = "docs/size/steps/stated-planes.md"
+section = "2"
+status = "not-started"
+families = ["advanced"]
+cases = ["*"]
+owner = "size-030"
+# A structural replacement of several steps, its steps rows of their own. "not-started" is the
+# register's word for a replacement not finished.
+estimate = [0, 0]
+deletes = ["the shared paths' calls by name into a behaviour its door states"]

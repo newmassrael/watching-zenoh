@@ -10,18 +10,18 @@
 //! ([`deadline_after`]), as zenoh-pico's executor runs a sleeping job once the millisecond of its
 //! time has passed (`vendor/zenoh-pico/src/runtime/executor.c` @
 //! `if (zp_clock_elapsed_ms_since(&now, &wake_up_time) > 0) {`). It runs when the session is stepped after its time, and the wait a step
-//! makes is cut short to its time ([`PeriodicJobs::next_due_ms`]). A job runs outside the
+//! makes is cut short to its time ([`JobTable::next_due_ms`]). A job runs outside the
 //! session's lock, because what it does (publish a beacon, say) takes that lock:
-//! [`PeriodicJobs::take_next_due`] moves the due ones out under it one at a time, and
-//! [`PeriodicJobs::rearm`] puts each back after its run. The
+//! [`JobTable::take_next_due`] moves the due ones out under it one at a time, and
+//! [`JobTable::rearm`] puts each back after its run. The
 //! job is its runner's while it runs, so a run clones nothing and a job stopped meanwhile is let go
 //! of by its runner once the run is over. Its row stands until then, so a stop made on another
-//! thread waits until the row is free ([`PeriodicJobs::holds`]).
+//! thread waits until the row is free ([`JobTable::holds`]).
 //!
 //! What a job sends restates the present, so a link that has not written what it holds yet is passed
-//! over by it ([`PeriodicJobs::to_link`]) and the job owes that link its word: one debt for each link,
+//! over by it ([`JobTable::to_link`]) and the job owes that link its word: one debt for each link,
 //! however often it was passed over, which says what is newest when it is paid. The link's room makes
-//! it due ([`PeriodicJobs::come_due`]), one job at a time, and the run that pays goes to the links it
+//! it due ([`JobTable::come_due`]), one job at a time, and the run that pays goes to the links it
 //! owes and no other. Jobs of one period fall due together for ever, each put back a period after its
 //! run, so with less room than jobs a link given to whoever comes first is found full by the same ones
 //! every time: it goes to the jobs in turn, the one after the job that had it last, as round robin
@@ -69,7 +69,7 @@ impl DueMoves for MoveCount {
 }
 
 /// One periodic job's row, which an engine that lends the table its rows sizes them by
-/// ([`PeriodicJobs::over`]).
+/// ([`JobTable::over`]).
 pub struct JobRow<J, H, const N: usize = 0> {
     id: JobId,
     period_ms: u64,
@@ -122,7 +122,7 @@ impl<const N: usize> Links<N> {
     }
 }
 
-/// Whether a put of a job's run goes on a link ([`PeriodicJobs::to_link`]).
+/// Whether a put of a job's run goes on a link ([`JobTable::to_link`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToLink {
     /// It goes. The link is the job's of this word, which the turn after is counted from.
@@ -176,7 +176,7 @@ impl<J, H, const N: usize> JobRow<J, H, N> {
     }
 }
 
-/// A job a full relation refused ([`PeriodicJobs::start`]), handed back with its row's hold, for
+/// A job a full relation refused ([`JobTable::start`]), handed back with its row's hold, for
 /// its taker to let go of with no lock held. Nothing reads them: they are held only to be dropped,
 /// the job before its hold, in the order a stopped job's taker lets them go.
 pub struct Refused<J, H> {
@@ -184,7 +184,7 @@ pub struct Refused<J, H> {
     _hold: H,
 }
 
-/// What a stop found ([`PeriodicJobs::stop`]).
+/// What a stop found ([`JobTable::stop`]).
 #[must_use]
 pub enum Stopped<J, H> {
     /// No job of the id is held.
@@ -193,22 +193,24 @@ pub enum Stopped<J, H> {
     /// to let go of with no lock held.
     Taken(J, H),
     /// The job runs now: its row stands until that run has ended and the job has been let go of
-    /// ([`PeriodicJobs::holds`]).
+    /// ([`JobTable::holds`]).
     Running,
 }
 
 /// The session's periodic jobs, in a table of the build's rows (`MAX_TICKERS`) that lies in the
 /// session itself, or beside what else it lends its tables by the policy `P`: no start takes
 /// memory.
-pub struct PeriodicJobs<J, H, M: DueMoves = NoMoves, P: SeqsGrow = Static, const N: usize = 0> {
+pub struct JobTable<J, H, M: DueMoves = NoMoves, P: SeqsGrow = Static, const N: usize = 0> {
     entries: BoundedVec<JobRow<J, H, N>, MAX_TICKERS, P>,
     /// The jobs the table holds at once, at most the build's.
-    rows: usize,
+    rows: u32,
+    /// Where the next id is looked for ([`Self::next_id`]).
+    next: u32,
     /// The changes of the jobs' dues, as the engine counts them.
     moves: M,
 }
 
-impl<J, H, P: SeqsGrow, const N: usize> PeriodicJobs<J, H, MoveCount, P, N> {
+impl<J, H, P: SeqsGrow, const N: usize> JobTable<J, H, MoveCount, P, N> {
     /// The count of the changes of the jobs' dues: what the session's due is read off.
     #[inline]
     pub fn moves(&self) -> u32 {
@@ -216,14 +218,28 @@ impl<J, H, P: SeqsGrow, const N: usize> PeriodicJobs<J, H, MoveCount, P, N> {
     }
 }
 
-impl<J, H, M: DueMoves, P: SeqsGrow, const N: usize> PeriodicJobs<J, H, M, P, N> {
+impl<J, H, M: DueMoves, P: SeqsGrow, const N: usize> JobTable<J, H, M, P, N> {
     /// A table over `entries`, rows that hold no job, that holds `rows` jobs, at most the
     /// build's: no start takes memory. The rows are written as jobs start and not here.
     pub fn over(entries: BoundedVec<JobRow<J, H, N>, MAX_TICKERS, P>, rows: usize) -> Self {
         Self {
             entries,
-            rows: rows.min(MAX_TICKERS),
+            // Past what the word holds the build's bound is the lower one anyway.
+            rows: u32::try_from(rows.min(MAX_TICKERS)).unwrap_or(u32::MAX),
+            next: 1,
             moves: M::default(),
+        }
+    }
+
+    /// An id for a job to start under ([`Self::start`]): one no row holds, counted up from the
+    /// table's last, so a count that went round gives no living job's id.
+    pub fn next_id(&mut self) -> JobId {
+        loop {
+            let id = JobId::from(self.next);
+            self.next = self.next.wrapping_add(1);
+            if !self.holds(id) {
+                return id;
+            }
         }
     }
 
@@ -242,7 +258,7 @@ impl<J, H, M: DueMoves, P: SeqsGrow, const N: usize> PeriodicJobs<J, H, M, P, N>
     ) -> Result<(), Refused<J, H>> {
         // The rows are at most the build's (`Self::over`): read so here, a push that passes
         // this has room by the table's own bound as well, and no refusal of it is built.
-        if self.entries.len() >= self.rows.min(MAX_TICKERS) {
+        if self.entries.len() >= (self.rows as usize).min(MAX_TICKERS) {
             return Err(Refused {
                 _job: Some(tick),
                 _hold: hold,
@@ -582,11 +598,11 @@ mod tests {
     struct Hold;
 
     /// The relation as an engine that reads the session's due off its count holds it.
-    type Tickers = PeriodicJobs<Job, Hold, MoveCount>;
+    type Tickers = JobTable<Job, Hold, MoveCount>;
 
     /// A relation that holds `rows` jobs, in rows of its own.
     fn jobs_of(rows: usize) -> Tickers {
-        PeriodicJobs::over(BoundedVec::new_static(), rows)
+        JobTable::over(BoundedVec::new_static(), rows)
     }
 
     /// What a job's row holds beside it: nothing.
@@ -677,6 +693,23 @@ mod tests {
             "the stop takes it"
         );
         assert!(tickers.take_closed().is_none(), "the walk finds no job");
+    }
+
+    /// A count of ids that went round skips an id a row still holds. Turned red by an id handed out
+    /// without looking at the rows.
+    #[test]
+    fn an_id_a_row_holds_is_not_given_again_after_the_count_goes_round() {
+        let mut tickers = jobs_of(2);
+        let first = tickers.next_id();
+        assert!(tickers.start(first, 10, job(), unowned(), 0).is_ok());
+        tickers.next = u32::MAX;
+        assert_eq!(tickers.next_id(), JobId::from(u32::MAX));
+        assert_eq!(tickers.next_id(), 0);
+        assert_ne!(
+            tickers.next_id(),
+            first,
+            "the first job's row still holds it"
+        );
     }
 
     /// A start past the rows is refused and holds nothing; a row let go of takes a job again.
@@ -1068,11 +1101,11 @@ mod tests {
     }
 
     /// The relation of a session that holds at most sixteen links.
-    type Owing = PeriodicJobs<Job, Hold, MoveCount, Static, 1>;
+    type Owing = JobTable<Job, Hold, MoveCount, Static, 1>;
 
     /// `count` jobs of ids 1 on, of one period of ten milliseconds, each first due at 11.
     fn beats(count: u64) -> Owing {
-        let mut tickers: Owing = PeriodicJobs::over(BoundedVec::new_static(), count as usize);
+        let mut tickers: Owing = JobTable::over(BoundedVec::new_static(), count as usize);
         for id in 1..=count {
             assert!(tickers.start(id, 10, job(), unowned(), 0).is_ok());
         }

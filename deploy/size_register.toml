@@ -1012,6 +1012,10 @@ path = "docs/size/steps/link-reads-into-the-place.md"
 about = "app-transport-lend: a program's transport receives into the place the session reads (replacement app-transport-lend)"
 
 [[document]]
+path = "docs/size/steps/stated-planes.md"
+about = "stated-planes: a behaviour's bodies reached by the table its door states (replacement stated-planes)"
+
+[[document]]
 path = "docs/size/steps/tables-at-open.md"
 about = "ALLOC-open: the tables' memory at the open and at no other moment, the on-use form retired (replacement ALLOC-open)"
 
