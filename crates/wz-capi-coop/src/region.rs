@@ -98,8 +98,8 @@ pub struct StateRegion<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCal
 
 /// The bytes from the end of what lies ahead of the registry to the next page of the session's
 /// block: none where that end is on the block's first page, which the open writes anyway. Past it the
-/// end is the places of the faces' rooms and the plain tables' rows, as many as the build's limits make
-/// them, which the open leaves unwritten: from the registry on it writes one run of fields, the
+/// end is the sets of the rows told, as many as the build's limits make them, which the open leaves
+/// unwritten: from the registry on it writes one run of fields, the
 /// engine's and the arena's rows after it, which takes a page more where it starts inside one.
 /// Counted for the port's callbacks, the ones a session is built of.
 ///
@@ -213,6 +213,13 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StateRegio
     ///
     /// # Safety
     /// `region` points at a `StateRegion`.
+    #[cfg(any(
+        not(wz_face_spans),
+        feature = "queryable",
+        feature = "connectivity",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
     pub(crate) unsafe fn places_at(region: NonNull<Self>) -> NonNull<StatePlaces<Rec, Abi>> {
         // SAFETY: the caller's contract: a field of a region that lies at a pointer that is not
         // null is not null either.

@@ -6966,8 +6966,9 @@ impl RoomTable {
     }
 }
 
-/// The places of the table of rooms, one for each set of face tables, laid in the session's region
-/// (`StatePlaces::rooms`) and of the lent policy whichever policy the registry's rows are of.
+/// The places of the table of rooms, one for each set of face tables: a row of the session's arena
+/// where faces come and go (`ArenaPlan::lay_face_rows`), and elsewhere a field of its region
+/// (`StatePlaces::rooms`). Of the lent policy whichever policy the registry's rows are of.
 pub(crate) type RoomPlaces = wz_session_core::bounded::BoundedVec<
     Option<RoomPlace>,
     { crate::arena::MAX_FACE_SETS },
