@@ -4087,8 +4087,12 @@ fn a_reply_leaves_at_whichever_read_of_the_clock_a_silence_past_the_lease_ends()
     });
     let [asks, node] = &sessions;
     says(node, "demo/alive/1");
-    let answer = |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-        let _ = out.send(AnswerParts::keyed(query.keyexpr, b"served"));
+    // What the program was told of each: the end of an answer short of one says so by an Err of its own.
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let into = Arc::clone(&told);
+    let answer = move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+        let sent = out.send(AnswerParts::keyed(query.keyexpr, b"served"));
+        into.lock().unwrap().push(sent);
     };
     let sink = super::answering(node, answer);
     let ask = ListenerAsk::queryable(Locality::Remote, false, false, sink);
@@ -4114,8 +4118,9 @@ fn a_reply_leaves_at_whichever_read_of_the_clock_a_silence_past_the_lease_ends()
         let came = turns.turns_stalled(6, reads, 25_000);
         turns.for_ms(200);
         let said = said_since(&network, sent);
-        if said.iter().filter(|said| *said == "reply").count() != 1 {
-            wrong.push((reads, said));
+        let told = core::mem::take(&mut *told.lock().unwrap());
+        if told != [Ok(())] || said.iter().filter(|said| *said == "reply").count() != 1 {
+            wrong.push((reads, told, said));
         }
         if !came {
             break;
