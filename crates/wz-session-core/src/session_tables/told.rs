@@ -1976,7 +1976,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// ([`ToldFace::hears`]) and the face was not told it. What it tells the face, in the caller's form of it ([`OwedAs`]), is
     /// written into `said`, the writer's own place for it, where it is made, as `telling` says
     /// ([`Telling`]): a change is carried through no step's return. `said` is `None` where the face
-    /// is owed nothing, which returns `None`.
+    /// is owed nothing, which returns `None`. A walk puts one declaration ahead of a retraction
+    /// this answers first, that of an entity standing in the gone one's place
+    /// ([`Self::replacement_owed`]).
     ///
     /// `from` is where one write of the face reads on from: `0` before it was handed anything
     /// but retractions, moved past each declaration handed. No row goes and none is marked owed
@@ -2104,6 +2106,87 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             })?;
         let (row, gone) = self.gone_at(ToldTable::Keyexprs, key)?;
         Some((row, ExprId::try_from(gone.id).ok()?))
+    }
+
+    /// What the face at `at` is told ahead of the retraction of `gone`, which it is owed first: a
+    /// declaration it has not taken of a subscriber or a queryable, whichever `gone` is, that
+    /// stands on a key meeting `gone`'s, its key expression's before it, written into `said`. A
+    /// peer told the retraction alone holds none for as long as the declaration is on its way, and
+    /// its write filter drops what it puts meanwhile. A peer with no room for both misses the one
+    /// told ahead, and a table that misses a declaration holds nothing back. A token is no such
+    /// case: one the peer's table misses is told to no one, so its retraction goes first. `None`
+    /// where there is none to tell ahead, `said` left as the caller hands it.
+    // Out of line: the walk's frame has returned before the change it found is sent.
+    #[inline(never)]
+    pub fn replacement_owed<'t, X: OwedAs<'t>>(
+        &'t self,
+        gone: DeclaredRow,
+        at: usize,
+        face: ToldFace,
+        telling: Telling,
+        said: &mut Option<X>,
+    ) -> Option<Owed> {
+        if !Self::TOLD_KEPT {
+            return None;
+        }
+        let pass = told_pass(gone.table).filter(|_| {
+            !matches!(
+                gone.table,
+                DeclaredTable::Keyexprs
+                    | DeclaredTable::Interests
+                    | DeclaredTable::LivelinessSubscribers
+                    | DeclaredTable::Tokens
+            )
+        })?;
+        // No row is owed where the span of the rows marked ends before these.
+        let mut from = self.told.owed_from(pass_starts(pass))?;
+        let key = self.owed_retraction(gone)?.key?;
+        let mut declared = None;
+        let found = self.next_declared(
+            &mut from,
+            ToldPasses::NONE.with(gone.table, true),
+            |on| face.hears(on),
+            telling,
+            |table, handle| {
+                table == ToldTable::Entities
+                    && !self.holds(table, handle, at)
+                    && super::SubscriberHandle::from_bits(handle.to_bits())
+                        .and_then(|row| self.subscriber(row))
+                        .is_some_and(|row| {
+                            crate::keyexpr_match::keyexpr_intersects(super::text(&row.key.key), key)
+                        })
+            },
+            &mut declared,
+        )?;
+        let Some(keyexpr) = self
+            .key_told_by(found, telling)
+            .filter(|keyexpr| !self.is_told(*keyexpr, at) && self.tells(*keyexpr, face))
+        else {
+            *said = declared;
+            return Some(Owed::Declared(found));
+        };
+        // An id minted again, its count gone round, is retracted before the new key takes it.
+        let id = super::KeyexprHandle::from_bits(keyexpr.row)
+            .and_then(|handle| self.keyexpr(handle))?
+            .id();
+        let taken = self
+            .told
+            .gone()
+            .places_of(ToldTable::Keyexprs)
+            .any(|place| {
+                self.told_at(ToldTable::Keyexprs, place)
+                    .is_some_and(|(_, told)| told.has(at))
+                    && self
+                        .gone_at(ToldTable::Keyexprs, place)
+                        .is_some_and(|(_, gone)| gone.id == EntityId::from(id))
+            });
+        if taken {
+            return None;
+        }
+        let mut declared = None;
+        self.say_declared(keyexpr, telling, &mut declared);
+        *said = Some(declared?);
+        Some(Owed::Declared(keyexpr))
     }
 
     /// The first row at or after `from` the face at `at` is owed the declaration of
