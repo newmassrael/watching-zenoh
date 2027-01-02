@@ -464,7 +464,7 @@ fn ask_of_endpoints(cfg: &ConfigState, asked: &mut Asked) {
         }
     }
     #[cfg(feature = "session-groups")]
-    if crate::session_groups::states_a_row(cfg) {
+    if crate::session_groups::admission(cfg).is_some() {
         asked.ask(GROUPS, c"zext_config_group");
     }
     #[cfg(feature = "app-transport")]

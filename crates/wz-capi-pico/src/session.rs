@@ -2602,17 +2602,11 @@ fn read_asked<'cfg>(
     // The groups the config's rows join beside the group the keys name, judged against it and the
     // session's limits (`crate::session_groups`).
     #[cfg(feature = "session-groups")]
-    if let Some(tables) = reading
-        .tables
-        .as_mut()
-        .filter(|_| crate::session_groups::states_a_row(cfg))
-    {
-        tables.groups = or_refuse!(
-            crate::session_groups::admit_at_open(cfg, reading.group, limits, |endpoint| {
-                crate::session_groups::rides_program(cfg, endpoint)
-            }),
-            OpenRefused::Groups
-        );
+    if let (Some(tables), Some(admit)) = (
+        reading.tables.as_mut(),
+        crate::session_groups::admission(cfg),
+    ) {
+        tables.groups = or_refuse!(admit(cfg, reading.group, limits), OpenRefused::Groups);
     }
     // A group row a set names by id is read as the slot the session gives that row's group, so the
     // rows are composed before the sets are judged: a row the session has not refuses the set.

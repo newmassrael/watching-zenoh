@@ -840,6 +840,8 @@ mod made {
             beside.listed_groups.clone()
         };
         assert_eq!(listed(read.state()), listed(config.state()));
+        assert!(listed(read.state()).admission().is_some());
+        assert!(read.state().policies.document_groups_admission().is_some());
     }
 
     /// The statements a program makes of its links by their own doors, each stated again. Turned red by

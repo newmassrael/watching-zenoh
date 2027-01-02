@@ -285,6 +285,12 @@ impl PolicyStatements {
     pub(crate) fn document_groups(&self) -> &[crate::session_groups::GroupRow] {
         &[]
     }
+
+    /// No group row, and so nothing that admits one.
+    #[cfg(feature = "session-groups")]
+    pub(crate) fn document_groups_admission(&self) -> Option<crate::session_groups::AdmitGroups> {
+        None
+    }
 }
 
 /// What a session of this ABI opens under that names a profile and states no policy, a row for each
@@ -482,11 +488,23 @@ impl PolicyStatements {
         self.document.tables().groups.rows()
     }
 
+    /// What admits those rows, none where the document states none.
+    #[cfg(all(feature = "config-document", feature = "session-groups"))]
+    pub(crate) fn document_groups_admission(&self) -> Option<crate::session_groups::AdmitGroups> {
+        self.document.tables().groups.admission()
+    }
+
     /// See the twin with the document door: a build without it hands no document, so it states
     /// no group row.
     #[cfg(all(not(feature = "config-document"), feature = "session-groups"))]
     pub(crate) fn document_groups(&self) -> &[crate::session_groups::GroupRow] {
         &[]
+    }
+
+    /// No group row, and so nothing that admits one.
+    #[cfg(all(not(feature = "config-document"), feature = "session-groups"))]
+    pub(crate) fn document_groups_admission(&self) -> Option<crate::session_groups::AdmitGroups> {
+        None
     }
 
     /// The node's own address the `zext/owned-address` of the document `zext_config_apply_document` was
