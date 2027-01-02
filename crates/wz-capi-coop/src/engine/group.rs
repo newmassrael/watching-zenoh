@@ -6013,7 +6013,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     pub(super) fn relay(&self, send: &OwnedSend) -> bool {
         // The router says the tokens itself, in the order of what it routes.
         #[cfg(wz_group_tokens_first)]
-        self.let_sends_go();
+        {
+            if self.is_live() {
+                let _ = self.join_if_awaited();
+            }
+            self.let_sends_go();
+        }
         self.is_live()
             && matches!(
                 with_send(send, self.actions.declare_form(), |message| self
@@ -6787,7 +6792,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         #[cfg(wz_lays_on_groups)]
         let stopped = self.steps.wake.laid.with_none_among(say);
         #[cfg(not(wz_lays_on_groups))]
-        let stopped = say();
+        let stopped = {
+            let mut say = say;
+            say()
+        };
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
         self.steps.turn_ms.set(now_ms as u32);
         if let Some(at) = stopped {

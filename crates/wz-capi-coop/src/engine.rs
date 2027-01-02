@@ -29862,6 +29862,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // The get waits for the tokens as a put does, and says them itself.
                         #[cfg(wz_group_tokens_first)]
                         if let Some(tx) = place.as_mut().and_then(|place| place.tx()) {
+                            let _ = tx.join_if_awaited();
                             let _ = core.let_group_send(at, tx);
                         }
                         let reached = core
@@ -30776,6 +30777,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !group.answers_as(generation) {
                     return Ok(true);
                 }
+                #[cfg(wz_group_tokens_first)]
+                let group = {
+                    self.say_group_first(core, at);
+                    group_at(&core.faces, at).ok_or(at)?
+                };
                 through_group::<L, C, Abi>(group, tx, |push| own.answer_group(push));
                 return Ok(false);
             }

@@ -30866,6 +30866,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(test, feature = "app-transport", feature = "threads"))]
             group.count_told();
             if let Some(own) = own {
+                // No one offers it again: the JOIN goes ahead of it here, and the tokens behind that.
+                #[cfg(wz_group_tokens_first)]
+                {
+                    let _ = group.join_if_awaited();
+                    if group.holds_sends() {
+                        if let Some(mut held) = self.live() {
+                            let _ = held.0.let_group_send(face.at(), group);
+                        }
+                    }
+                }
                 own.answer_group(group);
             }
             return;
@@ -32874,6 +32884,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             goes |= self.tell_group_first(at, turn);
         }
         goes
+    }
+
+    /// Send the group at place `at` the JOIN its members await, and say it the tokens that go behind one,
+    /// for a message no one offers again. Under the session's lock, whose state is `core`.
+    #[cfg(all(wz_group_tokens_first, feature = "queryable", not(wz_plans)))]
+    pub(super) fn say_group_first(&self, core: &mut EngineState<L, C, Abi>, at: usize) {
+        use super::group::{LendTx, PlaceTake};
+        let Some(face) = self.direct.get(at) else {
+            return;
+        };
+        let _lent = lend_group(
+            face,
+            PlaceTake::Try,
+            // SAFETY: the session's lock is held for as long as its state is lent, past this try.
+            unsafe { PlaceKey::held() },
+            LendTx::new(&mut |tx| {
+                let _ = tx.join_if_awaited();
+                let _ = core.let_group_send(at, tx);
+            }),
+        );
     }
 
     /// Say the group at place `at` the tokens its sends wait for (`EngineState::let_group_send`), for a
