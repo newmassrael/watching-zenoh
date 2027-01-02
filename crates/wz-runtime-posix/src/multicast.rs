@@ -1868,9 +1868,9 @@ fn receive_stated_holds(cfg: &SocketConfig<'_>) -> Result<(), PlanError> {
 }
 
 /// Refuse `loopback` off on a host whose option does not keep what a node sends from the other
-/// members on it (`keeps_sends`).
+/// members on it (`keeps_sends`): of a group's link and of a scout's ask sockets alike.
 #[cfg(all(feature = "host-multicast", feature = "multicast-loopback"))]
-fn loopback_held(loopback: Loopback, keeps_sends: bool) -> Result<(), PlanError> {
+pub fn loopback_held(loopback: Loopback, keeps_sends: bool) -> Result<(), PlanError> {
     match loopback {
         Loopback::Off if !keeps_sends => Err(PlanError::LoopbackOffUnheld),
         _ => Ok(()),
@@ -1883,13 +1883,11 @@ fn loopback_held(loopback: Loopback, keeps_sends: bool) -> Result<(), PlanError>
 #[cfg(feature = "host-multicast")]
 fn tell_receive_room(cfg: &SocketConfig<'_>, short: Option<u32>) {
     #[cfg(feature = "stream-socket-buffers")]
-    if let Some(stated) = cfg.buffers.receive {
-        if stated < GROUP_RECEIVE_BYTES {
-            wz_session_core::diag_warn!(
-                "#so_rcvbuf={stated} is under the {GROUP_RECEIVE_BYTES} bytes a group needs to lose \
-                 nothing while its reader comes late"
-            );
-        }
+    if let Some(stated) = short_of_need(cfg.buffers.receive) {
+        wz_session_core::diag_warn!(
+            "#so_rcvbuf={stated} is under the {GROUP_RECEIVE_BYTES} bytes a group needs to lose \
+             nothing while its reader comes late"
+        );
     }
     let _ = cfg;
     if let Some(held) = short {
@@ -1898,6 +1896,12 @@ fn tell_receive_room(cfg: &SocketConfig<'_>, short: Option<u32>) {
              {GROUP_RECEIVE_BYTES} a group needs (on Linux, raise net.core.rmem_max)"
         );
     }
+}
+
+/// The receive size `stated` where it is short of what a group needs, which is told.
+#[cfg(all(feature = "host-multicast", feature = "stream-socket-buffers"))]
+fn short_of_need(stated: Option<u32>) -> Option<u32> {
+    stated.filter(|&bytes| bytes < GROUP_RECEIVE_BYTES)
 }
 
 /// Give `socket` the buffers a group's locator states, refused on a stack that sizes no socket: a key
@@ -5519,6 +5523,21 @@ mod tests {
                 Some(MulticastError::Plan(PlanError::UnsizedStack)),
                 "CONTROL"
             );
+        }
+
+        /// A stated receive buffer under a group's need is told, and one at it or past it is not, nor
+        /// an unstated one (the CONTROL). Turned red by a bound read one byte off.
+        #[cfg(feature = "stream-socket-buffers")]
+        #[test]
+        fn a_stated_receive_buffer_short_of_a_groups_need_is_told() {
+            let under = GROUP_RECEIVE_BYTES - 1;
+            assert_eq!(
+                short_of_need(Some(LEAST_STATED_RECEIVE_BYTES)),
+                Some(LEAST_STATED_RECEIVE_BYTES)
+            );
+            assert_eq!(short_of_need(Some(under)), Some(under));
+            assert_eq!(short_of_need(Some(GROUP_RECEIVE_BYTES)), None);
+            assert_eq!(short_of_need(None), None, "CONTROL: none stated");
         }
 
         /// Off is refused where the socket option is the receiver's, which would keep nothing of what

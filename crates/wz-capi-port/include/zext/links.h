@@ -928,7 +928,9 @@ ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options
  * sockets, the listen key's among them; with ZEXT_ERR_UNSUPPORTED, on Windows,
  * a loopback off, stated for such a group or the session's, since the socket
  * option there is the receiver's and cannot keep what this node sends from the
- * other members on its host; with ZEXT_ERR_GROUP_DESTINATION_UNKNOWN two groups on one port whose
+ * other members on its host (a scout's ask sockets are refused it the same,
+ * so z_scout and the look an open makes with no locator ask nobody there);
+ * with ZEXT_ERR_GROUP_DESTINATION_UNKNOWN two groups on one port whose
  * datagrams the links cannot tell apart (errors.h states which are told
  * apart); with ZEXT_ERR_UNSUPPORTED a loopback stated
  * for a group that rides the program's transport, whose sockets are the

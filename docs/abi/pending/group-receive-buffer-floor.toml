@@ -1,11 +1,12 @@
 summary = '''
 `z_open` refuses a group whose locator states a receive buffer (`so_rcvbuf`) under 400000 bytes on the
-system's sockets, with `ZEXT_ERR_CONFIG_INVALID_VALUE`, whichever door named the group; at 1 such a size
+system's sockets, with `ZEXT_ERR_CONFIG_INVALID_VALUE`, whichever door named the group; before, such a size
 was taken as stated and a burst past it was lost with nothing said. A group that states none is given the
 larger of 1310720 bytes and four of the longest message the build rejoins, and a stated size under that,
 or a size the system holds the socket short of, is told in the log. On Windows a group under the
 `multicast-loopback` value off, the session's or its row's, is refused with `ZEXT_ERR_UNSUPPORTED`, as the
 socket option there is the receiver's and could not keep what the node sends from the members on its host.
+A scout's ask sockets are refused it the same, so a scout and an open that looks its node up ask nobody.
 '''
 change = "meaning"
 reason = '''a buffer too small for one burst loses datagrams with nothing said, and off on a Windows host stopped the node hearing its host rather than its host hearing the node; decided under the owner's standing rule that behaviour is decided in its final form.'''
