@@ -1,0 +1,11 @@
+family = "capi-c"
+summary = '''
+An open refuses a group whose locator states a receive buffer (`so_rcvbuf`) under 400000 bytes on the
+system's sockets, where such a size was taken as stated and a burst past it was lost with nothing said.
+A group that states none is given the larger of 1310720 bytes and four of the longest message the build
+rejoins. On Windows a group under the `multicast-loopback` value off is refused, as the socket option
+there is the receiver's and could not keep what the node sends from the members on its host.
+'''
+change = "meaning"
+reason = '''a buffer too small for one burst loses datagrams with nothing said, and off on a Windows host stopped the node hearing its host rather than its host hearing the node; decided under the owner's standing rule that behaviour is decided in its final form.'''
+approved_by = "the owner's delegate, 2027-01-02"

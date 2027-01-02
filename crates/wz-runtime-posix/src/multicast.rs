@@ -47,6 +47,8 @@ use wz_session_core::address_text::read_ip_addr;
 use wz_session_core::byte_cells::ByteBuf;
 #[cfg(feature = "multicast-locator-keys")]
 use wz_session_core::group_locator::SendKeys;
+#[cfg(all(feature = "host-multicast", feature = "stream-socket-buffers"))]
+use wz_session_core::group_locator::LEAST_STATED_RECEIVE_BYTES;
 #[cfg(feature = "host-multicast")]
 use wz_session_core::group_locator::{sent_by_own, UdpGroup};
 #[cfg(feature = "stream-socket-buffers")]
@@ -262,6 +264,13 @@ pub enum PlanError {
     /// `#so_rcvbuf=` or `#so_sndbuf=` is stated, and the stack sizes no socket.
     #[cfg(feature = "stream-socket-buffers")]
     UnsizedStack,
+    /// `#so_rcvbuf=` states fewer bytes than [`LEAST_STATED_RECEIVE_BYTES`].
+    #[cfg(all(feature = "host-multicast", feature = "stream-socket-buffers"))]
+    ReceiveBufferSmall(u32),
+    /// The `multicast-loopback` policy is off and this host's socket option is the receiver's, so no
+    /// socket keeps what a node sends from the other members on its host.
+    #[cfg(all(feature = "host-multicast", feature = "multicast-loopback"))]
+    LoopbackOffUnheld,
     /// No step of the rule `#iface=` names found an interface on this host.
     #[cfg(feature = "interface-rule")]
     RuleFoundNone,
@@ -277,6 +286,14 @@ impl PlanError {
     pub const fn lasts(&self) -> bool {
         #[cfg(feature = "stream-socket-buffers")]
         if matches!(self, Self::UnsizedStack) {
+            return true;
+        }
+        #[cfg(all(feature = "host-multicast", feature = "stream-socket-buffers"))]
+        if matches!(self, Self::ReceiveBufferSmall(_)) {
+            return true;
+        }
+        #[cfg(all(feature = "host-multicast", feature = "multicast-loopback"))]
+        if matches!(self, Self::LoopbackOffUnheld) {
             return true;
         }
         matches!(
@@ -327,6 +344,17 @@ impl fmt::Display for PlanError {
             Self::UnsizedStack => {
                 f.write_str("#so_rcvbuf= or #so_sndbuf= is stated and the stack sizes no socket")
             }
+            #[cfg(all(feature = "host-multicast", feature = "stream-socket-buffers"))]
+            Self::ReceiveBufferSmall(bytes) => write!(
+                f,
+                "#so_rcvbuf={bytes} is under {LEAST_STATED_RECEIVE_BYTES}, the least that holds \
+                 what a group's members send while a reader comes late"
+            ),
+            #[cfg(all(feature = "host-multicast", feature = "multicast-loopback"))]
+            Self::LoopbackOffUnheld => f.write_str(
+                "multicast-loopback is off, which this host cannot carry out: its option is the \
+                 receiver's, so it would not keep what this node sends from the members on its host",
+            ),
             #[cfg(feature = "interface-rule")]
             Self::RuleFoundNone => f.write_str(
                 "#iface= names an interface rule, and no step of it found an interface on this \
@@ -1658,6 +1686,10 @@ fn lay_link_told<S: MulticastSocket>(
     most: usize,
     waits: bool,
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
+    #[cfg(all(feature = "host-multicast", feature = "stream-socket-buffers"))]
+    receive_stated_holds(cfg)?;
+    #[cfg(all(feature = "host-multicast", feature = "multicast-loopback"))]
+    loopback_held(cfg.loopback, S::LOOPBACK_OFF_KEEPS_SENDS)?;
     let mut plan = Plan::unpinned(group);
     let hops = plan.link_into(cfg)?;
     // Read ahead of the joins, so an address given again while they are made is not the link's.
@@ -1690,7 +1722,12 @@ fn lay_link_told<S: MulticastSocket>(
             },
         )?;
     }
-    readies_joined(&plan, &read.socket, &write.socket, cfg, told, waits)?;
+    let short = readies_joined(&plan, &read.socket, &write.socket, cfg, told, waits)?;
+    // Told once for the link: the system's maximum is every socket's of it.
+    #[cfg(feature = "host-multicast")]
+    tell_receive_room(cfg, short);
+    #[cfg(not(feature = "host-multicast"))]
+    let _ = short;
     // The link sends on this socket alone, so it alone is marked, as upstream's link marks its own.
     #[cfg(all(feature = "host-multicast", feature = "multicast-locator-keys"))]
     if let Some(dscp) = cfg.sends.dscp {
@@ -1731,7 +1768,7 @@ fn readies_joined<S: MulticastSocket>(
     cfg: &SocketConfig<'_>,
     told: Told,
     waits: bool,
-) -> Result<(), MulticastError<S::Error>> {
+) -> Result<Option<u32>, MulticastError<S::Error>> {
     #[cfg(feature = "group-own-source-filter")]
     if told == Told::OwnGroups || plan.group.is_ipv6() {
         read.hear(&plan.hears(Some(write.local())));
@@ -1748,27 +1785,36 @@ fn readies_joined<S: MulticastSocket>(
         )?;
     }
     #[cfg(feature = "host-multicast")]
-    if !states_receive_buffer(cfg) {
-        widen_receive(read, write);
-    }
+    let short = if states_receive_buffer(cfg) {
+        None
+    } else {
+        widen_receive(read, write)
+    };
+    #[cfg(not(feature = "host-multicast"))]
+    let short = None;
     let _ = (plan, write, cfg, told);
-    if waits {
-        return Ok(());
+    if !waits {
+        read.make_nonblocking().map_err(MulticastError::Socket)?;
     }
-    read.make_nonblocking().map_err(MulticastError::Socket)
+    Ok(short)
 }
 
-/// The bytes a group's joined socket is asked to hold where its locator states none: two of the
+/// The bytes a group's joined socket is asked to hold where its locator states none: four of the
 /// longest message a session rejoins, as two members that each put one at the same moment send
-/// them, the socket hearing its own node's datagrams too. Each byte is counted twice, as a host
+/// them, the socket hearing its own node's datagrams too, and each byte counted twice, as a host
 /// charges a datagram for more than its bytes: Winsock's default (65,536) was measured full at 28
 /// datagrams of 1,441 bytes, so some 900 to 990 beside each, less than the bytes of a fragment that
 /// fills an Ethernet frame. A Linux host charges about as much, and doubles what it is asked for.
+/// Never under 1,310,720 bytes, which a build of short messages is given too: what arrives in the
+/// milliseconds a reader may come late is a matter of the wire's speed, not of one message's length.
 #[cfg(feature = "host-multicast")]
 const GROUP_RECEIVE_BYTES: u32 = {
+    const LEAST: usize = 1_310_720;
     let two = wz_session_core::caps::PICO_FRAG_MAX_BYTES.saturating_mul(2);
     let charged = two.saturating_mul(2);
-    if charged < i32::MAX as usize {
+    if charged < LEAST {
+        LEAST as u32
+    } else if charged < i32::MAX as usize {
         charged as u32
     } else {
         i32::MAX as u32
@@ -1790,17 +1836,67 @@ fn states_receive_buffer(cfg: &SocketConfig<'_>) -> bool {
 }
 
 /// Have the joined socket `read` hold [`GROUP_RECEIVE_BYTES`] where it holds less, or as much of
-/// them as the host allows. `write`, on which nothing is read, is asked first: a host whose bound on
-/// what a program may ask for is under its own default would leave `read` with less than it has.
+/// them as the host allows: the bytes it then holds where they are fewer. `write`, on which nothing
+/// is read, is asked first: a host whose bound on what a program may ask for is under its own default
+/// would leave `read` with less than it has. A host that refuses a size past its maximum, rather than
+/// holding the socket to it, is asked for half as much while that is more than the socket has.
 #[cfg(feature = "host-multicast")]
-fn widen_receive<S: MulticastSocket>(read: &S, write: &S) {
+fn widen_receive<S: MulticastSocket>(read: &S, write: &S) -> Option<u32> {
     let held = read.receive_room().bytes;
-    if held >= GROUP_RECEIVE_BYTES {
-        return;
+    let mut ask = GROUP_RECEIVE_BYTES;
+    while ask > held {
+        write.ask_receive_buffer(ask);
+        if write.receive_room().bytes > held {
+            read.ask_receive_buffer(ask);
+            break;
+        }
+        ask /= 2;
     }
-    write.ask_receive_buffer(GROUP_RECEIVE_BYTES);
-    if write.receive_room().bytes > held {
-        read.ask_receive_buffer(GROUP_RECEIVE_BYTES);
+    let holds = read.receive_room().bytes;
+    (holds < GROUP_RECEIVE_BYTES).then_some(holds)
+}
+
+/// Refuse a receive buffer stated under [`LEAST_STATED_RECEIVE_BYTES`].
+#[cfg(all(feature = "host-multicast", feature = "stream-socket-buffers"))]
+fn receive_stated_holds(cfg: &SocketConfig<'_>) -> Result<(), PlanError> {
+    match cfg.buffers.receive {
+        Some(bytes) if bytes < LEAST_STATED_RECEIVE_BYTES => {
+            Err(PlanError::ReceiveBufferSmall(bytes))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Refuse `loopback` off on a host whose option does not keep what a node sends from the other
+/// members on it (`keeps_sends`).
+#[cfg(all(feature = "host-multicast", feature = "multicast-loopback"))]
+fn loopback_held(loopback: Loopback, keeps_sends: bool) -> Result<(), PlanError> {
+    match loopback {
+        Loopback::Off if !keeps_sends => Err(PlanError::LoopbackOffUnheld),
+        _ => Ok(()),
+    }
+}
+
+/// Tell what the joined socket of a link holds short of a group's need: a stated size under
+/// [`GROUP_RECEIVE_BYTES`], or a size the system would not give (`short`, as it reports it). A size
+/// the locator states that the system holds to less is told where it is set.
+#[cfg(feature = "host-multicast")]
+fn tell_receive_room(cfg: &SocketConfig<'_>, short: Option<u32>) {
+    #[cfg(feature = "stream-socket-buffers")]
+    if let Some(stated) = cfg.buffers.receive {
+        if stated < GROUP_RECEIVE_BYTES {
+            wz_session_core::diag_warn!(
+                "#so_rcvbuf={stated} is under the {GROUP_RECEIVE_BYTES} bytes a group needs to lose \
+                 nothing while its reader comes late"
+            );
+        }
+    }
+    let _ = cfg;
+    if let Some(held) = short {
+        wz_session_core::diag_warn!(
+            "the system holds the group's receive buffer to {held} bytes, under the \
+             {GROUP_RECEIVE_BYTES} a group needs (on Linux, raise net.core.rmem_max)"
+        );
     }
 }
 
@@ -4915,6 +5011,8 @@ mod tests {
             receives: core::cell::Cell<Option<u32>>,
             /// The most it holds of what it is asked for, `None` for a host that refuses.
             allows: Option<u32>,
+            /// The size past which it refuses to be asked, `None` for one that refuses none.
+            refuses_past: Option<u32>,
             /// The code a send is refused with, 0 for none.
             refuses_sends: alloc::sync::Arc<core::sync::atomic::AtomicI32>,
         }
@@ -5014,6 +5112,7 @@ mod tests {
                     egress: core::cell::Cell::new(None),
                     receives: core::cell::Cell::new(None),
                     allows: None,
+                    refuses_past: None,
                     refuses_sends: alloc::sync::Arc::default(),
                 })
             }
@@ -5048,6 +5147,9 @@ mod tests {
             }
 
             fn ask_receive_buffer(&self, bytes: u32) {
+                if self.refuses_past.is_some_and(|past| bytes > past) {
+                    return;
+                }
                 if let Some(most) = self.allows {
                     self.receives.set(Some(bytes.min(most)));
                 }
@@ -5329,8 +5431,8 @@ mod tests {
             }
         }
 
-        /// A joined socket is widened to two of the longest messages, or to what its host allows of
-        /// them, and never to less than it has. Turned red by a socket left on a default that is
+        /// A joined socket is widened to what a group needs, or to what its host allows of it, and never
+        /// to less than it has. Turned red by a socket left on a default that is
         /// smaller, by one that loses a larger one, and by a refusal that changes what it holds.
         #[test]
         fn a_joined_socket_is_widened_to_two_messages_and_never_narrowed() {
@@ -5359,6 +5461,81 @@ mod tests {
             }
         }
 
+        /// A group is asked for no less than 1.25 MiB, and a host that refuses a size past its maximum
+        /// is asked for half as much until it takes one, the bytes it then holds being told where they
+        /// are short of the need. Turned red by a build of short messages that widens to less, by a
+        /// refusal left as it was, and by a shortfall told of no socket.
+        #[test]
+        fn a_host_that_refuses_a_size_is_asked_for_half_of_it_again() {
+            const { assert!(GROUP_RECEIVE_BYTES >= 1_310_720) };
+            let widened = |holds: u32, refuses_past| {
+                let [read, write] = [(); 2].map(|()| {
+                    let socket = NoHost::bind_shared(SocketAddr::from((GROUP, 7446)));
+                    NoHost {
+                        receives: core::cell::Cell::new(Some(holds)),
+                        allows: Some(u32::MAX),
+                        refuses_past,
+                        ..socket.expect("a socket of no host")
+                    }
+                });
+                let short = widen_receive(&read, &write);
+                (read.receives.get(), short)
+            };
+            let (asked, small) = (GROUP_RECEIVE_BYTES, GROUP_RECEIVE_BYTES / 16);
+            assert_eq!(widened(small, None), (Some(asked), None), "CONTROL");
+            let half = Some(asked / 2);
+            assert_eq!(widened(small, Some(asked / 2)), (half, half));
+            let quarter = Some(asked / 4);
+            assert_eq!(widened(small, Some(asked / 4 + 1)), (quarter, quarter));
+            assert_eq!(widened(small, Some(small)), (Some(small), Some(small)));
+        }
+
+        /// A stated receive buffer under the least is refused for good before any socket is made,
+        /// and one at the least goes on to the host, which here sizes no socket (the CONTROL). Turned
+        /// red by a size taken as stated.
+        #[cfg(feature = "stream-socket-buffers")]
+        #[test]
+        fn a_receive_buffer_stated_under_the_least_is_refused() {
+            let laid = |receive| {
+                let cfg = SocketConfig {
+                    iface: Some(LOOPBACK_IFACE),
+                    buffers: StreamBuffers {
+                        send: None,
+                        receive: Some(receive),
+                    },
+                    ..SocketConfig::default()
+                };
+                lay_link::<NoHost>(IpAddr::V4(GROUP), 7446, &cfg).err()
+            };
+            assert_eq!(
+                laid(LEAST_STATED_RECEIVE_BYTES - 1),
+                Some(MulticastError::Plan(PlanError::ReceiveBufferSmall(
+                    LEAST_STATED_RECEIVE_BYTES - 1
+                )))
+            );
+            assert!(PlanError::ReceiveBufferSmall(1).lasts());
+            assert_eq!(
+                laid(LEAST_STATED_RECEIVE_BYTES),
+                Some(MulticastError::Plan(PlanError::UnsizedStack)),
+                "CONTROL"
+            );
+        }
+
+        /// Off is refused where the socket option is the receiver's, which would keep nothing of what
+        /// this node sends from the members on its host, and on and the system's own are taken there.
+        /// Turned red by off set on the sockets of such a host.
+        #[cfg(feature = "multicast-loopback")]
+        #[test]
+        fn loopback_off_is_refused_where_the_option_is_the_receivers() {
+            let refused = Err(PlanError::LoopbackOffUnheld);
+            assert_eq!(loopback_held(Loopback::Off, false), refused);
+            assert_eq!(loopback_held(Loopback::Off, true), Ok(()), "CONTROL");
+            for loopback in [Loopback::On, Loopback::OsDefault] {
+                assert_eq!(loopback_held(loopback, false), Ok(()), "{loopback:?}");
+            }
+            assert!(PlanError::LoopbackOffUnheld.lasts());
+        }
+
         /// A link whose locator states a buffer is refused for good on a stack that sizes no socket,
         /// and one that states none (the CONTROL) is laid there. Turned red by a buffer dropped with
         /// no word.
@@ -5374,7 +5551,7 @@ mod tests {
                 lay_link::<NoHost>(IpAddr::V4(GROUP), 7446, &cfg).err()
             };
             assert_eq!(laid(StreamBuffers::NONE), None, "CONTROL");
-            for (send, receive) in [(Some(8_192), None), (None, Some(65_536))] {
+            for (send, receive) in [(Some(8_192), None), (None, Some(LEAST_STATED_RECEIVE_BYTES))] {
                 assert_eq!(
                     laid(StreamBuffers { send, receive }),
                     Some(MulticastError::Plan(PlanError::UnsizedStack))
@@ -5584,12 +5761,24 @@ mod tests {
             }
         };
         let [host_receives, host_sends] = host;
+        // The least a locator may state, which the host holds to its own maximum: what it gives a
+        // socket asked that size.
+        let probe = PosixUdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .expect("a probe socket");
+        let asked = StreamBuffers {
+            send: None,
+            receive: Some(LEAST_STATED_RECEIVE_BYTES),
+        };
+        DatagramSocket::size_buffers(&probe, asked)
+            .expect("a socket the host sizes")
+            .expect("the probe sized");
+        let received = option(&probe, libc::SOL_SOCKET, libc::SO_RCVBUF, -1);
         assert_eq!(
             held(StreamBuffers {
                 send: Some(16_384),
-                receive: Some(40_960),
+                receive: Some(LEAST_STATED_RECEIVE_BYTES),
             }),
-            [[given(40_960), host_sends], [host_receives, given(16_384)]]
+            [[received, host_sends], [host_receives, given(16_384)]]
         );
     }
 
@@ -6087,7 +6276,8 @@ mod tests {
             use wz_session_core::group_locator::parse_group_locator;
             use wz_session_core::locator_grammar::PairRule;
             let text = alloc::format!(
-                "udp/{GROUP}:7474#iface={LOOPBACK_IFACE};so_rcvbuf=40960;so_sndbuf=16384"
+                "udp/{GROUP}:7474#iface={LOOPBACK_IFACE};so_rcvbuf={LEAST_STATED_RECEIVE_BYTES};\
+                 so_sndbuf=16384"
             );
             let named = parse_group_locator(&text, PairRule::OF_THE_BUILD).expect("a group");
             let group = named.udp().expect("a udp group");
@@ -6105,8 +6295,24 @@ mod tests {
                 [(numbers[0], libc::SO_RCVBUF), (numbers[1], libc::SO_SNDBUF)]
                     .map(|(fd, name)| crate::net::buffer_held(fd, name))
             };
-            // A Linux host doubles what it is asked for, for the records it charges.
-            let stated = [Some(2 * 40_960), Some(2 * 16_384)];
+            // A Linux host doubles what it is asked for, for the records it charges, and holds the
+            // receive buffer to its own maximum: what it gives a socket asked the stated size.
+            let stated = {
+                use wz_session_core::locator_grammar::StreamBuffers;
+                let probe = PosixUdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                    .expect("a probe socket");
+                let asked = StreamBuffers {
+                    send: None,
+                    receive: Some(LEAST_STATED_RECEIVE_BYTES),
+                };
+                DatagramSocket::size_buffers(&probe, asked)
+                    .expect("a socket the host sizes")
+                    .expect("the probe sized");
+                [
+                    crate::net::buffer_held(probe.fd(), libc::SO_RCVBUF),
+                    Some(2 * 16_384),
+                ]
+            };
             assert_eq!(buffers(), stated, "CONTROL: as joined");
             let was = receive.own;
             let looked = receive.look_at_interface(InterfaceLook {
