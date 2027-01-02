@@ -17649,14 +17649,13 @@ impl<
             DeclareOwnedVariant::CodecZenohUndeclToken(_) => {
                 self.undeclare_token(id, tier, reliable, declare);
             }
-            // The end of a peer's initial declarations. The pin's dispatcher refuses a
-            // `DeclareFinal` from a south-bound face (`error!("Received DeclareFinal from
-            // south-bound face");`), and the only one this router acts on is the initial
-            // interest's: a router asks no interest of its own, so no other final has an
-            // interest of its to close.
+            // The end of a peer's initial declarations, the one final this router notes: it
+            // asks no interest of its own, so no other has an interest of its to close. One from a
+            // south-bound face, which the pin's dispatcher refuses (`error!("Received DeclareFinal
+            // from south-bound face");`), ends nothing the router waits for
+            // ([`Self::owes_initial_end`]), and says all the same that its node told all.
             DeclareOwnedVariant::CodecZenohDeclFinal(_)
-                if declare.interest_id.as_option() == Some(&INITIAL_INTEREST_ID)
-                    && !tier.bound().is_south() =>
+                if declare.interest_id.as_option() == Some(&INITIAL_INTEREST_ID) =>
             {
                 if let Some(face) = self.tables.face_mut(id) {
                     face.initial_final = true;
