@@ -22753,7 +22753,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).close_call).write(AtomicBool::new(false));
             #[cfg(feature = "held-close")]
             addr_of_mut!((*at).close_until_ms).write(AtomicU64::new(0));
-            #[cfg(feature = "ticker")]
             #[cfg(feature = "threads")]
             os::mutex_in(
                 NonNull::new_unchecked(addr_of_mut!((*at).reader)),
