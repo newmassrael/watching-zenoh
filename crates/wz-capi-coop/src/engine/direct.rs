@@ -1566,7 +1566,7 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
 // Out of line: a member met is never a record's path.
 #[cfg(all(
     feature = "group",
-    any(feature = "interest-answer", feature = "liveliness")
+    any(wz_read_leaves, feature = "interest-answer", feature = "liveliness")
 ))]
 #[inline(never)]
 fn answer_awaited<
@@ -3288,7 +3288,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// Leave the answer of `record`, a member's Interest, to the next holder of the group's row's
     /// send place, which another has now, behind the JOIN it is owed where `joins`. Whether the ask
     /// may stand for this session's own is not read, which then makes its own.
-    #[cfg(wz_read_leaves)]
+    #[cfg(all(wz_read_leaves, feature = "interest-answer"))]
     #[cold]
     #[inline(never)]
     fn leave_answer(&self, record: &InPlaceRecord<'_, '_>, joins: bool) {
@@ -4133,7 +4133,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
         if !once {
-            let _lent = notes.read_row(
+            let _lent = notes.answer_row(
                 key,
                 super::group::LendTx::new(&mut |tx| {
                     if joins {
@@ -4149,13 +4149,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     }
                 }),
             );
-            #[cfg(wz_read_leaves)]
+            #[cfg(all(wz_read_leaves, feature = "interest-answer"))]
             if !_lent {
                 self.leave_answer(record, joins);
             }
             return false;
         }
-        let _lent = notes.read_row(
+        let _lent = notes.answer_row(
             key,
             super::group::LendTx::new(&mut |tx| {
                 if joins {
@@ -4174,7 +4174,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 }
             }),
         );
-        #[cfg(wz_read_leaves)]
+        #[cfg(all(wz_read_leaves, feature = "interest-answer"))]
         if !_lent {
             self.leave_answer(record, joins);
         }
@@ -13172,6 +13172,8 @@ fn lend_group<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallb
         PlaceTake::Read => None,
         #[cfg(not(wz_read_leaves))]
         PlaceTake::Read => Some(Waiter::ReadKeepsNone),
+        #[cfg(not(feature = "interest-answer"))]
+        PlaceTake::Answer => Some(Waiter::Answer),
     };
     let lent = if let Some(who) = waits {
         (row.site.hold_send_under(key.waiting(who)))
@@ -21885,7 +21887,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "interest-answer")]
         notes.answers_kept(tx, false);
-        #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
+        #[cfg(any(wz_read_leaves, feature = "interest-answer", feature = "liveliness"))]
         answer_awaited(session, notes, tx, reads);
         if reads {
             let _ = notes.answer_owed(tx, super::tables(&session.app));

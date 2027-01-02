@@ -3394,6 +3394,7 @@ pub(super) fn break_streams_beside() {
     ),
     all(
         wz_read_leaves,
+        feature = "interest-answer",
         feature = "app-transport",
         feature = "multicast-beside-unicast",
         feature = "listen",
