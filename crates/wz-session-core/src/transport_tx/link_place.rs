@@ -13,7 +13,7 @@
 //! the copy is accepted there rather than given a writer of its own.
 
 #[cfg(any(
-    feature = "link-loss-count",
+    wz_place_loss,
     all(feature = "alloc", feature = "transport-fragmentation")
 ))]
 use core::cell::Cell;
@@ -59,7 +59,7 @@ pub struct LinkWire<'r, 'a, R: SessionRuntime> {
     #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
     put_down: Cell<bool>,
     /// What the batch offered next carries ([`PlaceWire::carries`]).
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     pub(super) carried: Cell<crate::link::Carried>,
 }
 
@@ -70,7 +70,7 @@ impl<'r, 'a, R: SessionRuntime> LinkWire<'r, 'a, R> {
             route,
             #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
             put_down: Cell::new(false),
-            #[cfg(feature = "link-loss-count")]
+            #[cfg(wz_place_loss)]
             carried: Cell::new(crate::link::Carried::NONE),
         }
     }
@@ -79,11 +79,11 @@ impl<'r, 'a, R: SessionRuntime> LinkWire<'r, 'a, R> {
     // A build that only lends hands its ring's records alone, which say it themselves.
     #[cfg(not(all(wz_ring_place, feature = "tx-lend-only")))]
     fn carried(&self) -> crate::link::Carried {
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(wz_place_loss)]
         {
             self.carried.get()
         }
-        #[cfg(not(feature = "link-loss-count"))]
+        #[cfg(not(wz_place_loss))]
         {
             crate::link::Carried::NONE
         }
@@ -249,8 +249,9 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
     }
 
     /// Told the link with the batch, which counts them where it answers the batch sent and drops it
-    /// unwritten ([`BoxedLinkDriver::take_unwritten`]).
-    #[cfg(feature = "link-loss-count")]
+    /// unwritten ([`BoxedLinkDriver::take_unwritten`]), and read back with a batch it refused
+    /// (`TransportTx::told`).
+    #[cfg(wz_place_loss)]
     fn carries(&self, carried: crate::link::Carried) {
         self.carried.set(carried);
     }
@@ -1170,7 +1171,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
             // send or abort of a conduit's slot clears the record first, under the conduit's one
             // sender, which the caller is.
             let mut lease = unsafe { crate::tx_lease::TxLease::pick_up(&*driver, open) };
-            #[cfg(feature = "link-loss-count")]
+            #[cfg(wz_place_loss)]
             lease.carries(self.carried.get());
             if self.route.conduit_routes_to(link, reliability, priority) {
                 #[cfg(feature = "fragment-pacing")]
@@ -1277,7 +1278,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
             Err(error) => return WholeFrame::Refused(error),
         };
         lease.advance(len);
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(wz_place_loss)]
         lease.carries(self.carried.get());
         let sent = self.route.emit(
             link,
