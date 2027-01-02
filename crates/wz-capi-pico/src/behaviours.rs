@@ -5,9 +5,11 @@
 //! `zext/behaviours.h`): a config that asks for one it did not name is refused by that behaviour's
 //! name before anything is bound, dialled or joined.
 //!
-//! The set of names is closed: what no name covers belongs to every session. A behaviour is asked
-//! for by what the open would run, judged here, or by a call on the session, which that call
-//! refuses ([`withheld`]).
+//! What no name covers belongs to every session. A name added later covers only what the release
+//! that adds it adds, and neither a default nor a profile there was takes on what a name covers,
+//! so a program built before is refused nothing new (`zext/behaviours.h` states the rule). A behaviour is asked for by what the
+//! open would run, judged here, or by a call on the session, which that call refuses
+//! ([`withheld`]).
 //!
 //! This is the refusal alone. Each behaviour is answered by a function of its own and holds nothing
 //! but its number, so no table here refers to code; the code of a behaviour left unnamed is linked
@@ -30,7 +32,7 @@ use crate::open_declared::{forgo_open, zext_open, zext_open_options_t};
     feature = "publication-fallback"
 ))]
 use crate::pubsub::z_loaned_publisher_t;
-use crate::result::{ZResult, ZEXT_ERR_BEHAVIOUR_UNNAMED, Z_EINVAL, Z_ERR_NULL, Z_OK};
+use crate::result::{ZResult, ZEXT_ERR_BEHAVIOUR_UNNAMED, Z_EINVAL, Z_ERR_NULL};
 use crate::session::{
     group_opened, listened_link, names_no_link, open_config, open_flag, session_handle,
     z_loaned_session_t, z_open_options_t, z_owned_session_t,
@@ -740,6 +742,7 @@ mod tests {
     use crate::config::{
         z_config_default, z_config_loan_mut, z_config_move, zp_config_insert, Z_CONFIG_MODE_KEY,
     };
+    use crate::result::Z_OK;
     use std::ffi::CString;
 
     fn config(entries: &[(u8, &str)]) -> z_owned_config_t {
@@ -1124,6 +1127,65 @@ mod tests {
         }
     }
 
+    /// What a config that states its mode and at most one endpoint asks for: the defaults of the
+    /// build among it. A release that puts by default anything more under a name refuses a program
+    /// built before it (`zext/behaviours.h`, the names and what they cover).
+    #[cfg(all(feature = "peer", feature = "config-policy", feature = "link-tcp"))]
+    #[test]
+    fn a_default_asks_for_these_behaviours_and_no_other() {
+        let asked = |pairs: &[(u8, &str)]| -> Vec<&CStr> {
+            let asked = asked_of(config(pairs), None);
+            asked
+                .0
+                .iter()
+                .zip(NAMES)
+                .enumerate()
+                .filter(|(number, (by, _))| by.is_some() && BUILT & (1 << number) != 0)
+                .map(|(_, (_, name))| name)
+                .collect()
+        };
+        let expected = |names: &[(&'static CStr, bool)]| -> Vec<&CStr> {
+            let lease = cfg!(feature = "lease-beside-read");
+            let gossip = cfg!(feature = "gossip");
+            let scouting = cfg!(any(feature = "scout", feature = "scout-mcu"));
+            [
+                (c"dial-tcp", false),
+                (c"listen-tcp", false),
+                (c"concurrent-reads", lease),
+                (c"gossip", gossip),
+                (c"scouting", scouting),
+            ]
+            .into_iter()
+            .filter_map(|(name, by_default)| {
+                names
+                    .iter()
+                    .find(|(stated, _)| *stated == name)
+                    .is_some_and(|(_, on)| *on || by_default)
+                    .then_some(name)
+            })
+            .collect()
+        };
+        assert_eq!(
+            asked(&[(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:1")]),
+            expected(&[(c"dial-tcp", true), (c"concurrent-reads", false)])
+        );
+        assert_eq!(
+            asked(&[
+                (Z_CONFIG_MODE_KEY, "peer"),
+                (Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:1")
+            ]),
+            expected(&[
+                (c"listen-tcp", true),
+                (c"concurrent-reads", false),
+                (c"gossip", false)
+            ])
+        );
+        assert_eq!(
+            asked(&[]),
+            expected(&[(c"concurrent-reads", false), (c"scouting", false)])
+        );
+    }
+
     /// Every behaviour of the library but `without`, as a program would name them.
     fn all_but(without: Option<usize>) -> Vec<*const zext_behaviour_t> {
         static EVERY: std::sync::OnceLock<Vec<zext_behaviour_t>> = std::sync::OnceLock::new();
@@ -1296,6 +1358,8 @@ mod tests {
         names
     }
 
+    /// A function stays on the list it is on: a name added later takes none of these.
+    ///
     /// Every wz function that takes a session is classified: one more is refused here until it is
     /// said to ask for a behaviour or to belong to every session. Turned red by a function a
     /// header declares and neither list names, or a listed name no header declares.
@@ -1364,7 +1428,7 @@ mod tests {
         initial-final-every-peer-link initial-push-interest-id initial-push-remote
         link-refusal establishment-failure link-activation endpoint-pair-rule
         known-peer-mismatch group-join-rule peer-asks-peers-entities
-        peer-ends-asks-on-peers keep-alive-pace
+        peer-ends-asks-on-peers keep-alive-pace token-end-on-link-loss
     ";
 
     /// Every policy of the library is classified: one more is refused here until it is said to ask
