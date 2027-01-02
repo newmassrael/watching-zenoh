@@ -3766,13 +3766,14 @@ mod stalled_link {
         });
     }
 
-    /// A told subscriber retracted and its key declared again while the link has no room are told in the order they were made: the
-    /// retraction of the old id first, then the declaration under a new id, as the face is owed
-    /// every retraction before any declaration. CONTROL: the first subscriber was told while the
-    /// link had room. Turned red by a declaration written ahead of a retraction owed before it,
-    /// and by a redeclaration that reuses the retracted id.
+    /// A told subscriber retracted and its key declared again while the link has no room are told
+    /// the declaration under a new id first, then the retraction of the old one, so the peer holds
+    /// a subscriber of the key throughout (`SessionTables::replacement_owed`). CONTROL: the first
+    /// subscriber was told while the link had room. Turned red by a retraction written ahead of
+    /// the declaration that stands in its place, and by a redeclaration that reuses the retracted
+    /// id.
     #[test]
-    fn a_retraction_and_a_redeclaration_made_with_no_room_are_told_retraction_first() {
+    fn a_retraction_and_a_redeclaration_made_with_no_room_are_told_declaration_first() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
@@ -3803,9 +3804,9 @@ mod stalled_link {
             assert!(
                 matches!(
                     told.as_slice(),
-                    [(false, gone), (true, again)] if *gone == first_id && *again != first_id
+                    [(true, again), (false, gone)] if *gone == first_id && *again != first_id
                 ),
-                "the old id's retraction is told, then the new id's declaration: {told:?} \
+                "the new id's declaration is told, then the old id's retraction: {told:?} \
                  (seed {seed:#x})"
             );
             assert!(open, "the session is kept (seed {seed:#x})");
