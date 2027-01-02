@@ -1,0 +1,8 @@
+title = "what runs once an answer is over, reached by the table its keeping door states"
+design = "docs/size/steps/stated-planes.md"
+section = "2"
+status = "withdrawn"
+families = ["advanced"]
+cases = ["*"]
+owner = "size-030"
+reason = "the table takes a word of the session that no field of the behaviour pays for: an x86-64 session of the pico ABI grows 8 B (2416 to 2424 with threads, 1976 to 1984 without), and RAM may not grow (section 2)"
