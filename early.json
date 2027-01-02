@@ -1,0 +1,16 @@
+{
+  "target": "c4590d807c14102a7e1df86946fe710f9f7ba419",
+  "items": {
+    "5377": {
+      "commit": "781d5d64546e8f25a9878dda20237c7e04609080",
+      "on": "c4590d807c14102a7e1df86946fe710f9f7ba419",
+      "clean_on": "c4590d807c14102a7e1df86946fe710f9f7ba419",
+      "state": "clean",
+      "alone": {
+        "state": "unjudged",
+        "on": "c4590d807c14102a7e1df86946fe710f9f7ba419",
+        "why": "the running candidate holds it"
+      }
+    }
+  }
+}
