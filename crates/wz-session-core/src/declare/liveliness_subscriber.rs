@@ -797,13 +797,15 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
     }
 
     /// Whether a token the peer holds, and was not told gone with its member, is on a key that meets
-    /// `keyexpr`.
+    /// `keyexpr`: of a group's, one whose member, by its tag, `is_member` still, as those of one that
+    /// went are let go of one at a time.
     #[cfg(feature = "storage-profile")]
     #[cold]
-    pub fn stand_on(self, keyexpr: &str) -> bool {
+    pub fn stand_on(self, keyexpr: &str, is_member: &dyn Fn(u64) -> bool) -> bool {
         let (table, keys) = self.parts();
-        table.tokens(keys).into_entries().any(|(_, row)| {
+        table.tokens(keys).into_entries().any(|(id, row)| {
             !row.said.is_gone()
+                && crate::wire_id::entity_member(id).is_none_or(is_member)
                 && crate::keyexpr_match::keyexpr_intersects(row.keyexpr.as_ref(), keyexpr)
         })
     }

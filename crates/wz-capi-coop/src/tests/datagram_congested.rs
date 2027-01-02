@@ -796,6 +796,90 @@ fn a_declaration_its_host_refuses_is_taken_and_heard_or_refused_and_never_heard(
     }
 }
 
+/// A subscriber of the tokens whose host refuses the datagram of its key, or the one of its ask, leaves
+/// nothing: its callback is let go of with the answer, its key is held by no row, and its peer is left
+/// holding neither. It hands its history between the two, so its key goes before it asks.
+///
+/// Turned red by a refusal of the key that takes back the key's row in place of the subscriber's, or
+/// that ends an ask held back for the history as one the peer was sent (`Declarations::not_told`).
+#[cfg(all(
+    feature = "declare",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "liveliness",
+    any(
+        all(
+            any(feature = "threads", feature = "link-facts"),
+            feature = "udp-listen"
+        ),
+        all(feature = "declaration-refusal-excludes", not(wz_told_at_once))
+    )
+))]
+#[test]
+fn a_subscriber_of_tokens_its_host_refuses_leaves_no_row_and_no_key() {
+    use std::sync::Arc;
+    use wz_capi_port::{ListenerAsk, LivelinessSink, OwnPrefix};
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    use wz_session_core::link_restriction::EntityLinks;
+    use wz_session_core::session_tables::own_key::RowAsk;
+    const KEY: &str = "demo/declared/alive";
+    // Which of its datagrams is refused, the key's, the ask's or none, and how often its key is heard.
+    for (refused, keys) in [(Some(0), 0), (Some(1), 1), (None, 1)] {
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (router, client) = opened(&sim);
+        router.send(super::Command::DeclareToken(9, KEY));
+        sim.rest(&client);
+        let heard = || {
+            router.seen(|seen| {
+                (
+                    seen.keyexprs.len(),
+                    seen.undeclared_keyexprs.len(),
+                    seen.interests,
+                )
+            })
+        };
+        let before = heard();
+        if let Some(nth) = refused {
+            sim.refuse_datagrams_of(SESSION_HOST, 0, (nth, 1), libc::ECONNREFUSED);
+        }
+        let held = Arc::new(());
+        let callback = Arc::clone(&held);
+        let sink = LivelinessSink::shared(move |_: LivelinessSample<'_>| {
+            let _ = &callback;
+        });
+        let answer = client.declare_row(
+            KEY,
+            super::own_key(OwnPrefix::Whole, None),
+            EntityLinks::ANY,
+            RowAsk::Listener(&mut Some(ListenerAsk::liveliness_subscriber(true, sink))),
+        );
+        let stands = refused.is_none();
+        assert_eq!(answer.is_ok(), stands, "{refused:?}: answered");
+        // No datagram is longer: the host takes each from here on.
+        sim.refuse_datagrams_of(SESSION_HOST, usize::MAX, (0, 1), libc::ECONNREFUSED);
+        sim.rest(&client);
+        sim.spend_idle_waits();
+        sim.rest(&client);
+        assert_eq!(
+            (
+                Arc::strong_count(&held),
+                client.keyexpr_declarations().len()
+            ),
+            (1 + usize::from(stands), usize::from(stands)),
+            "{refused:?}: the callbacks held and the keys declared"
+        );
+        let after = heard();
+        assert_eq!(
+            (after.0 - before.0, after.1 - before.1, after.2 - before.2),
+            (keys, keys - usize::from(stands), usize::from(stands)),
+            "{refused:?}: the key heard, its end and the ask"
+        );
+        SessionDrive::close(&*client);
+    }
+}
+
 /// A declaration its link lost is heard by no one though another thread reads the session meanwhile, whose
 /// read writes what the faces are owed: in every order of the two threads what was answered as taken is heard
 /// once, what was refused never is, and nothing is retracted. CONTROL: some order refuses it. Turned red by a

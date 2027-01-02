@@ -47,13 +47,15 @@ fn becoming_hub(sim: &Sim) -> (HandedSession, SocketAddr) {
     answering_hub(sim, becoming_config())
 }
 
-/// A peer that runs no engine, up on the hub at `at`, which declares a subscriber on [`KEY`].
+/// A peer that runs no engine, up on the hub at `at`, which declares a subscriber on [`KEY`] and says that
+/// it told all: a node sends one that did not what it may still declare.
 fn peer_beside(sim: &Sim, hub: &IpEngine, at: SocketAddr) -> StandIn {
     let a = sim.tcp_stand_in_dialling_with(host(3), at, 0xb2, WhatAmI::Peer, CatchAll::Held);
     sim.turns_until("the hub to hold A", || {
         hub.faces_up() == 1 && a.established()
     });
     a.send(Command::DeclareSubscriber(1, KEY));
+    a.send(Command::FinishInitial);
     sim.turns_to_rest();
     a
 }

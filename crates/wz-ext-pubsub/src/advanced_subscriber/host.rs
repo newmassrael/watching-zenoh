@@ -2811,12 +2811,18 @@ unsafe fn ahead_of_its_token<E: SubscriberHost>(
         })
     };
     // Of the node that sent the sample, where it says so: what lies behind another is told by that.
-    let teller = view.stated_sender();
+    // By the sample, as of its reading: what its node says since came behind it.
     let tells = || {
-        let node = teller.as_ref().map_or(source.node(), SessionZid::as_slice);
+        let untold = view.stated_untold_link();
         unasked
-            || (teller.is_none() || view.stated_untold_link() != 0)
-                && engine.may_declare(node, links)
+            || match view.stated_sender() {
+                None => engine.may_declare(source.node(), links),
+                Some(_) => {
+                    untold != 0
+                        && (view.stated_until_it_ends()
+                            || wz_capi_port::came_after(untold, links as u32))
+                }
+            }
     };
     let beside = node_beside(&source, &sample);
     if beside.is_some() && tells() {

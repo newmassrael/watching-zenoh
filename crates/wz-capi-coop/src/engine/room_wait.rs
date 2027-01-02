@@ -170,7 +170,7 @@ impl Unsettled {
         feature = "push",
         wz_send_waits,
         wz_counts_refused,
-        not(wz_face_places)
+        not(any(wz_face_places, wz_dial_alone))
     ))]
     pub(super) fn insert(&mut self, at: usize) {
         self.0.insert(at);
@@ -181,7 +181,7 @@ impl Unsettled {
         feature = "push",
         wz_send_waits,
         wz_counts_refused,
-        not(wz_face_places)
+        not(any(wz_face_places, wz_dial_alone))
     ))]
     pub(super) fn faces(&self) -> &DroppedOn {
         &self.0

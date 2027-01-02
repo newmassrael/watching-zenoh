@@ -783,10 +783,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !LINKS_ARE_OWED {
             return Some(owing);
         }
-        #[cfg(any(wz_reads_on, wz_keeps_between))]
-        let _turn = self.look_turn()?;
-        #[cfg(all(wz_one_lock, not(any(wz_reads_on, wz_keeps_between))))]
-        let _core = self.lock_called();
+        let _turn = self.look_before_place()?;
         for (_, face) in self.owed_rows() {
             let mut held = match wz_runtime_coop::faces::hold_written(face, false) {
                 Lend::Lent(held) => held,
@@ -1007,7 +1004,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let links = &mut core.engine.transport.links;
                         links.retire_lost(messages.into());
                         core.leave_behind(wz_session_core::link::NeverLeft {
-                            messages: messages.into(),
+                            messages,
                             ..Default::default()
                         });
                         continue;

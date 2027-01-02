@@ -1168,7 +1168,7 @@ fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() 
 /// for no more waits meanwhile however long it is full, and the frame leaves once, as the room comes.
 /// The CONTROL is the put, held and not sent. Turned red by a held frame whose read looks at the
 /// socket again each millisecond (`StreamFlow::paced_due_us`, `GroupPump::due_us`).
-#[cfg(all(feature = "multicast-send-hold", wz_held_waits))]
+#[cfg(all(feature = "multicast-send-hold", wz_rooms_named))]
 #[test]
 fn a_held_frame_waits_for_the_groups_room_and_not_for_the_clock() {
     /// The waits of the room that came, and one in each bound of a read's wait of the time it is full.
@@ -1209,7 +1209,7 @@ fn a_held_frame_waits_for_the_groups_room_and_not_for_the_clock() {
 /// held frame first and leaves behind it: it asks for no more waits however long the socket is full.
 /// The CONTROLs are the first put, held and not sent, and both on the group after. Turned red by a put
 /// whose wait names no room of a group that holds (`Session::names_group`).
-#[cfg(all(feature = "multicast-send-hold", wz_held_waits))]
+#[cfg(all(feature = "multicast-send-hold", wz_rooms_named))]
 #[test]
 fn a_put_behind_a_held_frame_waits_for_the_groups_room_and_not_for_the_clock() {
     /// A few for the room that came and for the turn of the put.
@@ -2290,8 +2290,9 @@ fn a_declaration_the_full_socket_refused_marks_the_groups_row_due_at_once() {
 
 /// Under the policy on, a step of the group's session made while the row's send place is held reads
 /// nothing of the frame the link keeps, which that holder may be moving: the row is left due on the
-/// group's tick. The holder's own thread makes the step, which tries the place and waits for none. CONTROL: the step after the hold reads the frame's own due, the link's
-/// tick away. Turned red by a walk's tail that reads the due of the frame kept with the place not
+/// group's tick. The holder's own thread makes the step, which tries the place and waits for none. CONTROL:
+/// the step after the hold finds the frame waiting for the group's room and for no time, and it leaves as
+/// that comes. Turned red by a walk's tail that reads the due of the frame kept with the place not
 /// held (`Session::group_kept_due`), or by one that leaves the frame out where it is held.
 #[cfg(all(
     feature = "multicast-send-hold",
@@ -2322,42 +2323,14 @@ fn a_step_beside_a_holder_of_the_groups_place_reads_no_due_of_the_frame_kept() {
         SessionDrive::read(engine, false).expect("the session reads");
         let own = left_us();
         assert!(
-            (1..tick_us).contains(&own),
-            "CONTROL: the frame's own due, {own} us on"
+            own > tick_us,
+            "CONTROL: the frame waits for no time, {own} us on"
         );
+        let held = sim.sent_to_group(GROUP_AT);
+        sim.drain_group(GROUP_AT);
+        read_until(&sim, engine, "the held frame", || {
+            sim.sent_to_group(GROUP_AT) > held
+        });
         SessionDrive::close(engine);
-    });
-}
-
-/// Under the policy on, over a stack whose waits name no room of the group's, a step of the group's
-/// session that offers its held frame to a socket still
-/// full leaves the group's row due on the group's tick, armed by the tail of the step's walk, not
-/// at the next beacon a minute away. CONTROL: the socket takes nothing before the read or at it.
-/// Turned red by a walk's tail that arms the row at the session's own due alone
-/// (`GroupPump::due_us` leaving the held frame out), or by one that arms nothing
-/// (`Session::group_step`).
-#[cfg(all(feature = "multicast-send-hold", not(wz_held_waits)))]
-#[test]
-fn a_step_that_leaves_its_frame_held_keeps_the_groups_row_due_on_its_tick() {
-    each_seed(|seed| {
-        let (sim, member) = open_holding(seed);
-        let row_due = || member.group_row_due_us().expect("the group's row");
-        let at_the_beacon = row_due();
-        sim.fill_group(GROUP_AT);
-        let sent = sim.sent_to_group(GROUP_AT);
-        put_with(&sim, &member, CongestionControl::Drop);
-        SessionDrive::read(&*member, false).expect("the session reads");
-        assert_eq!(
-            sim.sent_to_group(GROUP_AT),
-            sent,
-            "CONTROL: the socket takes nothing while it is full"
-        );
-        let after = row_due();
-        assert!(
-            after.saturating_add(30_000_000) < at_the_beacon,
-            "the row is due on the group's tick after the step, not at the beacon: {after} against \
-             {at_the_beacon}"
-        );
-        SessionDrive::close(&*member);
     });
 }

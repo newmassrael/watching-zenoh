@@ -3513,6 +3513,19 @@
 "wz-capi-coop:tests::group:::321a6a5d app-transport" = ""
 "wz-capi-coop:tests::group:::321a6a5d group" = ""
 "wz-capi-coop:tests::group:::321a6a5d wz-session-core/rx-lent-only" = ""
+"wz-capi-coop:tests::group:::3ce026a3" = "wz-capi-coop|hook|tests::group::|"
+"wz-capi-coop:tests::group:::3ce026a3 -default" = ""
+"wz-capi-coop:tests::group:::3ce026a3 app-transport" = ""
+"wz-capi-coop:tests::group:::3ce026a3 face-send-places" = ""
+"wz-capi-coop:tests::group:::3ce026a3 group" = ""
+"wz-capi-coop:tests::group:::3ce026a3 listen" = ""
+"wz-capi-coop:tests::group:::3ce026a3 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group:::3ce026a3 push" = ""
+"wz-capi-coop:tests::group:::3ce026a3 query" = ""
+"wz-capi-coop:tests::group:::3ce026a3 queryable" = ""
+"wz-capi-coop:tests::group:::3ce026a3 std" = ""
+"wz-capi-coop:tests::group:::3ce026a3 task-deadlines" = ""
+"wz-capi-coop:tests::group:::3ce026a3 threads" = ""
 "wz-capi-coop:tests::group:::3e3eb178" = "wz-capi-coop|hook|tests::group::|"
 "wz-capi-coop:tests::group:::3e3eb178 app-transport" = ""
 "wz-capi-coop:tests::group:::3e3eb178 group" = ""
@@ -4895,14 +4908,18 @@
 
 # A routing listener reads its link synced by the end of the peer's declarations its router read
 # (`router`), which the session handed it with the face, and the tokens told over it where its router
-# holds them, which an advanced subscriber (`advanced`) asks.
+# holds them, which an advanced subscriber (`advanced`) asks. That one holds a value its router read
+# ahead of the token of its publisher, whose sample names its link (`link-peer`), by the session's
+# timers (`ticker`).
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74" = "wz-capi-coop|hook|tests::link_facts::a_routing_listener_|"
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 advanced" = ""
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 link-facts" = ""
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 link-peer" = ""
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 listen" = ""
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 liveliness" = ""
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 query" = ""
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 router" = ""
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 ticker" = ""
 
 # A link lost before a turn of the declarations was made over it is not counted among those whose
 # peer was being told, in the pico C library's form, where the turn that marks it is the one that
@@ -6349,12 +6366,15 @@
 # one that joins a second group is refused by its row; a member's query reaches a client's
 # queryable through the node (`query`, `queryable`); a node that governs its group judges it by
 # the group's link (`access-acl-multicast`), and one asked what became of a put's sends refuses it
-# (`link-report`).
+# (`link-report`). Its advanced subscriber (`advanced`) asks a member that came back for what that
+# keeps, and finds the tokens of its members (`liveliness`).
 "wz-capi-coop:tests::router_group:::70a0d5ca" = "wz-capi-coop|hook|tests::router_group::|"
 "wz-capi-coop:tests::router_group:::70a0d5ca access-acl-multicast" = ""
+"wz-capi-coop:tests::router_group:::70a0d5ca advanced" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca app-transport" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca group" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca link-report" = ""
+"wz-capi-coop:tests::router_group:::70a0d5ca liveliness" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca query" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca queryable" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca router" = ""
@@ -6682,6 +6702,16 @@
 "wz-capi-coop:tests::send_lock::runs:::50e0aac3 queryable" = ""
 "wz-capi-coop:tests::send_lock::runs:::50e0aac3 std" = ""
 "wz-capi-coop:tests::send_lock::runs:::50e0aac3 threads" = ""
+
+# The same wait (the leg below) where the sends share a lock and end in their calls: a look at a link
+# takes that lock ahead of its place (`Session::look_before_place`).
+"wz-capi-coop:tests::send_wait:::76a2cb3a" = "wz-capi-coop|hook|tests::send_wait::|"
+"wz-capi-coop:tests::send_wait:::76a2cb3a -default" = ""
+"wz-capi-coop:tests::send_wait:::76a2cb3a listen" = ""
+"wz-capi-coop:tests::send_wait:::76a2cb3a push" = ""
+"wz-capi-coop:tests::send_wait:::76a2cb3a send-wait" = ""
+"wz-capi-coop:tests::send_wait:::76a2cb3a std" = ""
+"wz-capi-coop:tests::send_wait:::76a2cb3a threads" = ""
 
 # A wait until what a program had its session send was written (`send-wait`), whose link that keeps
 # what its stack did not take needs `listen`.
@@ -7377,6 +7407,19 @@
 "wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 listen" = ""
 "wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 lookup-walk" = ""
 "wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 scout-datagram" = ""
+"wz-capi-coop:tests::world_group:::3ce026a3" = "wz-capi-coop|hook|tests::world_group::|"
+"wz-capi-coop:tests::world_group:::3ce026a3 -default" = ""
+"wz-capi-coop:tests::world_group:::3ce026a3 app-transport" = ""
+"wz-capi-coop:tests::world_group:::3ce026a3 face-send-places" = ""
+"wz-capi-coop:tests::world_group:::3ce026a3 group" = ""
+"wz-capi-coop:tests::world_group:::3ce026a3 listen" = ""
+"wz-capi-coop:tests::world_group:::3ce026a3 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::world_group:::3ce026a3 push" = ""
+"wz-capi-coop:tests::world_group:::3ce026a3 query" = ""
+"wz-capi-coop:tests::world_group:::3ce026a3 queryable" = ""
+"wz-capi-coop:tests::world_group:::3ce026a3 std" = ""
+"wz-capi-coop:tests::world_group:::3ce026a3 task-deadlines" = ""
+"wz-capi-coop:tests::world_group:::3ce026a3 threads" = ""
 
 # The simulated world's groups in a build whose rules may govern one: a governed group is joined
 # again where another device took its interface's place, and its link is not laid again.
@@ -7386,6 +7429,16 @@
 "wz-capi-coop:tests::world_group:::526fd415 group-host" = ""
 "wz-capi-coop:tests::world_group:::526fd415 multicast-beside-unicast" = ""
 "wz-capi-coop:tests::world_group:::526fd415 udp-listen" = ""
+"wz-capi-coop:tests::world_group:::caa03af3" = "wz-capi-coop|hook|tests::world_group::|"
+"wz-capi-coop:tests::world_group:::caa03af3 -default" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 app-transport" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 group-key-form" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 push" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 query" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 queryable" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 std" = ""
+"wz-capi-coop:tests::world_group:::caa03af3 threads" = ""
 
 # And of a session that listens on nothing, whose one link stands beside its group: an advanced
 # subscriber knows it by the node it came as, and hears its answer with a member's still out.
@@ -14381,6 +14434,15 @@
 "wz-session-core:pubsub::placed_names:::f0d4e116 static-key-ids" = ""
 "wz-session-core:pubsub::placed_names:::f0d4e116 storage-profile" = ""
 
+# The Push a link keeps to know its repeats by lends its holder one bit (`sample-link-peer`): whether
+# the node that sent it had still to end its declarations.
+"wz-session-core:pubsub::repeated_push:::0375fc27" = "wz-session-core|hook|pubsub::repeated_push::|"
+"wz-session-core:pubsub::repeated_push:::0375fc27 codec-push" = ""
+"wz-session-core:pubsub::repeated_push:::0375fc27 pubsub-put" = ""
+"wz-session-core:pubsub::repeated_push:::0375fc27 rx-push" = ""
+"wz-session-core:pubsub::repeated_push:::0375fc27 sample-link-peer" = ""
+"wz-session-core:pubsub::repeated_push:::0375fc27 storage-profile" = ""
+
 # The three request slots a build may or may not honour (`query-target`, `query-timeout`,
 # `query-consolidation`): each test of `query_options::` asserts the slot read and carried in
 # this build and dropped in one without it, which the crate's wide row above builds (`query-get`
@@ -14711,6 +14773,18 @@
 "wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 transport-fragmentation" = ""
 "wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 transport-qos" = ""
 "wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 transport-tx-lend" = ""
+
+# The same cuts where the stop is written (`tx-fragment-credit`, a default) and what the link did
+# not carry is counted (`transport-stats`): a stop its link refuses is no drop beside its
+# message's.
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::2b1371a6" = "wz-session-core|hook|session_actions::bundle_tests::chain_cut_without_a_stop_fragment::|"
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::2b1371a6 codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::2b1371a6 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::2b1371a6 rx-push" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::2b1371a6 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::2b1371a6 transport-fragmentation" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::2b1371a6 transport-stats" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::2b1371a6 tx-lend-only" = ""
 
 # The send's behaviours beyond zenoh-pico's transport left out (`tx-expiry-run`,
 # `tx-fragment-credit`, `tx-held-wait`, each a default of the crate), as the zenoh-pico preset

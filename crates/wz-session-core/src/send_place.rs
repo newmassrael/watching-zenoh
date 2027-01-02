@@ -489,9 +489,9 @@ pub trait PlaceWire {
     }
 
     /// The batch the place offers next carries `carried`: what losing it loses, for a holder whose
-    /// link answers a batch sent before its wire took it, and may drop it unwritten. The default is
-    /// a link that is told of none.
-    #[cfg(feature = "link-loss-count")]
+    /// link answers a batch sent before its wire took it, and may drop it unwritten, or that charges
+    /// the messages of a batch its link refused. The default is a link that is told of none.
+    #[cfg(wz_place_loss)]
     fn carries(&self, carried: crate::link::Carried) {
         let _ = carried;
     }
@@ -1300,7 +1300,6 @@ impl ChainLoss {
     /// A fragment of the chain being sent was lost, which loses its message.
     const LOST: u8 = 1 << 2;
     /// The fragment the batch is begins its chain.
-    #[cfg(feature = "link-loss-count")]
     const FIRST: u8 = 1 << 3;
 
     /// The batch is a fragment, its chain's first where `first` says so, followed by more where
@@ -1313,12 +1312,9 @@ impl ChainLoss {
     fn is_fragment(&mut self, first: bool, more: bool) {
         let more = if more { Self::MORE } else { 0 };
         self.0 = self.0 & Self::LOST | Self::FRAGMENT | more;
-        #[cfg(feature = "link-loss-count")]
         if first {
             self.0 |= Self::FIRST;
         }
-        #[cfg(not(feature = "link-loss-count"))]
-        let _ = first;
     }
 
     /// The batch is no fragment from here on: `Some(more)` where it was one, and whether
@@ -1414,7 +1410,6 @@ impl BatchLoss {
     /// What a link loses that answers the batch sent, a frame holding `messages` or a fragment of a
     /// chain at `priority`, and drops it unwritten: the message of a chain with its last fragment,
     /// unless it lost one before, which is counted as that one leaves.
-    #[cfg(feature = "link-loss-count")]
     fn carries(self, messages: u32, priority: Priority) -> crate::link::Carried {
         use crate::link::{Carried, ChainPlace};
         let chain = self.chain.0;
@@ -2241,7 +2236,7 @@ impl PlaceState {
     /// Tell `wire` what the batch it is offered next carries ([`PlaceWire::carries`]).
     // Out of line: read in the send's own body, what the loss of the batch is settled by is kept
     // across the send in its frame.
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     #[inline(never)]
     fn tell_carried<W: PlaceWire + ?Sized>(&self, wire: &W) {
         wire.carries(self.loss.carries(self.messages, self.lane.priority));
@@ -2258,7 +2253,7 @@ impl PlaceState {
         #[cfg(not(any(feature = "transport-batching", wz_place_keeps)))]
         let _ = keeps;
         // Ahead of the lane, which the frame would keep across the call.
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(wz_place_loss)]
         self.tell_carried(io.wire);
         let lane = self.lane;
         #[cfg(feature = "transport-compression")]
@@ -3276,7 +3271,7 @@ impl PlaceState {
             sn: io.sns.next(lane.priority, lane.reliable),
         };
         let want = self.batch(io);
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(wz_place_loss)]
         {
             let carried = crate::link::Carried::messages(rides.messages());
             #[cfg(feature = "link-loss-detail")]
@@ -9460,7 +9455,7 @@ mod tests {
     /// the chain lost one before it, and a frame that holds no message, a chain's stop, is none. Turned
     /// red by a first fragment told as one behind another, which the end of a cut chain is known by, or
     /// by a last one told as its message where the place counts that lost.
-    #[cfg(all(feature = "link-loss-count", feature = "transport-fragmentation"))]
+    #[cfg(all(wz_place_loss, feature = "transport-fragmentation"))]
     #[test]
     fn a_link_is_told_where_each_fragment_stands_in_its_chain() {
         use crate::link::{Carried, ChainPlace};

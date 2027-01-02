@@ -2373,12 +2373,17 @@ fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
     let network = Arc::new(Network::default());
     // The member's beacon is due every 100 ms (`member_config`).
     let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
-    SessionDrive::start_read_task(&*member).expect("the read task starts");
-    until("the beacon of the open", || network.beacons_of(1) >= 1);
+    assert!(
+        network.beacons_of(1) >= 1,
+        "CONTROL: the open's beacon left"
+    );
     let held_at = member
         .holding_the_group_place(|| {
             let beacons = network.beacons_of(1);
             let waits = member.takes.group_step_waits.load(Ordering::Relaxed);
+            // Begun here, as a step is counted ahead of its wait for the place: one that came
+            // between the hold and the count above would wait there counted already.
+            SessionDrive::start_read_task(&*member).expect("the read task starts");
             // The witness that a beacon fell due: the read's step at the due waits for the place.
             until("the read to wait for the group's place at its due", || {
                 member.takes.group_step_waits.load(Ordering::Relaxed) > waits
@@ -2395,6 +2400,70 @@ fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
         network.beacons_of(1) > held_at
     });
     SessionDrive::close(&*member);
+}
+
+/// The ask a session makes of its group for what a node it heard declares, due while another send holds
+/// the group's place, is left to that send and made as the place is free, in a build that keeps no
+/// member's Interest as in one that does. The CONTROLs are that it leaves with no hold, and not under
+/// one. Turned red by a read that waits for the place to make it (`PlaceTake::Read`), and by an ask
+/// left that nothing takes again (`answer_awaited`). Run under each seed of `SEEDS`.
+#[cfg(all(wz_read_leaves, feature = "push", feature = "std"))]
+#[test]
+fn an_ask_left_to_the_holder_of_the_groups_place_is_made_once_it_lets_go() {
+    use super::group_wire::{hand_in, walk_datagram};
+    use wz_session_core::frame_encode::encode_frame_with_push;
+    use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core::push_build::build_push_literal;
+
+    const NODE: u8 = 9;
+
+    each_seed(|seed| {
+        for held in [false, true] {
+            let case = format!("held {held} (seed {seed:#x})");
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            turns.for_ms(3_000);
+            let since = network.datagrams.lock().unwrap().len();
+            let asks = || {
+                let mut asks = 0;
+                for (from, datagram) in &network.datagrams.lock().unwrap()[since..] {
+                    if *from == 1 {
+                        walk_datagram(datagram, |message| {
+                            asks +=
+                                usize::from(matches!(message, Some(NetworkMessage::Interest(_))));
+                        });
+                    }
+                }
+                asks
+            };
+            let meets = || {
+                // Of no member yet, so what it declared is asked for.
+                let put = build_push_literal("demo/unmet", b"v").expect("a put");
+                let frame = encode_frame_with_push(0, put, true);
+                for _ in 0..120 {
+                    hand_in(&network, 1, NODE, &frame);
+                    turns.for_ms(100);
+                }
+            };
+            if held {
+                let under = session.holding_the_group_place(|| {
+                    // A turn that waited for the place would wait for this thread: the bar tells it so.
+                    let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
+                    meets();
+                    asks()
+                });
+                assert_eq!(under, Some(0), "CONTROL: none under the hold, {case}");
+                turns.for_ms(1);
+            } else {
+                meets();
+            }
+            assert_ne!(asks(), 0, "{case}");
+            SessionDrive::close(&*session);
+        }
+    });
 }
 
 /// A run of a group's step's reads lets the session's lock go while it waits in the group's
@@ -2819,11 +2888,13 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
     // No JOIN falls due while the test runs: the step that finds the link lost waits for the
     // place at its look alone, where a step that owes the group a send waits for it ahead of that.
     let member = quiet_member(&network);
-    SessionDrive::start_read_task(&*member).expect("the read task starts");
     member
         .holding_the_group_place(|| {
             let looks = member.takes.group_looks.load(Ordering::Relaxed);
             network.cut(1);
+            // Begun here, as a look is counted ahead of its wait for the place: one that came
+            // between the hold and the count above would wait there counted already.
+            SessionDrive::start_read_task(&*member).expect("the read task starts");
             until("the read to wait for the group's place at the end", || {
                 member.takes.group_looks.load(Ordering::Relaxed) > looks
             });
@@ -6245,6 +6316,75 @@ mod alive {
             .expect("the engine has liveliness")
             .id;
         (id, heard)
+    }
+
+    /// A token of a member stands at another until it is taken back, whether or not others of the member
+    /// do, and none stands from the moment the first is told gone as the member leaves, by its Close or by
+    /// its lease: what is asked as one goes is whether the member may still be reached. Turned red by a walk
+    /// of the faces alone, which a group's row holds none of (`Session::token_stands`), and by a member
+    /// that leaves with its tokens let go of one by one as each is told.
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[test]
+    fn a_members_tokens_stand_until_taken_back_or_until_it_leaves() {
+        use wz_capi_port::{EngineHolder, SessionApi};
+        const TOKENS: [&str; 3] = ["demo/alive/one", "demo/alive/two", "demo/alive/three"];
+        for closes in [true, false] {
+            each_seed(|seed| {
+                let case = format!("closes {closes}, seed {seed:#x}");
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let joins = |id| {
+                    turns
+                        .open(&network, id, member_config(id, GROUP))
+                        .expect("the member joins")
+                };
+                let (first, second) = (joins(1), joins(2));
+                members_know_each_other(&turns, &first, &second);
+                let stood: Arc<Mutex<Vec<usize>>> = Arc::default();
+                let (into, session) = (stood.clone(), EngineHolder::downgrade(&second));
+                let stand = |engine: &WorldMember| {
+                    let stands = |key: &&&str| SessionApi::token_stands(engine, key);
+                    TOKENS.iter().filter(stands).count()
+                };
+                let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                    if sample.kind == LivelinessSampleKind::Delete {
+                        let engine =
+                            <crate::EngineHold<WorldMember>>::upgrade(&session).expect("it stands");
+                        into.lock().unwrap().push(stand(&engine));
+                    }
+                });
+                second
+                    .declare_entity_on_wire(
+                        "demo/alive/**",
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::liveliness_subscriber(false, sink),
+                    )
+                    .expect("the engine has liveliness");
+                assert_eq!(stand(&second), 0, "CONTROL, {case}");
+                let tokens = TOKENS.map(|key| {
+                    let of = wz_capi_port::ListenerAsk::token(());
+                    first
+                        .declare_entity_on_wire(key, WireKey::literal(), None, of)
+                        .expect("the engine has liveliness")
+                        .id
+                });
+                turns.for_ms(200);
+                assert_eq!(stand(&second), 3, "{case}");
+                first.undeclare_entity(tokens[0]);
+                turns.for_ms(200);
+                assert_eq!(stand(&second), 2, "{case}: one taken back");
+                assert_eq!(*stood.lock().unwrap(), [2], "{case}: as it was told");
+                if closes {
+                    SessionDrive::close(&*first);
+                } else {
+                    network.unheard.lock().unwrap().push((1, 2));
+                }
+                turns.until("each token told gone", || stood.lock().unwrap().len() == 3);
+                assert_eq!(*stood.lock().unwrap(), [2, 0, 0], "{case}: as it leaves");
+                SessionDrive::close(&*second);
+            });
+        }
     }
 
     /// A token the first member declared while it was alone in the group, whose announcement no

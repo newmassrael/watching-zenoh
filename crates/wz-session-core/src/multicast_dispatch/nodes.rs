@@ -508,6 +508,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         Some(usize::from(seat.last.get()))
     }
 
+    /// Whether the node of the tag `sender` is a member now: not from the moment it went, by its Close
+    /// or its lease, ahead of the word of each line of its that goes with it.
+    pub fn is_member(&self, sender: u64) -> bool {
+        let seat = self.home_tagged(sender).and_then(|home| self.seat(home));
+        seat.is_some_and(|seat| seat.node.here())
+    }
+
     /// The node of the tag `sender` came, or began another life, as the last of the `nodes` the session came
     /// to reach ([`Self::met_at`]).
     pub fn meets(&self, sender: u64, nodes: u32) {

@@ -791,7 +791,7 @@ honoured, and the census pins move in the same commit.
   never left a peer node for a stock router's subscribers. 7b dropped it with the single-net
   forwarder, and 7c-1's frozen scenes could not see it, having no gateway in them; a probe
   test (a client's Put reaches a gateway that declared nothing) failed 0 against 1 before the
-  fix. The send is now one seam, `gateways_owed`: the data plane takes it in
+  fix. The send is now one seam, `owed_unsaid`: the data plane takes it in
   `self_publish_into_tier` for the node's own and its clients' Puts, and the query plane in
   `forward_request_to_gateways`, where a gateway has no queryable info and so joins All,
   AllComplete, and BestMatching when the peer hat's region has no complete queryable. A
@@ -918,7 +918,7 @@ now a hat of its own, chosen as the router and peer hats are: `hat_kind(North, C
 | New north face | repropagates interests, subscribers, queryables, tokens; no `DeclareFinal(0)` | the same, by the peer hat's replay | the same, by the face-based replay and `repropagate_brokered_interests` |
 | Declarations sent north | every declaration another hat holds, under an id of its own, withdrawn by that id | the same, numbered by `declaration_ids` for the flag | the same, numbered for the client hat |
 | Declarations from north | kept per face by the id the face gave | kept by the peer hat's id map | kept by the same map, asked for the client hat |
-| Data | to the face when it subscribed and the source is another region; a south source also when the face has not finalized its interest in the resource | the peer hat's face rule and gateway rule at node mode Peer | `face_based` and `gateways_owed` take the client hat |
+| Data | to the face when it subscribed and the source is another region; a south source also when the face has not finalized its interest in the resource, or is a north-bound peer that has not ended its initial declarations | the peer hat's face rule and gateway rule at node mode Peer | `face_based` and `owed_unsaid` take the client hat |
 | Queries | the twin of data; the face has no queryable info | the gateway asked from every peer-hat block, twice when a south peer region is a block too | asked from the north block alone |
 | Interests of the south | every one sent to the face under an id of its own; a current one held pending | brokered for clients and, with the flag, for south peers | brokered by `routes_interest_north` and `north_is_client` |
 | Interests of the node's session | the face, whatever its remote | the faces whose remote is a router | the faces of the client hat |

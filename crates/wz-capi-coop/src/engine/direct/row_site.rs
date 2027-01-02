@@ -84,6 +84,9 @@ pub(in crate::engine) enum Waiter {
     /// A read in a form that keeps nothing of what it owes a group: its places are held by no other
     /// thread, or its sends share a lock it takes first.
     ReadKeepsNone,
+    /// A group's read that answers a member's Interest in a build that keeps none (`interest-answer`
+    /// off): with the answer left, the member would be told no end of what it asked.
+    Answer,
 }
 
 impl<'h> PlaceKey<'h> {

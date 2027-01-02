@@ -1566,7 +1566,7 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
 // Out of line: a member met is never a record's path.
 #[cfg(all(
     feature = "group",
-    any(feature = "interest-answer", feature = "liveliness")
+    any(wz_read_leaves, feature = "interest-answer", feature = "liveliness")
 ))]
 #[inline(never)]
 fn answer_awaited<
@@ -2852,11 +2852,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return true;
         };
         self.name_whole(record, &mut message);
+        let sender = source.map(|zid| wz_session_core::sink::LinkPeer::member(zid, 0));
+        // The router knows no lives of members: the group's row does, read while it is held.
+        #[cfg(wz_members_told)]
+        let sender = {
+            let (at, number) = (self.records.face.at(), record.sender());
+            let mut teller = None;
+            self.under_hold(|core| {
+                let nodes = core.engine.get_room.nodes_came();
+                teller =
+                    super::group_at(&core.faces, at).and_then(|group| group.teller(number, nodes));
+            });
+            teller.or(sender)
+        };
         #[cfg(feature = "threads")]
         self.let_go();
         match &message {
             wz_session_core::network_message::NetworkMessage::Push(push) => router
-                .route_mcast_ingress(record.priority(), record.reliable(), push, source.as_ref()),
+                .route_mcast_ingress(record.priority(), record.reliable(), push, sender.as_ref()),
             wz_session_core::network_message::NetworkMessage::Request(request) => {
                 router.route_mcast_ingress_request(record.reliable(), request, source.as_ref())
             }
@@ -3305,7 +3318,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// Leave the answer of `record`, a member's Interest, to the next holder of the group's row's
     /// send place, which another has now, behind the JOIN it is owed where `joins`. Whether the ask
     /// may stand for this session's own is not read, which then makes its own.
-    #[cfg(wz_read_leaves)]
+    #[cfg(all(wz_read_leaves, feature = "interest-answer"))]
     #[cold]
     #[inline(never)]
     fn leave_answer(&self, record: &InPlaceRecord<'_, '_>, joins: bool) {
@@ -4170,7 +4183,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
         if !once {
-            let _lent = notes.read_row(
+            let _lent = notes.answer_row(
                 key,
                 super::group::LendTx::new(&mut |tx| {
                     if joins {
@@ -4188,7 +4201,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             );
             return false;
         }
-        let _lent = notes.read_row(
+        let _lent = notes.answer_row(
             key,
             super::group::LendTx::new(&mut |tx| {
                 if joins {
@@ -6802,7 +6815,7 @@ fn retire_laid<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: En
     (messages, bytes): (u32, u64),
 ) {
     core.leave_behind(wz_session_core::link::NeverLeft {
-        messages: messages.into(),
+        messages,
         bytes,
         ..Default::default()
     });
@@ -13201,6 +13214,8 @@ fn lend_group<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallb
         PlaceTake::Read => None,
         #[cfg(not(wz_read_leaves))]
         PlaceTake::Read => Some(Waiter::ReadKeepsNone),
+        #[cfg(not(feature = "interest-answer"))]
+        PlaceTake::Answer => Some(Waiter::Answer),
     };
     let lent = if let Some(who) = waits {
         (row.site.hold_send_under(key.waiting(who)))
@@ -13420,7 +13435,7 @@ fn let_go_join<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: En
         group.let_go_link();
     }
     // Named no more before the join's socket goes, as a wait asks it under this table's lock.
-    #[cfg(all(feature = "threads", wz_held_waits))]
+    #[cfg(feature = "threads")]
     state.engine.rooms.unname(face.at());
     face.drop_join(
         slot,
@@ -21912,9 +21927,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "interest-answer")]
         notes.answers_kept(tx, false);
-        #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
+        #[cfg(any(wz_read_leaves, feature = "interest-answer", feature = "liveliness"))]
         let yields = answer_awaited(session, notes, tx);
-        #[cfg(not(any(feature = "interest-answer", feature = "liveliness")))]
+        #[cfg(not(any(wz_read_leaves, feature = "interest-answer", feature = "liveliness")))]
         let yields = false;
         #[cfg(not(feature = "interest-answer"))]
         let _ = notes.answer_owed(tx, super::tables(&session.app));
@@ -31159,6 +31174,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_place_waits))]
         {
             Some(self.place_turn())
+        }
+    }
+
+    /// What a look at what a link holds or is owed takes before the link's send place, in every form:
+    /// what a send takes there. One made with that not held would have the send find the place held and
+    /// its link unwritten. `None` while a send holds it, which the look does not wait for.
+    #[inline(always)]
+    fn look_before_place(&self) -> Option<impl Sized + '_> {
+        #[cfg(any(wz_reads_on, wz_keeps_between))]
+        {
+            self.look_turn()
+        }
+        #[cfg(all(wz_send_lock, not(any(wz_reads_on, wz_keeps_between))))]
+        {
+            self.try_send_held()
+        }
+        #[cfg(all(wz_one_lock, not(any(wz_reads_on, wz_keeps_between))))]
+        {
+            Some(self.lock_called())
+        }
+        #[cfg(not(any(wz_reads_on, wz_keeps_between, wz_send_lock, wz_one_lock)))]
+        {
+            Some(())
         }
     }
 
