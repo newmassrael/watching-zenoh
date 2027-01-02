@@ -17456,7 +17456,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         }
         let now_ms = push.now_ms();
         let due = group.ask_due(now_ms);
-        if due.is_none() && !joins && !unmet {
+        // Or a member something was dropped of since it was asked, which brought the ask itself.
+        if due.is_none() && !joins && !unmet && !group.asks_keys_of_all() {
             return false;
         }
         let app = &mut self.app;

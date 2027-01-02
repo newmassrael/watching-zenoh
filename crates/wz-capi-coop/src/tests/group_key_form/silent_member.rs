@@ -690,7 +690,27 @@ fn a_token_by_a_number_on_a_key_no_wildcard_meets_is_read_as_it_is_first_said() 
 
 /// A member that ends a current ask for tokens that asks for more beside them, on a key or for the
 /// keys too, and answers no other, is heard by the numbers of the list where its first value is
-/// numbered past what its JOIN said, beside a session that declares no token listener.
+/// numbered past what its JOIN said, beside a session that declares no token listener and where the
+/// member says no second JOIN. Turned red by a value dropped that brings no ask
+/// Have `member` say a JOIN of an hour's lease, after what it has put so far: it says no other.
+fn joins_for_an_hour(world: &World, member: &mut Silent) {
+    let mut params = params(NODE);
+    params.lease_ms = 3_600_000;
+    let mut tx = MulticastTxConduits::new(mask_from_res(params.seq_num_res));
+    for (sent, reliable) in member.sent.into_iter().zip([true, false]) {
+        for _ in 0..sent {
+            tx.mint(wz_session_core::qos::Priority::DEFAULT, reliable);
+        }
+    }
+    let mut out = [0; JOIN_MAX_BYTES];
+    let len =
+        encode_join_saying(&params, &tx, &JoinSays::default(), &mut out).expect("the JOIN fits");
+    world.forget();
+    hand_in(&world.network, 1, NODE, &out[..len]);
+    member.met = true;
+}
+
+/// (`MulticastDispatcher::number_unread`).
 #[test]
 fn a_member_that_ends_only_asks_for_tokens_and_more_is_heard_by_the_list() {
     let red = Mutex::new(Vec::new());
@@ -707,20 +727,7 @@ fn a_member_that_ends_only_asks_for_tokens_and_more_is_heard_by_the_list() {
                 member.puts(0, Channel::Reliable, true);
                 world.turns.for_ms(90);
             }
-            let mut params = params(NODE);
-            params.lease_ms = 3_600_000;
-            let mut tx = MulticastTxConduits::new(mask_from_res(params.seq_num_res));
-            for (sent, reliable) in member.sent.into_iter().zip([true, false]) {
-                for _ in 0..sent {
-                    tx.mint(wz_session_core::qos::Priority::DEFAULT, reliable);
-                }
-            }
-            let mut out = [0; JOIN_MAX_BYTES];
-            let len = encode_join_saying(&params, &tx, &JoinSays::default(), &mut out)
-                .expect("the JOIN fits");
-            world.forget();
-            hand_in(&world.network, 1, NODE, &out[..len]);
-            member.met = true;
+            joins_for_an_hour(&world, &mut member);
             member.sent[0] += skip;
             for turn in 1..=250 {
                 member.puts(0, Channel::Reliable, true);
@@ -753,4 +760,35 @@ fn a_member_that_ends_only_asks_for_tokens_and_more_is_heard_by_the_list() {
     });
     let red = red.into_inner().unwrap();
     assert!(red.is_empty(), "{}", red.join("\n"));
+}
+
+/// A member that answers no ask is asked again while its values go on being dropped, each ask
+/// further from the one before up to a beat of the session's lease, and no closer from then on.
+/// Turned red by an ask made for each value dropped (`MulticastDispatcher::takes_ask`), or by asks
+/// that stop while values are still dropped (`MulticastDispatcher::number_unread`).
+#[test]
+fn a_silent_member_that_answers_no_ask_is_asked_no_closer_than_a_beat() {
+    each_seed(|seed| {
+        let world = World::new(seed);
+        let whole = GroupKeyForm::Whole;
+        let mut member = Silent::beside(&world, whole, false, Kind::Listed, 5_000);
+        joins_for_an_hour(&world, &mut member);
+        member.sent[0] += 1;
+        let mut asked = Vec::new();
+        for turn in 1..=250u32 {
+            member.puts(0, Channel::Reliable, true);
+            if asked_for(&world).iter().any(|ask| ask.tokens) {
+                asked.push(turn);
+            }
+            world.turns.for_ms(90);
+        }
+        // Turns are near 100 ms apart, and a beat of the lease is 1250 ms.
+        let settled: Vec<u32> = asked.iter().copied().filter(|turn| *turn > 40).collect();
+        let apart = settled.windows(2).map(|two| two[1] - two[0]).min();
+        assert!(
+            apart.is_some_and(|turns| turns >= 11) && asked.last() > Some(&225),
+            "asked for tokens at {asked:?} (seed {seed:#x})"
+        );
+        close(&[&member.session]);
+    });
 }
