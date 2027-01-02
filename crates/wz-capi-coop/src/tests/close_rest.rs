@@ -417,10 +417,17 @@ fn scene_a_a_close_behind_a_refused_put_waits_for_a_peer_that_speaks() {
         sim.bound_streams(WINDOW);
         router.freeze();
         if !steps {
-            // Inside the wait of the put that is refused, shortly before its end.
+            // Inside the wait of the put that is refused: shortly before its end where that is the
+            // put's whole wait. A send that waits in its call has its lease's share of it alone,
+            // which this world spends whole behind what runs beside it, so no time passes there.
+            let passes_ms = if cfg!(wz_in_place) {
+                0
+            } else {
+                PUT_MS - SPEAKS_EACH_MS
+            };
             let within = sim.clock();
             sim.beside_withheld_room(move || {
-                within.advance_ms(PUT_MS - SPEAKS_EACH_MS);
+                within.advance_ms(passes_ms);
                 speak_beside(STAND_IN_AT);
             });
         }
