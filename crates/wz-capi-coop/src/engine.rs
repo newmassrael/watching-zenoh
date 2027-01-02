@@ -11563,13 +11563,26 @@ fn link_told_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
 ) -> Option<wz_session_core::sink::LinkPeer> {
     let place = (core.faces.face(face.at())).filter(|place| place.id == face.id())?;
     let zid = FaceRec::facts(place).and_then(|facts| facts.peer)?;
+    Some(wz_session_core::sink::LinkPeer::over(
+        zid,
+        untold_link_of(core, place),
+    ))
+}
+
+/// `LinkPeer::untold_link` of the link of `face`, as the session holds it.
+#[cfg(all(wz_samples_say_peer, feature = "push"))]
+#[inline(always)]
+fn untold_link_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+    face: &FaceLocked<C, L, Abi>,
+) -> u32 {
     #[cfg(all(
         feature = "advanced",
         feature = "query",
         any(feature = "listen", feature = "group")
     ))]
-    let untold = if may_still_declare(core.engine.config.whatami, place, true) {
-        link_came(core, place)
+    let untold = if may_still_declare(core.engine.config.whatami, face, true) {
+        link_came(core, face)
     } else {
         0
     };
@@ -11578,8 +11591,11 @@ fn link_told_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
         feature = "query",
         any(feature = "listen", feature = "group")
     )))]
-    let untold = 0;
-    Some(wz_session_core::sink::LinkPeer::over(zid, untold))
+    let untold = {
+        let _ = (core, face);
+        0
+    };
+    untold
 }
 
 /// The pool of the links' receive buffers as a read asks it, off the session's lock, which buffer a
@@ -14892,7 +14908,8 @@ fn told_whole<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallb
 
 /// Whether the peer of `face`, a link of a session that is `whatami`, may still tell what it declared as
 /// the link came up: a peer as the session is, until it says that it told all. A client of the session and
-/// a peer the session is a client of may never say so, and are waited for where `came_since`.
+/// a peer of one that is none, a client's or a router's, may never say so, and are waited for where
+/// `came_since`.
 #[cfg(all(
     feature = "advanced",
     feature = "query",
@@ -14907,7 +14924,7 @@ fn may_still_declare<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engi
         facts.meets_as_peers()
             || came_since
                 && (facts.asked.is_client_south()
-                    || whatami == WhatAmI::Client && facts.whatami == Some(WhatAmI::Peer.to_wire()))
+                    || whatami != WhatAmI::Peer && facts.whatami == Some(WhatAmI::Peer.to_wire()))
     }) && !ended_its_declarations(face)
 }
 
@@ -36459,6 +36476,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = (owner, node, names_node);
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let _ = since;
+        // The gets its router routes owe the router's leg alone, which ends as every node they went to
+        // ended its own: an answer of one face is known whole once all are.
+        #[cfg(feature = "router")]
+        if heard == Some(FaceHeard::Whole) && self.router().is_some() {
+            let routed = tables_mut(&mut core.app);
+            heard = Some(routed.heard_of_face(owner, registry::ROUTER_PLACE, LINK));
+        }
         if since.is_none() {
             // What this session answers itself crosses no link that loses it.
             let own = names_node(self.zid.as_slice_apart(), node);
@@ -36487,7 +36511,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's [`SessionApi::may_declare`], read of the links that reach `node`, and where none does of
     /// each: the peer of one did not end its initial declarations ([`ended_its_declarations`]), a peer's
     /// whose session is one too, or, of a link that came up since, a client's of this session or a peer's
-    /// this session is a client of, neither of which may ever end them; or `node` is a member of a group that
+    /// of a session that is none, neither of which may ever end them; or `node` is a member of a group that
     /// came since. A member tells the group each declaration once and never says it told all, so
     /// one that was not heard is not told again.
     #[cfg(all(
@@ -36498,6 +36522,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     pub(crate) fn may_declare(&self, node: &[u8], since: u64) -> bool {
+        #[cfg(feature = "router")]
+        let told = self.told_all_to_the_router();
         self.live().is_some_and(|held| {
             let engine = &held.0.engine;
             let moved = engine.transport.links.generation() << 32 != since & !u64::from(u32::MAX);
@@ -36513,13 +36539,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             use wz_session_core::peer_target::names_node;
             let (mut linked, mut other) = (false, false);
-            for (_, face) in held.0.faces.placed() {
+            for (at, face) in held.0.faces.placed() {
                 let Some(facts) = FaceRec::facts(face).filter(|_| FaceRec::up_wire(face).is_some())
                 else {
                     continue;
                 };
                 let reaches =
                     (facts.peer.as_ref()).is_some_and(|peer| names_node(node, peer.as_slice()));
+                #[cfg(feature = "router")]
+                if told.contains(at) {
+                    linked |= reaches;
+                    continue;
+                }
+                #[cfg(not(feature = "router"))]
+                let _ = at;
                 if may_still_declare(engine.config.whatami, face, reaches && moved) {
                     if reaches {
                         return true;

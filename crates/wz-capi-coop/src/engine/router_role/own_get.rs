@@ -129,6 +129,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             goes: None,
             make: Some(&make),
             apart: true,
+            // A subscriber's column asks for what a node's cache kept, which one that never says it told
+            // all may not have declared yet (`leave_out_the_silent`).
+            unsaid: query.owner.is_some_and(|owner| owner.asks_again()),
         };
         let sends = self.router().zip(request);
         #[cfg(feature = "transport-shm")]

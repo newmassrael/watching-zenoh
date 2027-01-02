@@ -462,7 +462,7 @@ use wz_session_core::few::Few;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::region_partition::{region_of, RemoteFacts, SouthPartition};
 use wz_session_core::routed_push::RoutedPush;
-use wz_session_core::sink::SampleRef;
+use wz_session_core::sink::{LinkPeer, SampleRef};
 // R2393 — the host-subscriber dispatch's sample types, the same ones the peer
 // plane's `dispatch_local_subscribers` builds from.
 use wz_session_core::sample::Sample;
@@ -2370,14 +2370,41 @@ struct QueryCrossing {
 #[derive(Clone, Copy)]
 struct GroupMember {
     zid: Option<Zid>,
+    /// What a sample of a Push it sent says of it.
+    link: Option<LinkPeer>,
 }
 
 impl GroupMember {
     /// Name the member the multicast RX dispatch reported, if it is a valid zid.
     #[cfg(feature = "router-multicast-faces")]
-    fn from_wire(from: Option<&SessionZid>) -> Self {
+    fn from_wire(from: Option<LinkPeer>) -> Self {
         Self {
-            zid: from.and_then(|id| Zid::try_from(id.as_slice()).ok()),
+            zid: from.and_then(|of| Zid::try_from(of.zid.as_slice()).ok()),
+            link: from,
+        }
+    }
+}
+
+/// Who asked a Query that is routed, beside the face it came in on.
+#[derive(Clone, Copy)]
+enum QueryOf {
+    /// The far end of that face, or the node's own session.
+    Face,
+    /// A member of a multicast group.
+    #[cfg_attr(not(feature = "router-multicast-faces"), allow(dead_code))]
+    Group(GroupMember),
+    /// The node's own session, of each node that never said that it told all too
+    /// ([`OwnSends::unsaid`]).
+    SessionOfAll,
+}
+
+impl QueryOf {
+    /// The node's own session, asking as `unsaid` says.
+    fn session(unsaid: bool) -> Self {
+        if unsaid {
+            Self::SessionOfAll
+        } else {
+            Self::Face
         }
     }
 }
@@ -5450,6 +5477,7 @@ router_entry_points! { on_tables:
     fn ingested(&self) -> usize;
     fn initial_declares_pending(&self) -> usize;
     fn initial_declarations_owed(&self, id: FaceId) -> Option<bool>;
+    fn initial_declarations_ended(&self, id: FaceId) -> Option<bool>;
     fn list_told(&self, id: FaceId) -> bool;
     fn autoconnects_pending(&self) -> usize;
     fn data_seen(&self) -> usize;
@@ -5790,11 +5818,12 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// [`Self::get_own`], and [`Self::local_get`] with `own` `None`.
     fn ask(&self, request: &RequestOwned, own: Option<&OwnSends<'_, F>>) -> PublishSends {
         let node = own.and_then(|own| own.to);
+        let unsaid = own.is_some_and(|own| own.unsaid);
         let asked: Result<PublishSends, core::convert::Infallible> =
             self.asking(own, |on, calls| {
                 match node {
                     Some(node) => on.local_get_to(request, node),
-                    None => on.local_get(request, calls),
+                    None => on.local_get(request, unsaid, calls),
                 }
                 Ok(())
             });
@@ -5827,9 +5856,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         own: Option<&OwnSends<'_, F>>,
     ) -> Result<PublishSends, CodecError> {
         let node = own.and_then(|own| own.to);
+        let unsaid = own.is_some_and(|own| own.unsaid);
         self.asking(own, |on, calls| match node {
             Some(node) => on.local_get_to_shm(request, node, value, encoding),
-            None => on.local_get_shm(request, value, encoding, calls),
+            None => on.local_get_shm(request, value, encoding, unsaid, calls),
         })
     }
 
@@ -7089,6 +7119,29 @@ impl<
             && self.exchanges_initial_declarations(face.runtime.tier, &face.runtime.actions)
     }
 
+    /// The faces whose nodes never said that they told all they declare, beside `owed` and those `route`
+    /// names, as what they declared is asked of them already: a client, and a peer of a node that asks its
+    /// peers. A router, which tells a declaration where it is asked for it, is the gateway a query is owed to.
+    fn unsaid_beside(&self, owed: &[FaceId], route: &QueryRoute) -> Vec<FaceId> {
+        let hops: Vec<Zid> = (route.mesh.iter())
+            .flat_map(|leg| all_query_directions(leg))
+            .collect();
+        let client = |id: FaceId| {
+            route
+                .clients
+                .iter()
+                .any(|leg| leg.iter().any(|q| q.face == id))
+        };
+        let beside = self.tables.faces.iter().filter(|(id, face)| {
+            !face.facts.initial_final
+                && peer_whatami_routing(&face.runtime.actions) != WhatAmI::Router
+                && !owed.contains(id)
+                && !client(*id)
+                && !face.runtime.peer_zid.is_some_and(|zid| hops.contains(&zid))
+        });
+        beside.map(|(id, _)| id).collect()
+    }
+
     /// Whether face `id` owes this node the end of its initial declarations, as
     /// [`Self::initial_declares_pending`] counts it: a face of which the node expects none owes
     /// none. `None` for a face the node does not hold.
@@ -7097,6 +7150,13 @@ impl<
             .faces
             .get(&id)
             .map(|face| self.owes_initial_end(&face))
+    }
+
+    /// Whether the peer of face `id` said that it told all it declared as its link came up, whether or not
+    /// this node expects it to. `None` for a face the node does not hold.
+    pub fn initial_declarations_ended(&self, id: FaceId) -> Option<bool> {
+        let face = self.tables.faces.get(&id);
+        face.map(|face| face.facts.initial_final)
     }
 
     /// Whether the far end of face `id` told this node a link-state list since the face came up,
@@ -11173,11 +11233,20 @@ impl<
         // block terminates the Put in-process: nothing leaves, so there is nothing to
         // duplicate, and gating it would mean a router that is not master for a
         // keyexpr silently ignores what it was told over its own admin space.
-        let link_peer = match from.face {
-            InboundFace::Held(s) => s.runtime.peer_zid,
-            InboundFace::SourceOnly | InboundFace::Gone => None,
+        //
+        // Whether its node said that it told all is read with the tables the Push is routed by: an end
+        // read behind the Push says nothing of what was told ahead of it.
+        let sender = match from.face {
+            InboundFace::Held(s) => {
+                let of = match s.facts.initial_final {
+                    true => LinkPeer::told,
+                    false => LinkPeer::untold,
+                };
+                s.runtime.peer_zid.and_then(wire_zid).map(of)
+            }
+            InboundFace::SourceOnly | InboundFace::Gone => group.and_then(|member| member.link),
         };
-        self.dispatch_local_subscribers(reliable, &stamp, &keyexpr, link_peer);
+        self.dispatch_local_subscribers(reliable, &stamp, &keyexpr, sender);
         // Client-sourced mesh re-injection, into both meshes (R2879: the router leg
         // is no longer master-gated; a broker hat has no gateway view). A multicast
         // ingress is not a client's Put and never takes this path: it is a Put from
@@ -14160,14 +14229,14 @@ impl<
     /// It became reachable when a node could publish ([`publish`](Self::publish)): a hosted
     /// subscriber that publishes echoes into its own pattern.
     ///
-    /// `link_peer` is the node at the far end of the link the Put came over, which the sample
-    /// names (`SampleRef::stating_link_peer`): `None` for one of no face the node holds.
+    /// `sender` is the node at the far end of the link the Put came over, or the member of a group
+    /// that sent it, which the sample names (`SampleRef::stating_sender`): `None` for one of neither.
     fn dispatch_local_subscribers(
         &self,
         reliable: bool,
         stamp: &ForwardStamp<'_, '_>,
         keyexpr: &str,
-        link_peer: Option<Zid>,
+        sender: Option<LinkPeer>,
     ) {
         // Cheap exit before any payload work: the overwhelmingly common case is a
         // router hosting no subscribers at all.
@@ -14177,9 +14246,9 @@ impl<
         // A build that reads neither a Put nor a Del makes no sample of a push
         // (`wz_session_core::pubsub::sample_of_push`), so its hosted subscribers are handed none.
         #[cfg(not(any(feature = "pubsub-put", feature = "pubsub-delete")))]
-        let _ = (reliable, stamp, keyexpr, link_peer);
+        let _ = (reliable, stamp, keyexpr, sender);
         #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
-        self.deliver_routed_push_to_hosted(reliable, stamp, keyexpr, link_peer);
+        self.deliver_routed_push_to_hosted(reliable, stamp, keyexpr, sender);
     }
 
     /// The node's own session is a destination of the route of a Push only when one of the
@@ -14191,7 +14260,7 @@ impl<
         reliable: bool,
         stamp: &ForwardStamp<'_, '_>,
         keyexpr: &str,
-        link_peer: Option<Zid>,
+        sender: Option<LinkPeer>,
     ) {
         if !self.hosts_a_subscriber_of(keyexpr) {
             return;
@@ -14204,7 +14273,7 @@ impl<
         else {
             return;
         };
-        self.deliver_push_to_hosted(reliable, &push, keyexpr, link_peer);
+        self.deliver_push_to_hosted(reliable, &push, keyexpr, sender);
     }
 
     /// Whether a subscriber this router hosts is handed a publication of `keyexpr` that a face
@@ -14228,7 +14297,7 @@ impl<
         reliable: bool,
         push: &PushOwned,
         keyexpr: &str,
-        link_peer: Option<Zid>,
+        sender: Option<LinkPeer>,
     ) {
         // The body a host subscriber sees: a Put's payload raw, a Del as the Del
         // kind with an empty payload. Upstream hands its admin subscriber the whole
@@ -14296,14 +14365,13 @@ impl<
                 &mut payload_of,
             )
         });
-        let link_peer = link_peer.and_then(wire_zid);
         // A publication of a face reaches the subscribers that admit a remote origin.
         self.deliver_to_hosted_subscribers(
             false,
-            &sample.record().stating_link_peer(link_peer),
+            &sample.record().stating_sender(sender),
             relative
                 .as_ref()
-                .map(|relative| relative.record().stating_link_peer(link_peer))
+                .map(|relative| relative.record().stating_sender(sender))
                 .as_ref(),
         );
     }
@@ -15267,18 +15335,26 @@ impl<
     /// under the request id `request` carries.
     ///
     /// [`attach_local_face`]: RouterForwarder::attach_local_face
-    fn local_get(&self, request: &RequestOwned, calls: &local_publish::DeliveryScope<'_, F, L, C>) {
+    ///
+    /// Of each node that did not say it told all too where `unsaid` ([`OwnSends::unsaid`]).
+    fn local_get(
+        &self,
+        request: &RequestOwned,
+        unsaid: bool,
+        calls: &local_publish::DeliveryScope<'_, F, L, C>,
+    ) {
+        let of = QueryOf::session(unsaid);
         // The key of the query is the session's, under its namespace if it has one.
         #[cfg(feature = "routing-namespace")]
         if let Some(local) = &self.fwd.local_namespace {
             let mut request = request.clone();
             if wz_session_core::namespace::apply_egress_request(&local.prefix, &mut request).is_ok()
             {
-                self.route_request(LOCAL_FACE, Region::Local, true, &request, None, calls);
+                self.route_request(LOCAL_FACE, Region::Local, true, &request, of, calls);
             }
             return;
         }
-        self.route_request(LOCAL_FACE, Region::Local, true, request, None, calls);
+        self.route_request(LOCAL_FACE, Region::Local, true, request, of, calls);
     }
 
     /// The query of the node's own session addressed to the one node `node` names (the session's
@@ -15336,10 +15412,12 @@ impl<
         request: &RequestOwned,
         value: wz_session_core::extshm::ShmSendHandle,
         encoding: &wz_session_core::sample::EncodingHint,
+        unsaid: bool,
         calls: &local_publish::DeliveryScope<'_, F, L, C>,
     ) -> Result<(), CodecError> {
+        let of = QueryOf::session(unsaid);
         self.with_query_value_shm(request, value, encoding, |request| {
-            self.route_request_held(LOCAL_FACE, Region::Local, true, request, None, calls);
+            self.route_request_held(LOCAL_FACE, Region::Local, true, request, of, calls);
         })
     }
 
@@ -15430,7 +15508,7 @@ impl<
         tier: Region,
         reliable: bool,
         request: &RequestOwned,
-        group: Option<GroupMember>,
+        of: QueryOf,
         calls: &local_publish::DeliveryScope<'_, F, L, C>,
     ) {
         routing_spans::query_routed(self.own_zid, inbound, request.rid);
@@ -15443,7 +15521,7 @@ impl<
         else {
             return;
         };
-        self.route_request_held(inbound, tier, reliable, request, group, calls);
+        self.route_request_held(inbound, tier, reliable, request, of, calls);
     }
 
     /// [`Self::route_request`] once whatever holds the chunks of the Query's value holds them:
@@ -15455,7 +15533,7 @@ impl<
         tier: Region,
         reliable: bool,
         request: &RequestOwned,
-        group: Option<GroupMember>,
+        of: QueryOf,
         calls: &local_publish::DeliveryScope<'_, F, L, C>,
     ) {
         // Resolve the query keyexpr + the inbound face's zid/link in one scoped
@@ -15523,7 +15601,10 @@ impl<
         let self_zid = *self.north_net().self_zid();
         // Item 751 — a Query from a group member is that member's: its zid is both
         // the source and the forwarder the filter is handed, as for a Push.
-        let member = group.and_then(|g| g.zid);
+        let member = match of {
+            QueryOf::Group(member) => member.zid,
+            QueryOf::Face | QueryOf::SessionOfAll => None,
+        };
         // The two mesh blocks, source-selected per compute_query_route. R2880
         // (open-debt item 751, step 6): a cross block's egresses are admitted by
         // the inter-region filter, and the master election gates nothing here any
@@ -15577,12 +15658,17 @@ impl<
         // What the node's own session asks where its writes go to every node whatever it declared.
         let every_face =
             (tier == Region::Local && self.writes_to_every_node()).then(|| self.every_face());
+        let silent = match of {
+            QueryOf::SessionOfAll if every_face.is_none() => self.unsaid_beside(&gateways, &route),
+            _ => Vec::new(),
+        };
         // ONE query for every branch below, so that the closing final goes out LAST-OUT across all
         // the legs (mesh tiers + clients): zenoh's one `Arc<Query>` cloned
         // per branch of `compute_final_route`. Every leg goes to faces its candidates name, so
         // these are the most branches it takes, and it is not begun where they are not free.
         let most = route.mesh.iter().map(|leg| leg.len()).sum::<usize>()
             + gateways.len()
+            + silent.len()
             + if client_gate {
                 route.clients.iter().map(|leg| leg.len()).sum()
             } else {
@@ -15647,6 +15733,11 @@ impl<
                 &fan,
             ),
         };
+
+        let silent = silent
+            .iter()
+            .map(|face| self.forward_request_to_face(*face, 0, reliable, request, &keyexpr, &fan));
+        let forwarded = forwarded + silent.sum::<usize>();
 
         // The node's own face, a branch of the route (item 751, step 6e) under every target. The
         // pin picks a target's queryables hat by hat, `compute_final_route` being run once for
@@ -18063,7 +18154,7 @@ impl<
         priority: Priority,
         reliable: bool,
         push: &PushOwned,
-        from: Option<&SessionZid>,
+        from: Option<&LinkPeer>,
     ) {
         // R311y227 — a multicast-received Push re-injects at the priority its frame
         // carried (the decoded ext_qos band surfaced by `multicast_rx`; DEFAULT on
@@ -18097,7 +18188,7 @@ impl<
             reliable,
             priority,
             RoutedPush::Held(push),
-            Some(GroupMember::from_wire(from)),
+            Some(GroupMember::from_wire(from.copied())),
         );
     }
 
@@ -18148,7 +18239,9 @@ impl<
             mcast_ingress_region(),
             reliable,
             request,
-            Some(GroupMember::from_wire(from)),
+            QueryOf::Group(GroupMember::from_wire(
+                from.map(|zid| LinkPeer::member(*zid, 0)),
+            )),
             calls,
         );
     }
@@ -18534,7 +18627,7 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
                 // BestMatching region by region, C5b).
                 NetworkMessage::Request(request) => {
                     fwd.queries_seen.bump();
-                    on.route_request(id, tier, reliable, request, None, deliveries);
+                    on.route_request(id, tier, reliable, request, QueryOf::Face, deliveries);
                 }
                 // A queryable's reply: route it BACK toward the querier via the
                 // pending table (C5c) — peek on a Response (more replies may
@@ -18640,13 +18733,14 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
 #[cfg(feature = "router-multicast-faces")]
 impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// Route what a multicast group brought in, a Push, as a face's frame is routed: the
-    /// subscribers of the node's own session are handed it once the tables are let go.
+    /// subscribers of the node's own session are handed it once the tables are let go, as a sample of
+    /// the member `from`.
     pub fn route_mcast_ingress(
         &self,
         priority: Priority,
         reliable: bool,
         push: &PushOwned,
-        from: Option<&SessionZid>,
+        from: Option<&LinkPeer>,
     ) {
         // The subscribers of the node's own session are handed what the group brought once the
         // tables are let go, as a face's frame does: a callback may declare. Declared before
@@ -25576,6 +25670,7 @@ mod tests {
                     goes,
                     make: None,
                     apart: false,
+                    unsaid: false,
                 };
                 fwd.publish_own("demo/fan", FAN_PAYLOAD, &options, &own)
                     .expect("publish");
@@ -26629,7 +26724,12 @@ mod tests {
         let push =
             wz_session_core::push_build::build_push_literal("demo/data", b"z").expect("push");
         let sender = SessionZid::new(zid(0x03).as_slice()).expect("a zid");
-        fwd.route_mcast_ingress(Priority::DEFAULT, true, &push, Some(&sender));
+        fwd.route_mcast_ingress(
+            Priority::DEFAULT,
+            true,
+            &push,
+            Some(&LinkPeer::member(sender, 0)),
+        );
 
         assert_eq!(
             sink_r.frame_count(),
@@ -26657,7 +26757,12 @@ mod tests {
         let member = SessionZid::new(zid(0xAA).as_slice()).expect("a zid");
         let push =
             wz_session_core::push_build::build_push_literal("demo/data", b"z").expect("push");
-        fwd.route_mcast_ingress(Priority::DEFAULT, true, &push, Some(&member));
+        fwd.route_mcast_ingress(
+            Priority::DEFAULT,
+            true,
+            &push,
+            Some(&LinkPeer::member(member, 0)),
+        );
         assert_eq!(
             sink_r.frame_count(),
             0,
@@ -26676,7 +26781,12 @@ mod tests {
         let member = SessionZid::new(zid(0xEE).as_slice()).expect("a zid");
         let push =
             wz_session_core::push_build::build_push_literal("demo/data", b"z").expect("push");
-        fwd.route_mcast_ingress(Priority::DEFAULT, true, &push, Some(&member));
+        fwd.route_mcast_ingress(
+            Priority::DEFAULT,
+            true,
+            &push,
+            Some(&LinkPeer::member(member, 0)),
+        );
         assert_eq!(sink_r.frame_count(), 1, "a non-node member has no gateways");
     }
 
@@ -37283,6 +37393,7 @@ mod tests {
                         goes: None,
                         make: None,
                         apart: false,
+                        unsaid: false,
                     },
                 ),
             }

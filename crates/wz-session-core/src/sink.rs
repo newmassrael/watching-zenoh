@@ -69,6 +69,12 @@ impl LinkPeer {
         }
     }
 
+    /// The peer `zid` over a link whose node did not say that it told all, as one that counts no nodes says it:
+    /// the session that hands the sample on states the count ([`SampleRef::stating_untold_link`]).
+    pub const fn untold(zid: crate::session_zid::SessionZid) -> Self {
+        Self::over(zid, 1)
+    }
+
     /// The member `zid` of a group, which came as the node `came` of those the session came to reach
     /// ([`Self::untold_link`]): a member never says that it told all it declared.
     pub const fn member(zid: crate::session_zid::SessionZid, came: u32) -> Self {
@@ -435,17 +441,25 @@ impl<'a> SampleRef<'a> {
     /// The same sample as one that came over the link of `peer`, as [`Self::stated_link_peer`]
     /// answered it: unchanged in a build whose samples carry none.
     pub const fn stating_link_peer(self, peer: Option<crate::session_zid::SessionZid>) -> Self {
+        self.stating_sender(match peer {
+            Some(zid) => Some(LinkPeer::told(zid)),
+            None => None,
+        })
+    }
+
+    /// The same sample as one that `of` sent, a link's peer or a member of a group: unchanged in a build
+    /// whose samples carry none.
+    pub const fn stating_sender(self, of: Option<LinkPeer>) -> Self {
         #[cfg(feature = "sample-link-peer")]
         {
-            let link_peer = match peer {
-                Some(zid) => Some(LinkPeer::told(zid)),
-                None => None,
-            };
-            Self { link_peer, ..self }
+            Self {
+                link_peer: of,
+                ..self
+            }
         }
         #[cfg(not(feature = "sample-link-peer"))]
         {
-            let _ = peer;
+            let _ = of;
             self
         }
     }
@@ -1361,6 +1375,11 @@ mod link_peer_tests {
         }
         let linked = sample.stating_link_peer(Some(node(6)));
         assert_eq!(linked.stated_sender(), linked.stated_link_peer());
+        let again = linked.stating_sender(Some(LinkPeer::member(node(6), 7)));
+        assert_eq!(again.stated_link_peer(), None);
+        let untold = again.stating_sender(Some(LinkPeer::untold(node(6))));
+        assert_eq!(untold.stated_link_peer(), Some(node(6)));
+        assert_ne!(untold.stated_untold_link(), 0);
         assert_eq!(
             core::mem::size_of::<Option<LinkPeer>>(),
             core::mem::size_of::<LinkPeer>()

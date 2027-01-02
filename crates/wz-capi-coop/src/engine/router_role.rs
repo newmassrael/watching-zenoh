@@ -2156,6 +2156,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = whole;
     }
 
+    /// `record`, a sample the router made, with the link it came over counted as the session counts its
+    /// nodes (`LinkPeer::untold_link`) where its node had not said, as the router routed it, that it told
+    /// all: the router counts none and holds none of the faces' bounds. Zero of a link that is gone, which
+    /// tells no more, and of a node that says it nowhere else.
+    fn counting_its_link<'s>(&self, record: SampleRef<'s>) -> SampleRef<'s> {
+        #[cfg(all(wz_samples_say_peer, feature = "push"))]
+        if let Some(peer) = (record.stated_link_peer()).filter(|_| record.stated_untold_link() != 0)
+        {
+            let untold = self.live().and_then(|held| {
+                let core = &held.0;
+                let mut faces = core.faces.placed().map(|(_, face)| face);
+                faces
+                    .find(|face| FaceRec::facts(face).is_some_and(|facts| facts.peer == Some(peer)))
+                    .map(|face| untold_link_of(core, face))
+            });
+            return record.stating_untold_link(untold.unwrap_or(0));
+        }
+        record
+    }
+
+    /// The places of the links whose nodes said to the engine's router that they told all: it reads each
+    /// since it holds the face. Asked with nothing of the session held, as the router's tables are taken.
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    pub(super) fn told_all_to_the_router(&self) -> registry::LinkLegs {
+        let mut told = registry::LinkLegs::NONE;
+        for at in (0..registry::LEG_PLACES).filter(|_| self.router().is_some()) {
+            let ended = (self.router())
+                .and_then(|router| router.initial_declarations_ended(RouterFaceId(at as u64)));
+            if ended == Some(true) {
+                let _ = told.insert(at);
+            }
+        }
+        told
+    }
+
     /// Hand `sample` to the subscriber `row`, by the one hand-out every sample takes
     /// (`Self::call_pinned`): its call begun under the session's lock, made after it. A row
     /// undeclared since the router handed it the sample, and a closed session, are handed nothing.
@@ -2166,7 +2201,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 "a routed sample is handed by a call pinned in the room of every pin"
             );
         }
-        let record = sample.record();
+        let record = self.counting_its_link(sample.record());
         let mut fan = PinnedFanOut::local(record.keyexpr);
         // An aggregate's holders are pinned a room at a time in the order they were declared,
         // which is their ids' order: each room goes on past the last id the room before it pinned,

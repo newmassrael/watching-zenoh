@@ -215,6 +215,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             goes: None,
             make: Some(&make),
             apart,
+            unsaid: false,
         };
         let remote = opts.clone().with_locality(Locality::Remote);
         #[cfg(feature = "transport-shm")]

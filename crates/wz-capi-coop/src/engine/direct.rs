@@ -2848,8 +2848,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "threads")]
         self.let_go();
         match &message {
-            wz_session_core::network_message::NetworkMessage::Push(push) => router
-                .route_mcast_ingress(record.priority(), record.reliable(), push, source.as_ref()),
+            wz_session_core::network_message::NetworkMessage::Push(push) => {
+                let sender = source.map(|zid| wz_session_core::sink::LinkPeer::member(zid, 0));
+                router.route_mcast_ingress(
+                    record.priority(),
+                    record.reliable(),
+                    push,
+                    sender.as_ref(),
+                )
+            }
             wz_session_core::network_message::NetworkMessage::Request(request) => {
                 router.route_mcast_ingress_request(record.reliable(), request, source.as_ref())
             }
