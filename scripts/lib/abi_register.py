@@ -372,6 +372,7 @@ selftest reads its fixtures, and runs git only on the repository its landing arm
 
 from __future__ import annotations
 
+import collections
 import dataclasses
 import json
 import re
@@ -2453,7 +2454,10 @@ def surface_names(tree: git_tree.GitTree, family: Family) -> set[object]:
     names: set[object] = set()
     for path, text in headers.items():
         if Path(path).name not in UNSHIPPED:
-            names.update(C_NAME.findall(C_COMMENT.sub(" ", text)))
+            # Each occurrence in its header is a name of its own: a member appended to one struct may bear a
+            # name that another struct or header has already, and is still new to the surface.
+            seen = collections.Counter(C_NAME.findall(C_COMMENT.sub(" ", text)))
+            names.update((path, name, nth) for name, count in seen.items() for nth in range(count))
     names.update(DECLARED_NAME.findall(tree.text(family.catalog.as_posix()) or ""))
     names.update((path, line) for path in tree.under(PROFILES) for line in (tree.text(path) or "").splitlines())
     return names | objects_of(tree, NAMING_OBJECTS)
@@ -3895,6 +3899,7 @@ def landing_arms(arm, base: dict, text: str) -> None:
             "said": (record_text(), {}),
             "commented": (record_text(), {PRESENT_H: f"/* zext_other(). */\n{door}"}),
             "named": (record_text(), {PRESENT_H: f"{door}int zext_other(void);\n"}),
+            "repeated": (record_text(), {PRESENT_H: f"{door}{door}"}),
             "testing": (record_text(), {PRESENT_H.parent / UNSHIPPED[0]: "int zext_other(void);\n"}),
             "limited": (record_text(), {CATALOG: catalog_text + '[[limit]]\nid = "wide"\n'}),
             "profiled": (record_text(), {Path(PROFILES, "profiles/a.conf"): "CONFIG_A=y\n"}),
@@ -3915,7 +3920,7 @@ def landing_arms(arm, base: dict, text: str) -> None:
             "it lands, a name in a comment or in a header no package holds being none",
             steps == [0] * len(steps) and all(len(told[item]) == 1 and f"{item}.toml: change = " in told[item][0]
                                               for item in ("said", "commented", "testing")), (steps, told))
-        arm("added: CONTROL: one of a new name, a limit, a profile's line, the default build's stamp, the program "
+        arm("added: CONTROL: one of a new name, a name said once more, a limit, a profile's line, the default build's stamp, the program "
             "that writes a build's header, a row or a capability turned on is not, nor is a meaning",
             all(told[item] == [] for item in nameless if item not in ("said", "commented", "testing")), told)
         # The headers moved with no record, which the next record may name.
