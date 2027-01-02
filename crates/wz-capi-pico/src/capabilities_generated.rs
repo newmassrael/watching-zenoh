@@ -199,6 +199,7 @@ capabilities! {
     200 "lost-declarations-asked"
     201 "open-table"
     203 "send-wait"
+    204 "open-named"
 }
 
 retired_capabilities! {

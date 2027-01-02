@@ -3574,3 +3574,23 @@ change = "I01c97c031cb7c09e9322c5835398c20afe5172f8"
 [[landed]]
 step = "token-postings-3"
 change = "I361459cf9e1352adaab904fb78a803fc000b1c68"
+
+[[landed]]
+step = "adv-one-asking-1"
+change = "I717206288578e14f88532b83af0fe8e5c20472fb"
+
+[[landed]]
+step = "adv-one-asking-2"
+change = "I0e87afd9458dbb1267422430d5d1d9a3b9e2d00b"
+
+[[landed]]
+step = "data-tables-1"
+change = "I484d6dc332e1b075b7dfe9c31927aa12b218c0a3"
+
+[[landed]]
+step = "data-tables-2"
+change = "I604a2cd1a939e10696a31b47cb5d1f2ddb05bb1f"
+
+[[landed]]
+step = "group-node-machine"
+change = "I9774e59554b3d952d601782e84c10ec04e3a01d8"
