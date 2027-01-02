@@ -6672,6 +6672,16 @@
 "wz-capi-coop:tests::send_lock::runs:::50e0aac3 std" = ""
 "wz-capi-coop:tests::send_lock::runs:::50e0aac3 threads" = ""
 
+# The same wait (the leg below) where the sends share a lock and end in their calls: a look at a link
+# takes that lock ahead of its place (`Session::look_before_place`).
+"wz-capi-coop:tests::send_wait:::76a2cb3a" = "wz-capi-coop|hook|tests::send_wait::|"
+"wz-capi-coop:tests::send_wait:::76a2cb3a -default" = ""
+"wz-capi-coop:tests::send_wait:::76a2cb3a listen" = ""
+"wz-capi-coop:tests::send_wait:::76a2cb3a push" = ""
+"wz-capi-coop:tests::send_wait:::76a2cb3a send-wait" = ""
+"wz-capi-coop:tests::send_wait:::76a2cb3a std" = ""
+"wz-capi-coop:tests::send_wait:::76a2cb3a threads" = ""
+
 # A wait until what a program had its session send was written (`send-wait`), whose link that keeps
 # what its stack did not take needs `listen`.
 "wz-capi-coop:tests::send_wait:::c0f94748" = "wz-capi-coop|hook|tests::send_wait::|"
