@@ -3647,6 +3647,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "group-key-form")]
         if let Some(group) = &self.group {
             group.notes.hear_shown(record);
+            group.notes.hear_numbered(declare);
         }
         #[cfg(feature = "group")]
         let said = self.node_says(&held.0, declare);

@@ -6602,6 +6602,23 @@ fn a_value_put_behind_anothers_declaration_by_number_is_heard_where_its_socket_o
             }
             turns.for_ms(4 * JOIN_APART_MS);
             alone("once the node stays");
+            // One read while the values take a JOIN along begins that time anew.
+            let sent = || datagrams_of_a_put(&network, &member, b"v");
+            for sn in [20, 21] {
+                hand_in(&network, 1, LISTS, &declares(sn, 7));
+                turns.turn_of(1, 0);
+                assert!(
+                    sent().iter().any(|sent| is_heard_alone(sent)),
+                    "{sn}, {case}"
+                );
+                turns.for_ms(JOIN_APART_MS * 3 / 5);
+            }
+            assert!(
+                sent().iter().any(|sent| is_heard_alone(sent)),
+                "anew, {case}"
+            );
+            turns.for_ms(JOIN_APART_MS);
+            alone("once that time is over");
             SessionDrive::close(&*member);
         }
     });
