@@ -852,7 +852,11 @@ struct NetState {
     proven: BTreeMap<IpAddr, [u8; 16]>,
     withheld: BTreeSet<SocketAddr>,
     /// Whether no stack counts anything of its peer ([`Sim::count_nothing_of_peers`]).
-    #[cfg(all(feature = "push", feature = "listen", wz_peer_progress))]
+    #[cfg(all(
+        feature = "push",
+        wz_peer_progress,
+        any(feature = "listen", all(wz_drop_marks, feature = "link-facts"))
+    ))]
     counts_nothing: bool,
     /// How often a stream was asked what its peer took ([`Sim::take_peer_asks`]).
     #[cfg(all(
@@ -5017,7 +5021,11 @@ impl StreamSocket for SimStream {
             self.net.state().peer_asks += 1;
         }
         let state = self.net.state();
-        #[cfg(all(feature = "push", feature = "listen", wz_peer_progress))]
+        #[cfg(all(
+            feature = "push",
+            wz_peer_progress,
+            any(feature = "listen", all(wz_drop_marks, feature = "link-facts"))
+        ))]
         if state.counts_nothing {
             return None;
         }
@@ -7803,7 +7811,13 @@ impl Sim {
 
     /// The peer of the stack [`Self::fill_stack_of`] filled reads none of it for `us` from now, and
     /// goes on after.
-    #[cfg(all(feature = "link-facts", wz_drop_marks, wz_owes_answers))]
+    #[cfg(all(
+        feature = "listen",
+        feature = "push",
+        feature = "link-facts",
+        wz_drop_marks,
+        wz_owes_answers
+    ))]
     pub(super) fn rest_full_stack_for(&self, us: u64) {
         let mut state = self.net.state();
         let now_us = state.clock.shown_us();
@@ -8589,7 +8603,11 @@ impl Sim {
 
     /// From now on no stack of the world tells what its peer acknowledged, as one that has no such
     /// count does.
-    #[cfg(all(feature = "push", feature = "listen", wz_peer_progress))]
+    #[cfg(all(
+        feature = "push",
+        wz_peer_progress,
+        any(feature = "listen", all(wz_drop_marks, feature = "link-facts"))
+    ))]
     pub(super) fn count_nothing_of_peers(&self) {
         self.net.state().counts_nothing = true;
     }
