@@ -13393,7 +13393,7 @@ fn let_go_join<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: En
         group.let_go_link();
     }
     // Named no more before the join's socket goes, as a wait asks it under this table's lock.
-    #[cfg(all(feature = "threads", wz_held_waits))]
+    #[cfg(feature = "threads")]
     state.engine.rooms.unname(face.at());
     face.drop_join(
         slot,
