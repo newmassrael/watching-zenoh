@@ -90,12 +90,19 @@ typedef uint8_t zext_replay_live_t;
  * one that began to go out. With the policy off it is every frame the storage
  * keeps. A link lost meanwhile is owed nothing more. What a link was to have and
  * has not is told by the counts here, or, given up as the cache was dropped, by
- * messages_lost_this_life of the link (zext/links.h). That holds of up to 32
- * queries of one session answered at once, every publisher of it counted
- * together, and of a query whose link the session can tell apart. For one past
- * them, or one a router of the session brought, the policy holds the puts for
- * every link until its answer is over, and off puts them as any put is. A put under way in one thread as another's query is answered
- * may be in the answer and come live as well, once.
+ * messages_lost_this_life of the link (zext/links.h), which the session's
+ * messages_lost keeps once the link is gone (zext_session_get_counts); its
+ * bytes_unacknowledged is what a stream had taken as its link ended and may not
+ * have arrived. No count has a put made while no link stood, which is in the
+ * cache alone, nor what a peer's host took and its program did not read. A link
+ * is owed its puts so for as many queries answered at once as the storage keeps
+ * links apart for: 4 at least and 32 at most, more the longer frame_max is and
+ * the more instances and depth there are; for up to 32 of one session, every
+ * publisher of it counted together; and for a query whose link the session can
+ * tell apart. For one past them, or one a router of the session brought, the
+ * policy holds the puts for every link until its answer is over, and off puts
+ * them as any put is. A put under way in one thread as another's query is
+ * answered may be in the answer and come live as well, once.
  * An answer longer than its link takes at once goes on past the query's
  * callback, each time the session has room again. Up to 32 go on side by side,
  * each at the pace of its own link: a peer that stops reading holds up its own
@@ -313,7 +320,8 @@ zext_replay_publisher_move(zext_owned_replay_publisher_t *this_);
  * answer under way is cut. What links are owed is sent first, for which this
  * waits up to 1 s for the links' room and reads none of them, so no callback but
  * one of a subscriber of the same session can run in it, where the cache is null
- * already; what is left then is counted (messages_lost_this_life). */
+ * already; what is left then is counted, in messages_lost_this_life of the link
+ * and in the session's messages_lost (zext/links.h). */
 ZEXT_API void ZEXT_CALL
 zext_replay_publisher_drop(zext_moved_replay_publisher_t *this_);
 ZEXT_API void ZEXT_CALL
