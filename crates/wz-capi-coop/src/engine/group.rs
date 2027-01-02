@@ -8709,15 +8709,11 @@ impl<
         self.lend_row(PlaceTake::Read, key, f)
     }
 
-    /// Lend `f` the group's send part as an answer to a member's Interest takes it: as the read's
-    /// other sends ([`Self::read_row`]) where the Interest is kept while another holder has the place,
-    /// waited for in a build that keeps none ([`PlaceTake::Answer`]).
+    /// Lend `f` the group's send part as an answer to a member's Interest takes it in a build that
+    /// keeps none: waited for while another holder has the place ([`PlaceTake::Answer`]).
+    #[cfg(not(feature = "interest-answer"))]
     pub(super) fn answer_row(&self, key: PlaceKey<'_>, f: LendTx<'_, K, C>) -> bool {
-        #[cfg(feature = "interest-answer")]
-        let take = PlaceTake::Read;
-        #[cfg(not(feature = "interest-answer"))]
-        let take = PlaceTake::Answer;
-        self.lend_row(take, key, f)
+        self.lend_row(PlaceTake::Answer, key, f)
     }
 
     /// Lend `f` the group's send part, the row's send place taken as `take` says: `false` where
