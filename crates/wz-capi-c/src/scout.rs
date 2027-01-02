@@ -31,7 +31,7 @@ use crate::abi::{
     z_moved_hello_t, z_owned_closure_hello_t, z_owned_hello_t, z_owned_string_array_t,
     z_view_string_t, Handle,
 };
-use crate::config::ConfigState;
+use crate::config::ConfigDocument;
 use crate::ffi::{guard_val, guarded, CClosure};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
@@ -77,7 +77,7 @@ const ALL_ROLES: u8 = (Z_WHATAMI_ROUTER | Z_WHATAMI_PEER | Z_WHATAMI_CLIENT) as 
 /// ([`ScoutingPlan::for_scout`]). `None` for a config that reader refuses or whose
 /// `scouting/multicast/address` is not a socket address in zenoh's form, which the scout refuses
 /// rather than scouting somewhere the config did not name.
-fn scout_plan(cfg: &ConfigState, what: u8) -> Option<(ScoutingPlan, SessionPolicy)> {
+fn scout_plan(cfg: &ConfigDocument, what: u8) -> Option<(ScoutingPlan, SessionPolicy)> {
     let document = cfg.read_nested().ok()?;
     let node = ZenohNodeConfig::from_json5(document.expose()).ok()?.config;
     let plan = ScoutingPlan::for_scout(&node, what).ok()?;
@@ -101,10 +101,10 @@ mod window {
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::scouting_host::ScoutedHello;
 
-    use crate::config::ConfigState;
+    use crate::config::ConfigDocument;
 
     pub(super) fn scout(
-        cfg: &ConfigState,
+        cfg: &ConfigDocument,
         plan: &ScoutingPlan,
         policy: &SessionPolicy,
         what: u8,
@@ -113,7 +113,7 @@ mod window {
     ) -> bool {
         // The time base the config names, which the config holds for the window.
         #[cfg(feature = "time-base")]
-        let time_base = cfg.time_base.as_ref();
+        let time_base = cfg.given.time_base.as_ref();
         #[cfg(not(feature = "time-base"))]
         let time_base = {
             let _ = cfg;
@@ -534,9 +534,10 @@ pub unsafe extern "C" fn z_scout(
         else {
             return Z_EINVAL;
         };
-        // SAFETY: the caller's contract; a live handle is a leaked `Box<ConfigState>`.
-        let cfg =
-            unsafe { crate::abi::retire(config, |v| Box::from_raw(v.handle as *mut ConfigState)) };
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ConfigDocument>`.
+        let cfg = unsafe {
+            crate::abi::retire(config, |v| Box::from_raw(v.handle as *mut ConfigDocument))
+        };
         let Some(closure) = closure else {
             return Z_ENULL;
         };
@@ -584,7 +585,7 @@ mod tests {
 
     /// A config built through the C doors from `entries`, each a key and its json5 text, which
     /// `f` reads; dropped after.
-    fn with_config<R>(entries: &[(&str, &str)], f: impl FnOnce(&ConfigState) -> R) -> R {
+    fn with_config<R>(entries: &[(&str, &str)], f: impl FnOnce(&ConfigDocument) -> R) -> R {
         use crate::abi::{z_moved_config_t, z_owned_config_t};
         use crate::config::{
             config_state, z_config_default, z_config_drop, z_config_loan_mut,
@@ -778,7 +779,7 @@ mod tests {
     /// The plan is the group, the interface and the hop limit the config states, upstream's
     /// default group where it names none, and none (which `z_scout` refuses with `Z_EINVAL`) for
     /// a zenoh-pico locator or a group with no port. The config is built through the C doors
-    /// where they take the text; the two they refuse (`ConfigState::refuses`) are held in a
+    /// where they take the text; the two they refuse (`ConfigDocument::refuses`) are held in a
     /// state directly, which the plan refuses all the same.
     #[test]
     fn a_scout_plans_on_the_group_interface_and_hop_limit_its_config_states() {
@@ -809,7 +810,7 @@ mod tests {
             Some((ip("ff05::231"), 7493))
         );
         let held = |text: &str| {
-            let mut state = crate::config::ConfigState::default();
+            let mut state = crate::config::ConfigDocument::default();
             state.insert_value(
                 "scouting/multicast/address",
                 wz_session_core::json5::Json5Value::String(String::from(text)),

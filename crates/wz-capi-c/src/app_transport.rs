@@ -387,7 +387,7 @@ pub unsafe extern "C" fn wz_capi_c_config_set_transport(
         // SAFETY: `transport_of` found a live handle, a hold of this crate's.
         let lent = unsafe { TransportHold::lent((*transport).handle) };
         let shared = TransportHold::clone(&lent);
-        state.transport = Some(HeldTransport(shared));
+        state.given.transport = Some(HeldTransport(shared));
         Z_OK
     })
 }
