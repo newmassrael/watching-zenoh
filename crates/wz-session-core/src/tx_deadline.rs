@@ -192,6 +192,9 @@ const HOLDS_CHAIN: u16 = 1 << 6;
 /// The message rides a window answered as one ([`PushDeadline::rides_told`]).
 #[cfg(wz_told_window)]
 const TOLD: u16 = 1 << 7;
+/// That window is a turn of one frame ([`PushDeadline::rides_turn`]).
+#[cfg(wz_told_window)]
+const TURN: u16 = 1 << 9;
 /// The sender offers the message again where its link has no room for it, whatever its wait reads
 /// ([`PushDeadline::comes_back`]).
 #[cfg(feature = "alloc")]
@@ -429,10 +432,17 @@ impl PushDeadline {
     }
 
     /// The message rides a window whose messages are all of its sender, who says them again where one
-    /// of their batches finds no room (`SessionLinkActions::begin_told_window`).
+    /// of their batches finds no room (`SessionLinkActions::begin_told_window`), a `turn` of one frame
+    /// (`SessionLinkActions::begin_told_turn`) or not.
     #[cfg(wz_told_window)]
-    pub(crate) fn rides_told(&mut self) {
-        self.marks |= TOLD;
+    pub(crate) fn rides_told(&mut self, turn: bool) {
+        self.marks |= if turn { TOLD | TURN } else { TOLD };
+    }
+
+    /// Whether the message goes in the frame open ahead of it or not at all ([`Self::rides_told`]).
+    #[cfg(wz_told_window)]
+    pub(crate) fn rides_turn(&self) -> bool {
+        self.marked(TURN)
     }
 
     /// Whether it does ([`Self::rides_told`]).

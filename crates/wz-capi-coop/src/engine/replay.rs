@@ -4110,16 +4110,6 @@ impl MemberAsk<'_> {
         }
     }
 
-    /// The kinds it asks for, the bits of `InterestKinds`.
-    #[cfg(feature = "interest-answer")]
-    pub(super) fn kinds(&self) -> u8 {
-        let kind = |asked, kind: InterestKinds| if asked { kind.bits() } else { 0 };
-        kind(self.keyexprs, InterestKinds::KEYEXPRS)
-            | kind(self.subscribers, InterestKinds::SUBSCRIBERS)
-            | kind(self.queryables, InterestKinds::QUERYABLES)
-            | kind(self.tokens, InterestKinds::TOKENS)
-    }
-
     /// Whether `key` meets the key it asks about.
     fn meets(&self, key: &str) -> bool {
         self.key
@@ -4883,6 +4873,16 @@ impl AnswerProgress {
         self.from
     }
 
+    /// An answer to a member's Interest that stopped at `place` ([`Self::stopped_at`]), whose round began
+    /// once the session had numbered its entities up to `made_from`.
+    #[cfg(all(feature = "group", feature = "interest-answer"))]
+    pub(super) fn stopped(made_from: Option<EntityId>, place: u32) -> Self {
+        Self {
+            from: usize::try_from(place).unwrap_or(usize::MAX),
+            ..Self::made_from(made_from)
+        }
+    }
+
     /// An answer not begun, to an Interest read once the session had numbered its entities up to
     /// `made_from` (`None` where it had no id left): one its read kept owed while the answer to
     /// an earlier Interest of the same link was under way begins from what it was read under.
@@ -4945,7 +4945,7 @@ pub(super) struct OwedAnswer {
     /// The Interest's id, as its asker reads the one it is answered under.
     id: InterestId,
     /// Whether a member's Interest asks for the key expressions the group is told.
-    #[cfg(feature = "group")]
+    #[cfg(not(feature = "interest-answer"))]
     keyexprs: bool,
     subscribers: bool,
     queryables: bool,
@@ -4966,7 +4966,7 @@ pub(super) struct OwedAnswer {
     /// build's domain holds `answer-once`, for the next Interest of that member's id to be known.
     /// Its tag lies in 32 bits (`wire_id::entity_sender`); a `u64` would align the answer to one even
     /// where none is kept.
-    #[cfg(feature = "group")]
+    #[cfg(not(feature = "interest-answer"))]
     asker: [u32; ANSWER_ONCE_ALLOWED as usize],
 }
 
@@ -5119,13 +5119,12 @@ impl PutOff {
     }
 }
 
-#[cfg(any(feature = "interest-answer", feature = "group"))]
+#[cfg(all(feature = "group", not(feature = "interest-answer")))]
 impl OwedAnswer {
     /// Keep `asked`, a group member's Interest whose answer stopped where `progress` says, in
     /// `owed`, written where it is kept, as the key's buffer is the row's largest part: whether it
     /// is kept, which one with a key longer than the session composes one, which no row's key is,
     /// is not, `owed` left empty.
-    #[cfg(feature = "group")]
     pub(super) fn keep_member(
         owed: &mut Option<Self>,
         asked: &MemberAsk<'_>,
@@ -5137,12 +5136,8 @@ impl OwedAnswer {
             subscribers: asked.subscribers,
             queryables: asked.queryables,
             tokens: asked.tokens,
-            #[cfg(feature = "interest-answer")]
-            aggregate: false,
             key: LinkKey::Every,
             key_text: KeyexprBuf::new(),
-            #[cfg(feature = "interest-answer")]
-            by: AggregateBy::Current,
             progress,
             asker: [0; ANSWER_ONCE_ALLOWED as usize],
         });
@@ -5159,7 +5154,6 @@ impl OwedAnswer {
     /// The member's Interest it keeps, as it was asked ([`Self::keep_member`]), and how far its
     /// answer went, which the answer goes on from and moves where it is kept
     /// ([`answer_member`]).
-    #[cfg(feature = "group")]
     pub(super) fn member_answer(&mut self) -> (MemberAsk<'_>, &mut AnswerProgress) {
         let Self {
             id,
@@ -5188,19 +5182,16 @@ impl OwedAnswer {
     }
 
     /// Note `member` as the member whose Interest it answers, where the build keeps it.
-    #[cfg(feature = "group")]
     pub(super) fn asked_by(&mut self, member: u64) {
         self.asker.fill(Self::asker_of(member));
     }
 
     /// The member of the tag `member` as it is kept ([`Self::asker`]).
-    #[cfg(feature = "group")]
     fn asker_of(member: u64) -> u32 {
         wz_session_core::wire_id::sender_tag(member) as u32
     }
 
     /// Whether it answers the Interest `id` of `member` ([`Self::asked_by`]).
-    #[cfg(feature = "group")]
     pub(super) fn answers_member(&self, member: u64, id: u64) -> bool {
         let member = Self::asker_of(member);
         self.id == interest_id_as_read(id) && self.asker.iter().all(|asker| *asker == member)
@@ -5208,7 +5199,6 @@ impl OwedAnswer {
 
     /// Whether `ask` asks what the member's Interest it keeps asks: the same kinds, under the same
     /// key.
-    #[cfg(feature = "group")]
     pub(super) fn asks_as_member(&self, ask: &MemberAsk<'_>) -> bool {
         let key = match self.key {
             LinkKey::Key(_) => Some(self.key_text.as_str()),
@@ -5222,7 +5212,7 @@ impl OwedAnswer {
     }
 
     /// The member's Interest it keeps, as it was asked ([`Self::keep_member`]), read alone.
-    #[cfg(all(test, feature = "group"))]
+    #[cfg(test)]
     fn member_ask(&self) -> MemberAsk<'_> {
         MemberAsk {
             id: u64::from(self.id),
@@ -5278,8 +5268,6 @@ impl OwedAnswer {
     ) -> bool {
         let kept = owed.insert(Self {
             id: interest_id_as_read(asked.id),
-            #[cfg(feature = "group")]
-            keyexprs: false,
             subscribers: asked.subscribers,
             queryables: asked.queryables,
             tokens: asked.tokens,
@@ -5288,8 +5276,6 @@ impl OwedAnswer {
             key_text: KeyexprBuf::new(),
             by: asked.by,
             progress,
-            #[cfg(feature = "group")]
-            asker: [0; ANSWER_ONCE_ALLOWED as usize],
         });
         match asked.key {
             LinkKey::Every => {}
@@ -7977,7 +7963,8 @@ mod tests {
     }
 
     /// A member's answer the group refuses a reply of stops at that reply with no `DeclareFinal`,
-    /// and the ask kept from it (`OwedAnswer::keep_member`), its key copied, goes on from the refused
+    /// and the ask goes on from it (`AnswerProgress::stopped`), or, in a build that answers no link, the
+    /// ask kept from it (`OwedAnswer::keep_member`), its key copied: from the refused
     /// reply, each declaration told once, the Final last and once; one refused at its Final goes
     /// on with the Final alone. The CONTROL is the same ask answered whole at once. Turned red by
     /// an answer that writes past a refusal or sends its Final after one
@@ -8108,12 +8095,22 @@ mod tests {
                 expected[..1],
                 "the answer stops at the refused reply, with no Final"
             );
-            let mut owed = None;
-            assert!(OwedAnswer::keep_member(&mut owed, &asked, stopped));
-            let mut owed = owed.expect("the ask's key is kept");
-            drop(key);
             refusing.room.set(usize::MAX);
-            let (kept, progress) = owed.member_answer();
+            #[cfg(feature = "interest-answer")]
+            let (kept, progress) = (
+                asked,
+                &mut AnswerProgress::stopped(stopped.made_from, stopped.stopped_at() as u32),
+            );
+            #[cfg(not(feature = "interest-answer"))]
+            let mut owed = None;
+            #[cfg(not(feature = "interest-answer"))]
+            let (kept, progress) = {
+                assert!(OwedAnswer::keep_member(&mut owed, &asked, stopped));
+                drop(key);
+                owed.as_mut()
+                    .expect("the ask's key is kept")
+                    .member_answer()
+            };
             assert!(answer_member(
                 tables,
                 &kept,
@@ -8135,20 +8132,10 @@ mod tests {
     /// CONTROL is the buffer's own verdict on the long key. Turned red by a kept ask that keeps
     /// another key, another kind or a cut one, or by one that says it kept an ask it did not
     /// (`OwedAnswer::keep_member`, `OwedAnswer::member_ask`).
-    #[cfg(feature = "group")]
+    #[cfg(all(feature = "group", not(feature = "interest-answer")))]
     #[test]
     fn an_ask_is_kept_with_its_key_or_not_at_all() {
-        let progress = AnswerProgress {
-            from: 0,
-            made_from: None,
-            #[cfg(feature = "interest-answer")]
-            met: AnswerMet {
-                subscribers: false,
-                #[cfg(feature = "liveliness")]
-                tokens: false,
-                told: 0,
-            },
-        };
+        let progress = AnswerProgress::made_from(None);
         let owed = |asked: &MemberAsk<'_>| {
             let mut slot = None;
             let kept = OwedAnswer::keep_member(&mut slot, asked, progress);

@@ -1302,6 +1302,25 @@ pub fn untaken_ask_id(own: &SessionZid, nth: InterestId) -> InterestId {
     group_ask_id(own, nth) & !GROUP_ASK | GROUP_ASK_UNTAKEN
 }
 
+/// Whether the ask `id` of a session's own comes after its first: what it asked for before, and hears in
+/// part. The first takes the ids a session counts as it opens, ahead of any its program declares.
+pub const fn asks_again(id: u64) -> bool {
+    /// Past the four of the first ask, wherever in them its flags put it.
+    const PAST_FIRST: u64 = 7;
+    is_group_ask(id) && id & ASK_NTH as u64 >= PAST_FIRST
+}
+
+/// Which of `slots` turns the session `own` says the next part of an answer in, the last having left as
+/// its clock read `since`: the members one ask is answered by begin at once and hear nothing of each
+/// other's answers, so each draws its turns apart, and others the next time, as the receivers of a loss
+/// draw the time of what they say of it (Floyd, Jacobson, Liu, McCanne and Zhang, "A Reliable Multicast
+/// Framework for Light-weight Sessions and Application Level Framing", IEEE/ACM ToN 5(6), 1997). Two
+/// that kept one step would fill the same place of a receiver's queue each time.
+pub fn answer_slot(own: &SessionZid, since: u16, slots: u16) -> u16 {
+    let drawn = crate::text_hash::hash_apart(since.into(), own.as_slice()) as u16;
+    drawn.checked_rem(slots).unwrap_or(0)
+}
+
 /// Whether `id` is of an ask a session made its group, by either of the two names.
 pub const fn is_group_ask(id: u64) -> bool {
     id >> GROUP_ASK_UNTAKEN.trailing_zeros() != 0 && id >> InterestId::BITS == 0
@@ -4792,6 +4811,42 @@ where
 mod tests {
     use super::*;
     use crate::sn::RxAdmit;
+
+    /// Two members that began an answer in one step go on in steps of their own, and in others the next
+    /// time, none past those there are. Turned red by a draw that leaves the member or the time out.
+    #[test]
+    fn members_that_answer_at_once_go_on_apart() {
+        const SLOTS: u16 = 4;
+        const TIMES: u16 = 400;
+        let own = |byte| SessionZid::from_array([byte; 16]);
+        let (near, far) = (own(1), own(2));
+        let mut met = 0;
+        let mut drawn = [0_u16; SLOTS as usize];
+        for since in 0..TIMES {
+            let slot = answer_slot(&near, since, SLOTS);
+            drawn[usize::from(slot)] += 1;
+            met += u16::from(slot == answer_slot(&far, since, SLOTS));
+        }
+        assert!(met < TIMES / 2, "{met} of {TIMES} in one step");
+        assert!(drawn.iter().all(|of| *of > TIMES / 10), "{drawn:?}");
+        assert_eq!(answer_slot(&near, 7, 0), 0);
+    }
+
+    /// A session's first ask of its group is told from those after it by either name, and no Interest of a
+    /// program's is one. Turned red by a count read past the id's own bits of it.
+    #[test]
+    fn an_ask_after_a_sessions_first_says_so() {
+        let own = SessionZid::from_array([7; 16]);
+        for name in [group_ask_id, untaken_ask_id] {
+            for first in [1, 2, 3, 6] {
+                assert!(!asks_again(name(&own, first).into()), "{first}");
+            }
+            for later in [7, 10, 11, 2_047] {
+                assert!(asks_again(name(&own, later).into()), "{later}");
+            }
+        }
+        assert!(!asks_again(700), "a program's");
+    }
 
     /// The head of a frame of the DEFAULT conduit numbered `sn` on `reliable`'s channel.
     pub(super) fn frame_head(reliable: bool, sn: u64) -> crate::peer_row::RxHead {

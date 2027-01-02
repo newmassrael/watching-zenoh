@@ -1791,9 +1791,11 @@ impl Default for AggregateFilterMatch {
 /// answered again; one that asks otherwise, or asks no current half, takes that answer's
 /// place, so of two Interests of one id and two keys in a frame the last is answered. What
 /// is put off is kept in the rows that keep a link's Interests while an answer is under
-/// way, and an Interest no row could keep is answered as it is read; a group keeps the one
-/// answer it keeps owed, so an Interest of another id in the frame first writes the answer
-/// put off before it. Decided when the session opens, and fixed for its life.
+/// way, and an Interest no row could keep is answered as it is read. A build that answers
+/// its links' Interests keeps those of a group's members in such rows too, under either
+/// value, and answers them together as the frame ends; one that does not keeps one answer
+/// for a group, so an Interest of another id in the frame first writes the answer put off
+/// before it. Decided when the session opens, and fixed for its life.
 /// Upstream: Answers each Interest a face sends as it handles it and keeps nothing of one
 /// that asks for the declarations held now alone, so each of two such Interests of one id
 /// that one frame carries is answered (`zenoh/src/net/routing/dispatcher/interests.rs` @
