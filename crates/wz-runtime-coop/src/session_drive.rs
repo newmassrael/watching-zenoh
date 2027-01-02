@@ -6439,8 +6439,7 @@ impl<
                                 Some(part) => {
                                     turn.hear_part(unsafe { part.bytes() }, actions, on_event);
                                 }
-                                None => on_event
-                                    .event(wz_session_core::driver_loop::IterationEvent::PartComes),
+                                None => on_event.event(IterationEvent::PartComes),
                             }
                         }
                         // At an instant of its own: a callback may have run since the walk's.
