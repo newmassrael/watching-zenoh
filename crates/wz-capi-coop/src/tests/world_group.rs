@@ -1786,7 +1786,7 @@ fn a_member_whose_link_is_laid_again_puts_nothing_ahead_of_the_tokens_it_holds()
 
     use wz_capi_port::{ListenerAsk, SessionDrive, SubscriberSink, WireKey};
     use wz_codecs::declare::DeclareVariantIn;
-    use wz_codecs::wire_const::T_MID_JOIN;
+    use wz_session_core::join_decode::read_join;
     use wz_session_core::locality::Locality;
     use wz_session_core::network_message::NetworkMessage;
     use wz_session_core::publish_options::PublishOptions;
@@ -1834,8 +1834,9 @@ fn a_member_whose_link_is_laid_again_puts_nothing_ahead_of_the_tokens_it_holds()
             let (keep, walk) = (Arc::clone(&sent), Arc::clone(&walks));
             sim.carry_by(move |from, bytes| {
                 if from.ip() != SESSION_HOST {
-                    let join = bytes.first().map(|head| head & 0x1f) == Some(T_MID_JOIN);
-                    return if amid && !join {
+                    // A JOIN may go along with an ask, which is lost with it.
+                    let says = read_join(bytes).map_or(0, |(_, len)| len) < bytes.len();
+                    return if amid && says {
                         Carried::Lost
                     } else {
                         Carried::Once

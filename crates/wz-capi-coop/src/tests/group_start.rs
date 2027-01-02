@@ -31,7 +31,7 @@ use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP, TURN
 #[cfg(feature = "liveliness")]
 use super::group_wire::says_behind_a_join;
 use super::group_wire::{
-    asks_what_stands, beacon, beacon_at, hand_in, hand_in_from, walk_datagram,
+    asks_what_stands, beacon, beacon_at, hand_in, hand_in_from, joins_alone, walk_datagram,
 };
 use super::sim::{each_seed, Sim, OPENING_MS};
 use super::{rejoined_after, CatchAll};
@@ -1399,7 +1399,8 @@ fn a_node_of_either_upstream_is_answered_whole_behind_one_join_of_each_member() 
 
 /// Members that open their transports anew at their addresses again and again are answered by JOINs that
 /// come to stand one interval apart, not by one each, where nothing is said to them meanwhile but what
-/// the session asks of them itself, which takes one ahead. Beside a
+/// the session asks of them itself, which takes one ahead. Those are the JOINs that leave alone: one in
+/// the datagram of what is said costs the group none of its own. Beside a
 /// program that puts all the while each put takes one ahead, and where each asks the group right behind
 /// its JOIN each ask is answered at once behind one, and whole: the three ask under one id for different
 /// keys. Nor are there more than were met by then. A
@@ -1433,7 +1434,7 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
             network.keeps.store(true, Ordering::SeqCst);
             let members = open_members(&turns, &network, 1, 0, 60_000);
             turns.for_ms(OPENING_MS);
-            let joins = || network.beacons_of(1);
+            let joins = || joins_alone(&network, 1, 0);
             // The number whose id the next node opens under, another at each opening.
             let named = Cell::new(0);
             let opens = |stock: u8, key: &str, asks: bool| {
@@ -1505,7 +1506,7 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
                 let mut behind: Vec<Vec<NetworkMessage>> = Vec::new();
                 for (from, datagram) in &network.datagrams.lock().unwrap()[begins..] {
                     if *from == 1 {
-                        if super::is_beacon(datagram) {
+                        if read_join(datagram).is_some_and(|(_, len)| len == datagram.len()) {
                             behind.push(Vec::new());
                         }
                         walk_datagram(datagram, |said| {
@@ -3714,16 +3715,13 @@ fn a_member_that_was_silent_for_its_lease_joins_ahead_of_its_first_value() {
             assert!(hears.group_member_zids().is_empty(), "CONTROL: {case}");
             assert_eq!(let_go, puts_on, "CONTROL: {case}");
             heard.lock().unwrap().clear();
-            let since = network.beacons.lock().unwrap().len();
+            let since = network.datagrams.lock().unwrap().len();
             network.full.lock().unwrap().clear();
             network.writable(1);
             for value in 1..=3 {
                 put(value).expect("a put the group has room for");
             }
-            let joins = || {
-                let beacons = network.beacons.lock().unwrap();
-                beacons[since..].iter().filter(|of| **of == 1).count()
-            };
+            let joins = || joins_alone(&network, 1, since);
             assert_eq!(joins(), 1, "{case}");
             turns.for_ms(LEASE_MS / 8);
             assert_eq!(*heard.lock().unwrap(), [1, 2, 3], "{case}");
@@ -6342,9 +6340,9 @@ fn what_a_node_said_before_it_was_met_is_read_in_its_order() {
 /// it had, as zenoh-pico does at each declaration that names a key by a number it was not told
 /// (`vendor/zenoh-pico/src/session/interest.c` @ `_Z_ERROR_RETURN(_Z_ERR_KEYEXPR_UNKNOWN);`), hears
 /// each value put and each query while it stands, and is answered each time it asks: what is said to it
-/// goes behind a JOIN, however lately the last left. Each member's JOINs are no more than the node's
-/// openings and its asks, a silent member's too, each opening being at a new address; and none leaves
-/// once the node stays, two members answering no JOIN of each other's. The CONTROL is a JOIN each
+/// goes behind a JOIN, however lately the last left. Each member's JOINs alone in a datagram are no more
+/// than the node's openings and its asks, a silent member's too, each opening being at a new address; and
+/// none leaves once the node stays, two members answering no JOIN of each other's. The CONTROL is a JOIN each
 /// interval of a member that says nothing. Turned red by a message that takes no JOIN ahead
 /// (`MulticastDispatcher::tells_owed_join`), by an answer kept for the JOIN's time
 /// (`DirectSink::answer_member`), or by more JOINs than one for each opening and ask. Run under
@@ -6370,7 +6368,7 @@ fn a_node_that_opens_anew_all_the_while_hears_what_is_said_to_it() {
         network.keeps.store(true, Ordering::SeqCst);
         let members = open_members(&turns, &network, 2, 0, 60_000);
         turns.for_ms(OPENING_MS);
-        let joins = || [1, 2].map(|member| network.beacons_of(member));
+        let joins = || [1, 2].map(|member| joins_alone(&network, member, 0));
         let lasts_ms = u64::from(OPENINGS) * APART_MS;
         // At most: one an interval, and those the interval widens by.
         let apart = usize::try_from(lasts_ms / JOIN_APART_MS).expect("a few")

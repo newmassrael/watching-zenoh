@@ -10015,9 +10015,9 @@ mod mapped {
         each_seed(|seed| {
             let turns = Turns::new(seed);
             use wz_capi_port::ReplyCallback;
+            use wz_session_core::join_decode::read_join;
             use wz_session_core::query_options::QueryOptions;
             use wz_session_core::reply_sink::ReplyRef;
-            use wz_session_core::wire_const::T_MID_JOIN;
 
             let network = Arc::new(Network::default());
             let first = open_mapped_in(&turns, &network, 1).expect("the first joins");
@@ -10049,16 +10049,11 @@ mod mapped {
                 ReplyCallback::shared(|_view: &ReplyRef<'_>| {}),
             );
             assert!(issued.is_ok(), "the get was asked");
-            // The query is the first datagram after the clear that is not a beacon.
+            // The query is the first datagram after the clear that is more than a JOIN.
             turns.until("the query to leave", || {
-                network
-                    .datagrams
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|(from, datagram)| {
-                        *from == 1 && datagram.first().is_some_and(|h| h & 0x1f != T_MID_JOIN)
-                    })
+                let sent = network.datagrams.lock().unwrap();
+                let joins = |datagram: &[u8]| read_join(datagram).map_or(0, |(_, len)| len);
+                (sent.iter()).any(|(from, datagram)| *from == 1 && joins(datagram) < datagram.len())
             });
             assert!(
                 !carried(&network, 1, b"mapped/q"),
@@ -14781,7 +14776,11 @@ mod member_interest {
         turns.for_ms(OPENING_MS);
         let joins = |since: usize| {
             let sent = network.datagrams.lock().unwrap();
-            let joins = |(_, datagram): &&(u8, Vec<u8>)| crate::tests::is_beacon(datagram);
+            // Alone: one goes along with what the session says close behind a meeting.
+            let joins = |(_, datagram): &&(u8, Vec<u8>)| {
+                let join = wz_session_core::join_decode::read_join(datagram);
+                join.is_some_and(|(_, len)| len == datagram.len())
+            };
             sent[since..].iter().filter(joins).count()
         };
         let reads = || turns.for_ms(40);
