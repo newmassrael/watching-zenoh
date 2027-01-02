@@ -34,3 +34,14 @@ configuration stays linked until that behaviour is behind its own pointer (secti
 
 Not built. The `dtls/` dial, the port's listener and the sockets both hold are still typed into
 the host's link stack, which the session's links are composed of.
+
+## 4. A config's group rows
+
+A behaviour a door alone states needs no name to be left out: the door writes the pointer, and a
+program that calls no such door refers to none of its bodies, whichever open it takes.
+
+The admission of a config's group rows is such a behaviour. The rows hold the pointer
+(`StatedGroups`, `crates/wz-capi-pico/src/session_groups.rs`), written by the one function that
+holds a row, so `zext_config_group`, a document's `zext/groups` and listen list, and an open
+table state it without a list of doors to keep. The open asks the pointer where it asked whether
+the config states a row. The group the listen key names is joined as before.
