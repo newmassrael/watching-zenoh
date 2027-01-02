@@ -1015,7 +1015,8 @@ fn a_session_that_owes_a_group_with_no_room_rests() {
 /// what else the program says on that group: each token declared offers the JOIN first, which the full
 /// stack refuses, and the read has nothing to do before the room comes. The CONTROLs are that the read
 /// waits for the room, that the stack took nothing, and that it has each token once there is room.
-/// Turned red by a JOIN refused that wakes the read each time (`GroupTx::arm_for_room`).
+/// Turned red by a JOIN refused (`GroupTx::join_met`) or a token owed (`GroupTx::owe_telling`) that
+/// wakes the read each time.
 #[cfg(all(
     feature = "app-transport",
     feature = "interest-answer",
