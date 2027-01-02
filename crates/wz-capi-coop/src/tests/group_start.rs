@@ -3734,6 +3734,110 @@ fn a_member_that_was_silent_for_its_lease_joins_ahead_of_its_first_value() {
     });
 }
 
+/// A group's lease in the scenes of a node silent past it.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+const SILENT_LEASE_MS: u64 = 4_000;
+
+/// A node that holds a token on each of `keys`, whose socket took nothing for longer than its lease at the
+/// address it had and takes datagrams again from here on, before the node steps: the member that stayed
+/// and let go of it, the node, and how many datagrams were sent as its room came. Each declares first what
+/// `declares` has it, and the one that stayed does `tells` as the silence ends.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+fn silent_past_its_lease(
+    turns: &Turns,
+    network: &Arc<Network>,
+    keys: &[&str],
+    declares: impl FnOnce(&WorldMember, &EngineHold<WorldMember>),
+    tells: impl FnOnce(&WorldMember),
+) -> ([EngineHold<WorldMember>; 2], usize) {
+    use wz_capi_port::PeerLists;
+
+    let [stays, node] = [1, 2].map(|member| {
+        let mut config = member_config(member, GROUP);
+        config.groups[0].profile.join_interval_ms = SILENT_LEASE_MS / 4;
+        config.groups[0].profile.lease_ms = SILENT_LEASE_MS;
+        (turns.open(network, member, config)).expect("the member joins")
+    });
+    declares(&stays, &node);
+    for key in keys {
+        says(&node, key);
+    }
+    turns.until("the members to meet", || {
+        stays.group_member_zids().len() == 1 && node.group_member_zids().len() == 1
+    });
+    turns.for_ms(OPENING_MS);
+    network.full.lock().unwrap().push(2);
+    turns.for_ms(2 * SILENT_LEASE_MS);
+    assert!(stays.group_member_zids().is_empty(), "CONTROL: let go of");
+    tells(&stays);
+    let sent = network.datagrams.lock().unwrap().len();
+    network.full.lock().unwrap().clear();
+    network.writable(2);
+    ([stays, node], sent)
+}
+
+/// A get that ends a node's silence past its lease, whose send the JOIN goes ahead of, leaves behind the
+/// tokens the node holds, blocking or droppable. The CONTROL is that it was issued. Turned red by a JOIN
+/// that ends such a silence and has nothing wait for the tokens (`GroupTx::join_at_once`), or by a get that
+/// gives a group up where its own JOIN has it wait. Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+#[test]
+fn a_get_that_ends_a_silence_past_the_lease_goes_behind_the_tokens_its_node_holds() {
+    use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    const KEYS: [&str; 2] = ["demo/alive/1", "demo/alive/2"];
+    each_seed(|seed| {
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            let case = format!("{congestion:?}, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            turns.spend_idle_waits();
+            let network = Arc::new(Network::default());
+            let (sessions, sent) =
+                silent_past_its_lease(&turns, &network, &KEYS, |_, _| {}, |_| {});
+            let mut opts = QueryOptions::get().with_congestion_control(congestion);
+            opts.allowed_destination = Locality::Remote;
+            opts.timeout_ms = 1_000;
+            let issued = sessions[1].issue_get(
+                &GetOrder::plain("demo/asked", &WireKey::literal(), GetOf::Query(opts.ask())),
+                None,
+                ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+            );
+            assert_eq!(issued, Ok(1), "CONTROL: it leaves, {case}");
+            let mut said = said_since(&network, sent);
+            said.retain(|said| said != "join");
+            assert_eq!(said, ["demo/alive/1", "demo/alive/2", "get"], "{case}");
+            for session in sessions {
+                SessionDrive::close(&*session);
+            }
+        }
+    });
+}
+
 /// What a node says first once its socket takes datagrams again, silent for longer than its lease at the
 /// address it had, so that the others let go of it, is the JOIN they know it anew by, the tokens it holds
 /// and then its first value: one its program puts before the node steps again, one a callback puts in
@@ -3752,13 +3856,12 @@ fn a_member_that_was_silent_for_its_lease_joins_ahead_of_its_first_value() {
 ))]
 #[test]
 fn a_node_silent_past_its_lease_says_its_tokens_ahead_of_its_first_value() {
-    use wz_capi_port::{FanoutError, PeerLists, SubscriberSink};
+    use wz_capi_port::{FanoutError, SubscriberSink};
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;
     use wz_session_core::sink::SampleRef;
 
-    const LEASE_MS: u64 = 4_000;
     const KEYS: [&str; 2] = ["demo/alive/1", "demo/alive/2"];
     const VALUE: &str = "demo/value";
     const TELLS: &str = "demo/tells";
@@ -3791,52 +3894,36 @@ fn a_node_silent_past_its_lease_says_its_tokens_ahead_of_its_first_value() {
             let turns = Turns::new(seed);
             turns.spend_idle_waits();
             let network = Arc::new(Network::default());
-            let [stays, node] = [1, 2].map(|member| {
-                let mut config = member_config(member, GROUP);
-                config.groups[0].profile.join_interval_ms = LEASE_MS / 4;
-                config.groups[0].profile.lease_ms = LEASE_MS;
-                (turns.open(&network, member, config)).expect("the member joins")
-            });
             let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
-            let into = Arc::clone(&heard);
-            let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                into.lock().unwrap().extend_from_slice(sample.payload);
-            });
-            let ask = ListenerAsk::subscriber(Locality::Any, sink);
-            (stays.declare_entity_on_wire(VALUE, WireKey::literal(), None, ask))
-                .expect("a session with ids left declares");
             let answered: Arc<Mutex<Option<Option<FanoutError>>>> = Arc::default();
-            let (told, session) = (Arc::clone(&answered), EngineHold::downgrade(&node));
-            let sink = SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                let node = session.upgrade().expect("it is open");
-                *told.lock().unwrap() = Some(put(&node, VALUE, congestion));
-            });
-            let ask = ListenerAsk::subscriber(Locality::Any, sink);
-            (node.declare_entity_on_wire(TELLS, WireKey::literal(), None, ask))
-                .expect("a session with ids left declares");
-            for key in KEYS.iter().filter(|_| holds) {
-                says(&node, key);
-            }
-            turns.until("the members to meet", || {
-                stays.group_member_zids().len() == 1 && node.group_member_zids().len() == 1
-            });
-            turns.for_ms(OPENING_MS);
-
-            network.full.lock().unwrap().push(2);
-            turns.for_ms(2 * LEASE_MS);
-            assert!(stays.group_member_zids().is_empty(), "CONTROL: {case}");
-            if ends == Ends::Callback {
-                assert_eq!(
-                    put(&stays, TELLS, CongestionControl::Block),
-                    None,
-                    "CONTROL"
-                );
-            }
-            let sent = network.datagrams.lock().unwrap().len();
+            let keys = if holds { &KEYS[..] } else { &[] };
+            let declares = |stays: &WorldMember, node: &EngineHold<WorldMember>| {
+                let into = Arc::clone(&heard);
+                let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().extend_from_slice(sample.payload);
+                });
+                let ask = ListenerAsk::subscriber(Locality::Any, sink);
+                (stays.declare_entity_on_wire(VALUE, WireKey::literal(), None, ask))
+                    .expect("a session with ids left declares");
+                let (told, session) = (Arc::clone(&answered), EngineHold::downgrade(node));
+                let sink = SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    let node = session.upgrade().expect("it is open");
+                    *told.lock().unwrap() = Some(put(&node, VALUE, congestion));
+                });
+                let ask = ListenerAsk::subscriber(Locality::Any, sink);
+                (node.declare_entity_on_wire(TELLS, WireKey::literal(), None, ask))
+                    .expect("a session with ids left declares");
+            };
+            let tells = |stays: &WorldMember| {
+                if ends == Ends::Callback {
+                    let sent = put(stays, TELLS, CongestionControl::Block);
+                    assert_eq!(sent, None, "CONTROL: {case}");
+                }
+            };
+            let ([stays, node], sent) =
+                silent_past_its_lease(&turns, &network, keys, declares, tells);
             #[cfg(feature = "link-facts")]
             let lost = lost_by(&node);
-            network.full.lock().unwrap().clear();
-            network.writable(2);
             let answer = match ends {
                 Ends::Program => put(&node, VALUE, congestion),
                 Ends::Callback => {
@@ -3848,12 +3935,12 @@ fn a_node_silent_past_its_lease_says_its_tokens_ahead_of_its_first_value() {
                     put(&node, VALUE, congestion)
                 }
             };
-            turns.for_ms(LEASE_MS / 2);
+            turns.for_ms(SILENT_LEASE_MS / 2);
 
             let said = said_since(&network, sent);
             let value = said.iter().position(|said| said == "value");
             let ahead = said[..value.unwrap_or(said.len())].iter();
-            let held = KEYS.into_iter().filter(|_| holds);
+            let held = keys.iter().copied();
             let ordered = said.first().is_some_and(|said| said == "join")
                 && ahead
                     .map(String::as_str)
