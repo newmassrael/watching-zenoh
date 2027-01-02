@@ -1918,10 +1918,7 @@ fn a_member_whose_link_is_laid_again_puts_nothing_ahead_of_the_tokens_it_holds()
                     let stepped = member.holding_the_group_place_as_its_read(|| {
                         let stepped = SessionDrive::step_once(&*member, 0);
                         if !lan.moved.load(Relaxed) {
-                            let (member, value): (&MemberEngine, u8) = (&member, value);
-                            std::thread::scope(|threads| {
-                                threads.spawn(move || put(member, value));
-                            });
+                            super::sim::as_another_thread(|| put(&member, value));
                         }
                         stepped
                     });
