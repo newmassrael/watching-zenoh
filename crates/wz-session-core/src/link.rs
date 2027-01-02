@@ -2500,7 +2500,7 @@ impl Unacknowledged {
 
     /// `more` beside it.
     pub fn add(&mut self, more: Self) {
-        let bytes = Self::of(self.bytes() + more.bytes());
+        let bytes = Self::of(self.bytes().saturating_add(more.bytes()));
         *self = Self(bytes.0 | (self.0 | more.0) & Self::UNTOLD.0);
     }
 }
