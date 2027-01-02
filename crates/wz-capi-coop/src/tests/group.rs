@@ -2373,12 +2373,17 @@ fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
     let network = Arc::new(Network::default());
     // The member's beacon is due every 100 ms (`member_config`).
     let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
-    SessionDrive::start_read_task(&*member).expect("the read task starts");
-    until("the beacon of the open", || network.beacons_of(1) >= 1);
+    assert!(
+        network.beacons_of(1) >= 1,
+        "CONTROL: the open's beacon left"
+    );
     let held_at = member
         .holding_the_group_place(|| {
             let beacons = network.beacons_of(1);
             let waits = member.takes.group_step_waits.load(Ordering::Relaxed);
+            // Begun here, as a step is counted ahead of its wait for the place: one that came
+            // between the hold and the count above would wait there counted already.
+            SessionDrive::start_read_task(&*member).expect("the read task starts");
             // The witness that a beacon fell due: the read's step at the due waits for the place.
             until("the read to wait for the group's place at its due", || {
                 member.takes.group_step_waits.load(Ordering::Relaxed) > waits
@@ -2883,11 +2888,13 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
     // No JOIN falls due while the test runs: the step that finds the link lost waits for the
     // place at its look alone, where a step that owes the group a send waits for it ahead of that.
     let member = quiet_member(&network);
-    SessionDrive::start_read_task(&*member).expect("the read task starts");
     member
         .holding_the_group_place(|| {
             let looks = member.takes.group_looks.load(Ordering::Relaxed);
             network.cut(1);
+            // Begun here, as a look is counted ahead of its wait for the place: one that came
+            // between the hold and the count above would wait there counted already.
+            SessionDrive::start_read_task(&*member).expect("the read task starts");
             until("the read to wait for the group's place at the end", || {
                 member.takes.group_looks.load(Ordering::Relaxed) > looks
             });
