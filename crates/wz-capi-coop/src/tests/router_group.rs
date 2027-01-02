@@ -551,6 +551,38 @@ impl Bridge {
     }
 }
 
+/// A put the node's read routes to its group, which ends a silence of the node past its lease, reaches the
+/// member behind the JOIN that goes ahead of it. The CONTROL is one routed before the silence. Turned red by
+/// a relay that lets go of the group's sends ahead of that JOIN alone, which holds them anew
+/// (`GroupTx::relay`).
+#[test]
+fn a_put_routed_as_a_silence_past_the_lease_ends_reaches_the_member() {
+    const DOWN: &str = "demo/grp/down";
+    let config = node_config(vec![join(GROUP, 0)]);
+    let policy = crate::engine::resolve_policy(&config);
+    let of_member = crate::engine::resolve_policy(&member_config(Side::Member.id(), GROUP));
+    let bridge = Bridge::open(config, policy, of_member, crate::OpenKeyIds::none);
+    let heard = hear(&bridge.member, DOWN);
+    put_until_heard(
+        &bridge.turns,
+        &bridge.client,
+        DOWN,
+        b"0",
+        &heard,
+        "CONTROL: the client's put did not reach the member",
+    );
+    bridge.turns.for_ms(200);
+    heard.lock().unwrap().clear();
+    let remote = PublishOptions::put().with_locality(Locality::Remote);
+    bridge
+        .client
+        .publish_on_wire_all(DOWN, &WireKey::literal(), b"1", &remote)
+        .expect("a put the transport carries");
+    bridge.turns.passes(25_000);
+    bridge.turns.for_ms(200);
+    assert_eq!(*heard.lock().unwrap(), [b"1".to_vec()]);
+}
+
 /// What the router hands a group whose send place another send holds, for as long as its chain takes.
 #[cfg(wz_read_leaves)]
 mod behind_a_send {

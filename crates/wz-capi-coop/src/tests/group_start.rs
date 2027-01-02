@@ -4044,6 +4044,8 @@ fn a_reply_that_ends_a_silence_past_the_lease_goes_behind_the_tokens_its_node_ho
             said.retain(|said| said != "join");
             let mut expected = keys.to_vec();
             expected.push("reply");
+            // The tokens are said once more behind a beacon to come, for a member that lost them.
+            said.truncate(expected.len());
             assert_eq!(said, expected, "{case}");
             let third = third.lock().unwrap().take();
             for session in sessions.into_iter().chain(third) {
