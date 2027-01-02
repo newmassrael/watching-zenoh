@@ -3762,7 +3762,7 @@ const SILENT_DROP_US: u64 = 10_000;
 /// A node that holds a token on each of `keys`, whose socket took nothing for longer than its lease at the
 /// address it had and takes datagrams again from here on, before the node steps: the member that stayed
 /// and let go of it, the node, and how many datagrams were sent as its room came. Each declares first what
-/// `declares` has it, and the one that stayed does `tells` as the silence ends.
+/// `declares` has it, which may open more members, and the one that stayed does `tells` as the silence ends.
 #[cfg(all(
     feature = "multicast-beside-unicast",
     feature = "push",
@@ -3792,12 +3792,17 @@ fn silent_past_its_lease(
         says(&node, key);
     }
     turns.until("the members to meet", || {
-        stays.group_member_zids().len() == 1 && node.group_member_zids().len() == 1
+        !stays.group_member_zids().is_empty() && !node.group_member_zids().is_empty()
     });
     turns.for_ms(OPENING_MS);
+    let met = stays.group_member_zids().len();
     network.full.lock().unwrap().push(2);
     turns.for_ms(2 * SILENT_LEASE_MS);
-    assert!(stays.group_member_zids().is_empty(), "CONTROL: let go of");
+    assert_eq!(
+        stays.group_member_zids().len(),
+        met - 1,
+        "CONTROL: let go of"
+    );
     tells(&stays);
     let sent = network.datagrams.lock().unwrap().len();
     network.full.lock().unwrap().clear();
@@ -3980,7 +3985,8 @@ fn a_node_silent_past_its_lease_says_its_tokens_ahead_of_its_first_value() {
 }
 
 /// A reply a callback makes in the step that ends its node's silence past the lease leaves once, behind
-/// the JOIN and the tokens the node holds. The CONTROL is a node that holds none. Turned red by a JOIN that
+/// the JOIN and the tokens the node holds. The CONTROLs are a node that holds none, and the query, which a
+/// group with a third member is asked. Turned red by a JOIN that
 /// ends such a silence and has nothing wait for the tokens (`GroupTx::join_at_once`), or by a reply lost
 /// behind it. Run under each seed of `SEEDS`.
 #[cfg(all(
@@ -4007,7 +4013,10 @@ fn a_reply_that_ends_a_silence_past_the_lease_goes_behind_the_tokens_its_node_ho
             let turns = Turns::new(seed);
             turns.spend_idle_waits();
             let network = Arc::new(Network::default());
+            let third = Mutex::new(None);
             let declares = |_: &WorldMember, node: &EngineHold<WorldMember>| {
+                let opened = turns.open(&network, 3, member_config(3, GROUP));
+                *third.lock().unwrap() = Some(opened.expect("the member joins"));
                 let answer = |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                     (out.send(AnswerParts::keyed(query.keyexpr, b"served")))
                         .expect("a reply on the query's own key");
@@ -4026,7 +4035,7 @@ fn a_reply_that_ends_a_silence_past_the_lease_goes_behind_the_tokens_its_node_ho
                     None,
                     ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
                 );
-                assert!(issued.is_ok(), "CONTROL: {issued:?}, {case}");
+                assert_eq!(issued, Ok(1), "CONTROL: {case}");
             };
             let (sessions, sent) = silent_past_its_lease(&turns, &network, keys, declares, asks);
             turns.for_ms(SILENT_LEASE_MS / 2);
@@ -4036,7 +4045,8 @@ fn a_reply_that_ends_a_silence_past_the_lease_goes_behind_the_tokens_its_node_ho
             let mut expected = keys.to_vec();
             expected.push("reply");
             assert_eq!(said, expected, "{case}");
-            for session in sessions {
+            let third = third.lock().unwrap().take();
+            for session in sessions.into_iter().chain(third) {
                 SessionDrive::close(&*session);
             }
         }
@@ -4090,7 +4100,8 @@ fn a_token_declared_in_a_silence_past_the_lease_is_said_once_and_ended() {
             assert_eq!(said_since(&network, sent), expected, "{case}");
             if ends {
                 node.undeclare_entity(row.lock().unwrap().take().expect("it was declared"));
-                expected.push("gone");
+                // An end is said behind its declaration, for a member that lost that.
+                expected.extend([NEW, "gone"]);
             }
             turns.for_ms(OPENING_MS);
             expected.retain(|said| *said != "join");

@@ -430,12 +430,15 @@ fn a_telling_the_full_socket_refuses_again_is_told_at_its_room() {
             let link = socket.link.lock().unwrap().expect("the group was joined");
             let _ = transport.event(link, ProgramEvent::Writable);
             step();
-            assert_eq!(told(), [1, 1], "told at the room");
+            // A silence of a JOIN's interval is past the lease: the members let go of the node, which
+            // says all it holds behind the JOIN they know it anew by.
+            let again = usize::from(join_first && cfg!(wz_group_tokens_first));
+            assert_eq!(told(), [1 + again, 1], "told at the room");
             for _ in 0..3 {
                 sim.advance_ms(tick / 1_000);
                 step();
             }
-            assert_eq!(told(), [1, 1], "and none told again");
+            assert_eq!(told(), [1 + again, 1], "and none told again");
             SessionDrive::close(&*member);
         });
     }
@@ -566,9 +569,12 @@ fn a_close_waits_for_the_room_the_programs_stack_makes_for_its_group() {
             let began_us = sim.clock().now_us();
             let _ = sim.take_waits();
             SessionDrive::close(&*member);
+            // The close waited the lease out, so the members let go of the node, which says all it
+            // holds behind the JOIN they know it anew by.
+            let again = makes_room && cfg!(wz_group_tokens_first);
             assert_eq!(
                 told(),
-                [1, usize::from(makes_room)],
+                [1 + usize::from(again), usize::from(makes_room)],
                 "room: {makes_room}, stepped: {stepped}"
             );
             let waits = sim.take_waits();
