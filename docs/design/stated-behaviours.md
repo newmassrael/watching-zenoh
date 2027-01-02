@@ -42,6 +42,7 @@ program that calls no such door refers to none of its bodies, whichever open it 
 
 The admission of a config's group rows is such a behaviour. The rows hold the pointer
 (`StatedGroups`, `crates/wz-capi-pico/src/session_groups.rs`), written by the one function that
-holds a row, so `zext_config_group`, a document's `zext/groups` and listen list, and an open
-table state it without a list of doors to keep. The open asks the pointer where it asked whether
+holds a row, so `zext_config_group`, a document's `zext/groups` and listen list, handed as text
+or as a file, and an open table state it. Those ways are listed once, in the test
+`every_way_to_state_a_group_row_states_what_admits_it`. The open asks the pointer where it asked whether
 the config states a row. The group the listen key names is joined as before.

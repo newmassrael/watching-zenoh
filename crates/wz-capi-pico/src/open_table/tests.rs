@@ -794,6 +794,75 @@ mod made {
         assert_eq!(locators(&read).len(), 2);
     }
 
+    /// Every way a group row enters a config leaves it stating what admits the row, and so does the
+    /// table made of that config, whose rows name whose they were (`group_from`); a config that
+    /// states no row states none. The ways are listed here and nowhere else: one that states a row
+    /// without [`StatedGroups::state`](crate::session_groups::StatedGroups) fails its entry.
+    #[cfg(all(feature = "session-groups", feature = "peer"))]
+    #[test]
+    fn every_way_to_state_a_group_row_states_what_admits_it() {
+        use crate::session_groups::{admission, zext_config_group};
+        use wz_session_core::limits::SessionLimits;
+
+        const GROUP: &str = "udp/224.0.0.226:7450#iface=lo";
+        const ROWS: &str = r#"{ mode: "peer", zext: { groups: [ { endpoint: "udp/224.0.0.226:7450#iface=lo" } ] } }"#;
+        let admitted = |config: &Config| -> Option<Vec<String>> {
+            let admit = admission(config.state())?;
+            let groups = admit(config.state(), None, &SessionLimits::defaults())
+                .unwrap_or_else(|code| panic!("refused with {code}"));
+            Some(groups.into_iter().map(|group| group.endpoint).collect())
+        };
+
+        let mut door = Config::new();
+        let endpoint = std::ffi::CString::new(GROUP).expect("no NUL");
+        // SAFETY: a live config, a NUL-terminated locator, no id and no options.
+        let code = unsafe {
+            zext_config_group(
+                door.loaned(),
+                core::ptr::null(),
+                endpoint.as_ptr(),
+                core::ptr::null(),
+            )
+        };
+        assert_eq!(code, Z_OK);
+        let listened = of(r#"{ mode: "peer", listen: { endpoints:
+                   [ "tcp/192.0.2.1:7447", "udp/224.0.0.226:7450#iface=lo" ] } }"#);
+        #[allow(unused_mut)]
+        let mut ways = vec![
+            ("door", door),
+            ("zext/groups", of(ROWS)),
+            ("listen list", listened),
+        ];
+        #[cfg(all(feature = "os-host", any(unix, windows), not(miri)))]
+        {
+            let file = crate::config_policy::tests::TestFile::new("groups.json5", ROWS.as_bytes());
+            let mut config = Config::new();
+            assert_eq!(config.hand_file(file.path().as_bytes()), Z_OK);
+            ways.push(("file", config));
+        }
+        for (way, config) in &ways {
+            let expected = Some(vec![String::from(GROUP)]);
+            assert_eq!(admitted(config), expected, "{way}");
+            assert_eq!(admitted(&again(config).0), expected, "{way}, of its table");
+        }
+
+        let mut policy = Config::new();
+        assert_eq!(policy.policy("held-publish-drop", "every-face"), Z_OK);
+        let mut profile = Config::new();
+        assert_eq!(profile.profile("zenoh-pico"), Z_OK);
+        // One group the listen key names is the key's own, and no row.
+        let key =
+            of(r#"{ mode: "peer", listen: { endpoints: [ "udp/224.0.0.226:7450#iface=lo" ] } }"#);
+        for (way, config) in [
+            ("nothing", Config::new()),
+            ("set_policy", policy),
+            ("set_profile", profile),
+            ("the listen key", key),
+        ] {
+            assert_eq!(admitted(&config), None, "{way}");
+        }
+    }
+
     /// Each row a document states of its groups, its links' sets, its key ids, its listen list and its
     /// gossip is stated again as it was. Turned red by a member of a row left out of its table or read
     /// at another place of it.

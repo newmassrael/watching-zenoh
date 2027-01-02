@@ -2299,13 +2299,13 @@ pub(crate) mod tests {
             unsafe { z_config_loan_mut(&mut self.0) }
         }
 
-        fn policy(&mut self, policy: &str, value: &str) -> ZResult {
+        pub(crate) fn policy(&mut self, policy: &str, value: &str) -> ZResult {
             let (policy, value) = (CString::new(policy).unwrap(), CString::new(value).unwrap());
             // SAFETY: a live config and two live strings.
             unsafe { zext_config_set_policy(self.loaned(), policy.as_ptr(), value.as_ptr()) }
         }
 
-        fn profile(&mut self, profile: &str) -> ZResult {
+        pub(crate) fn profile(&mut self, profile: &str) -> ZResult {
             let profile = CString::new(profile).unwrap();
             // SAFETY: a live config and a live string.
             unsafe { zext_config_set_profile(self.loaned(), profile.as_ptr()) }
@@ -6279,18 +6279,18 @@ pub(crate) mod tests {
 
     /// A file the tests write in the system's temporary directory and remove when dropped.
     #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
-    struct TestFile(std::path::PathBuf);
+    pub(crate) struct TestFile(std::path::PathBuf);
 
     #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
     impl TestFile {
-        fn new(name: &str, bytes: &[u8]) -> Self {
+        pub(crate) fn new(name: &str, bytes: &[u8]) -> Self {
             let path =
                 std::env::temp_dir().join(format!("wz-config-file-{}-{name}", std::process::id()));
             std::fs::write(&path, bytes).expect("the test file is written");
             Self(path)
         }
 
-        fn path(&self) -> &str {
+        pub(crate) fn path(&self) -> &str {
             self.0.to_str().expect("a UTF-8 path")
         }
     }
@@ -6304,7 +6304,7 @@ pub(crate) mod tests {
 
     #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
     impl Config {
-        fn hand_file(&mut self, path: &[u8]) -> ZResult {
+        pub(crate) fn hand_file(&mut self, path: &[u8]) -> ZResult {
             let path = CString::new(path).unwrap();
             // SAFETY: a live config and a live string.
             unsafe { zext_config_apply_file(self.loaned(), path.as_ptr()) }
@@ -6439,18 +6439,18 @@ mod build_default_tests {
     use super::PolicyStatements;
     use wz_session_core::policy::{
         ConcurrentReads, HandshakeCookie, HeldPublishDrop, KeepAlivePace, LeaseBesideRead,
-        Original, RedeclaredKeyAnnounce, SessionPolicy, TxExpiryKeepsSession, TxHeldWait,
-        ORIGINAL_DEFAULTS, ORIGINAL_PROFILES, POLICIES,
+        Original, RedeclaredKeyAnnounce, SessionPolicy, TokenEndOnLinkLoss, TxExpiryKeepsSession,
+        TxHeldWait, ORIGINAL_DEFAULTS, ORIGINAL_PROFILES, POLICIES,
     };
     use wz_session_core::policy_binding::PolicyValue;
     use wz_session_core::policy_document::{resolve_under, Overrides, Profile};
 
     /// A caller that names the profile of zenoh-pico opens at the policies a config that states
     /// nothing opens at, whatever snapshot it starts from: this ABI's build holds the profile, and
-    /// the profile states zenoh-pico's own value of every policy a document may state. The four
+    /// the profile states zenoh-pico's own value of every policy a document may state. The five
     /// policies whose default is not zenoh-pico's, `held-publish-drop`, `keep-alive-pace`,
-    /// `lease-beside-read` and `tx-held-wait`, are at zenoh-pico's under the profile and at the
-    /// default where nothing is stated.
+    /// `lease-beside-read`, `tx-held-wait` and `token-end-on-link-loss`, are at zenoh-pico's under
+    /// the profile and at the default where nothing is stated.
     #[test]
     fn naming_zenoh_picos_profile_opens_as_a_config_that_states_nothing() {
         let held = ORIGINAL_PROFILES
@@ -6472,6 +6472,9 @@ mod build_default_tests {
         assert_eq!(opened.tx_held_wait(), TxHeldWait::DEFAULT.is_on());
         own.select_tx_held_wait(TxHeldWait::Off)
             .expect("a build that holds zenoh-pico's profile holds its drop at once");
+        assert_eq!(opened.token_end_on_link_loss(), TokenEndOnLinkLoss::DEFAULT);
+        own.select_token_end_on_link_loss(TokenEndOnLinkLoss::AtOnce)
+            .expect("a build that holds zenoh-pico's profile ends its tokens with the link");
         for base in [SessionPolicy::defaults(), opened] {
             let overrides = Overrides {
                 profile: Some(Profile::find("zenoh-pico").expect("held by this ABI's build")),
