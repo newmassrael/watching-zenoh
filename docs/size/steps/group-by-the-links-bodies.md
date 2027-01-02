@@ -344,7 +344,7 @@ have no definition, field or use left; the definitions still found by `resumes`,
 `ask_tokens_again` are other types' and free functions. Two small judgements stay in the table beside
 the machine, in `multicast_dispatch/nodes.rs`: a frame's head that says nothing of its node is gated
 by the row without it (`admit_member_head`, and `judge_head` for one from an address the node was not
-met at last), and `node_due_ms` drops a due ask where members are not scoped.
+met at last), and `wakes_for` drops a due ask where members are not scoped.
 
 What the steps of section 4 still delete, as read in the tip's MT library (before step 2 moves any of
 them), each type whole:

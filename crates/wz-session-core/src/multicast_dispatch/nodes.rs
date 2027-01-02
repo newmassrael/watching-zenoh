@@ -419,9 +419,9 @@ impl<W: MemberRow> PeerSlot<W> {
     }
 
     /// The row's gates and what its JOIN stated back to `held`.
-    fn goes_back_to(&mut self, held: Numbers) {
+    fn goes_back_to(&self, held: Numbers) {
         self.rx.gates().go_back(held.heard);
-        self.rx.noted_mut().stated = held.stated.to_ne_bytes();
+        self.rx.noted().states(held.stated);
     }
 }
 
@@ -617,30 +617,27 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         duties
     }
 
-    /// The table is walked no later than the node of seat `home` has it, or its ask is due.
+    /// The table is walked no later than a time of the node of seat `home` comes next. An ask of it that is
+    /// due by `now_ms` is noted, which leaves behind the pause of the group's asks ([`Self::takes_ask`]); none
+    /// ever is of a table whose host keeps no member's declarations apart
+    /// ([`MulticastConfig::scope_members`]). A session that holds no link asks nothing and hears no answer, so
+    /// the node's silence alone goes on.
     #[inline(never)]
-    fn wakes_for(&self, home: usize, now_ms: u64) {
-        if let Some(next_ms) = self.node_due_ms(home, now_ms) {
-            self.lapse_by(next_ms);
-        }
-    }
-
-    /// When a time of the node of seat `home` comes next. An ask of it that is due by `now_ms` is noted,
-    /// which leaves behind the pause of the group's asks ([`Self::takes_ask`]); none ever is of a table
-    /// whose host keeps no member's declarations apart ([`MulticastConfig::scope_members`]). A session that
-    /// holds no link asks nothing and hears no answer, so the node's silence alone goes on.
-    pub(super) fn node_due_ms(&self, home: usize, now_ms: u64) -> Option<u64> {
-        let (_, mut times) = self.node_times(home, now_ms)?;
-        let due_ms = &mut times[2];
-        if self.seat(home)?.node.due().0 == Due::Ask {
+    pub(super) fn wakes_for(&self, home: usize, now_ms: u64) {
+        let Some((seat, [former_ms, silent_ms, mut due_ms])) = self.node_times(home, now_ms) else {
+            return;
+        };
+        if seat.node.due().0 == Due::Ask {
             if !self.config.scope_members {
-                *due_ms = None;
+                due_ms = None;
             } else if due_ms.is_some_and(|due_ms| due_ms <= now_ms) {
                 self.wants_ask();
-                *due_ms = None;
+                due_ms = None;
             }
         }
-        times.into_iter().flatten().min()
+        for at_ms in [former_ms, silent_ms, due_ms].into_iter().flatten() {
+            self.lapse_by(at_ms);
+        }
     }
 
     /// The times of the node of seat `home`, the one that is given it first where more than one came:
@@ -706,7 +703,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             (_, Due::Beat) => GroupMemberEvent::BeatOver,
             (_, Due::None | Due::Ask) => return None,
         };
-        let duties = self.turn(home, now_ms, NodeEvent::Bare(event));
+        let duties = self.turn(home, now_ms, NodeEvent::bare(event));
         if event == GroupMemberEvent::FormerOver {
             seat.node.former_ended();
         }
@@ -857,7 +854,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if let Some(of) = of.filter(|of| Some(*of) != home) {
             if !self.moves_from(row, false) {
                 let event = GroupMemberEvent::RowTaken;
-                duties = Some(self.turn(of, now_ms, NodeEvent::Bare(event)));
+                duties = Some(self.turn(of, now_ms, NodeEvent::bare(event)));
                 self.forget_node(of);
             }
         }
@@ -1092,20 +1089,17 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// as the word that has it so came, `last` whether the node was met there last, and `ends_ms` when a
     /// lease of the life before is over. Whether the numbers held are of another life than its next.
     fn renumbers(
-        &mut self,
+        &self,
         row: usize,
         duties: NodeDuties,
         (before, last): (Option<Numbers>, bool),
         ends_ms: Option<u64>,
     ) -> bool {
-        let Some(home) = self.home_at(row) else {
+        let (Some(slot), Some(seat)) = (self.peers.get(row), self.seat_of(row)) else {
             return false;
         };
         let mut anew = false;
         for duty in duties.duties {
-            let Some(seat) = self.seat(home) else {
-                return anew;
-            };
             match duty {
                 Duty::DoubtLife => {
                     anew = true;
@@ -1128,18 +1122,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     let was = seat.was().filter(|_| last);
                     seat.hold_was(None);
                     if let Some(was) = was {
-                        if let Some(slot) = self.peers.get_mut(row) {
-                            slot.goes_back_to(was);
-                        }
+                        slot.goes_back_to(was);
                     }
                 }
                 _ => {}
             }
         }
-        if let Some(seat) = self.seat(home) {
-            if seat.node.held().proved() {
-                seat.hold_was(None);
-            }
+        if seat.node.held().proved() {
+            seat.hold_was(None);
         }
         anew
     }
@@ -1289,7 +1279,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             stood: self.owes_join.stood(self.config.lease_ms, now_ms),
             awaited: self.owes_join.next.is(NextAsk::HELD),
         };
-        met.duties = self.turn(home, now_ms, NodeEvent::Join(said));
+        met.duties = self.turn(home, now_ms, NodeEvent::join(said));
         if let Some(seat) = self.seat(home) {
             if !was_last {
                 seat.hold_was(None);
@@ -1362,7 +1352,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             was: MemberLife::Unknown.into(),
             far,
         };
-        let duties = self.turn(home, now_ms, NodeEvent::Frame(said));
+        let duties = self.turn(home, now_ms, NodeEvent::frame(said));
         debug_assert!(duties.duties.is_none(), "a life that goes on");
         seat.hold_was(None);
     }
@@ -1407,7 +1397,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             slot.list().missed();
         }
         self.home_at(row).map_or(NodeDuties::NONE, |home| {
-            self.give(home, now_ms, NodeEvent::Bare(GroupMemberEvent::NodeHole))
+            self.give(home, now_ms, NodeEvent::bare(GroupMemberEvent::NodeHole))
         })
     }
 
@@ -1475,33 +1465,24 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         head: crate::peer_row::RxHead,
         now_ms: u64,
     ) -> HeadMet {
-        let unknown = |table: &Self| {
-            table.note_unmet();
-            HeadMet::of(HeadIngest::UnknownPeer)
+        // Of one that says something of its node: its next word at the address it was met at last.
+        let tells = head.reliable && head.priority == crate::qos::Priority::DEFAULT;
+        let is_last = |row: usize, seat: &NodeSeat| usize::from(seat.last.get()) == row;
+        let known = row.and_then(|row| Some((row, self.peers.get(row)?, self.seat_of(row)?)));
+        let Some((row, slot, seat)) = known.filter(|(row, slot, seat)| {
+            let rises = tells && slot.ear == Ear::Fell && is_last(*row, seat);
+            slot.stands() || rises && slot.is_free() && self.has_room()
+        }) else {
+            self.note_unmet();
+            return HeadMet::of(HeadIngest::UnknownPeer);
         };
-        let Some(row) = row else {
-            return unknown(self);
-        };
-        let (Some(slot), Some(home)) = (self.peers.get(row), self.home_at(row)) else {
-            return unknown(self);
-        };
-        let (Some(seat), last) = (self.seat(home), self.is_met_last(row)) else {
-            return unknown(self);
-        };
-        let stands = slot.stands();
-        let rises = slot.ear == Ear::Fell && last && slot.is_free() && self.has_room();
-        if !stands && !rises {
-            return unknown(self);
-        }
+        let (stands, last) = (slot.stands(), is_last(row, seat));
         let stale = HeadIngest::Judged {
             peer_idx: row,
             sn_mask: slot.rx.gates().ring(),
             verdict: sn::RxAdmit::Stale,
         };
-        if !(last && head.reliable && head.priority == crate::qos::Priority::DEFAULT) {
-            if !stands {
-                return unknown(self);
-            }
+        if !(last && tells) {
             slot.rx.heard(now_ms);
             if seat.node.held().adrift() {
                 return HeadMet::of(stale);
@@ -1512,6 +1493,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             return met;
         }
+        let home = slot.home.row();
         let before = slot.numbers();
         let held = Held {
             life: seat.node.life.get(),
@@ -1529,7 +1511,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             was: was.into(),
             far,
         };
-        let duties = self.turn(home, now_ms, NodeEvent::Frame(said));
+        let duties = self.turn(home, now_ms, NodeEvent::frame(said));
         self.renumbers(row, duties, (before, last), Some(ends_ms));
         self.wakes_for(home, now_ms);
         let mut met = HeadMet {
@@ -1537,28 +1519,24 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             arrived: None,
             duties,
         };
-        let reads = self
-            .seat(home)
-            .is_some_and(|seat| seat.node.here() && seat.node.held().reads());
-        if !stands && reads {
-            met.arrived = self.rises(row, now_ms);
-        }
-        let Some(slot) = self.standing_at(row) else {
+        let reads = seat.node.here() && seat.node.held().reads();
+        if !stands && !reads {
             self.note_unmet();
             return met;
-        };
+        }
         slot.rx.heard(now_ms);
         met.judged = if reads { slot.gated(row, head) } else { stale };
         #[cfg(feature = "group-key-form")]
         if met.judged.skips() {
             slot.list().missed();
         }
-        if let Some(seat) = self.seat(home) {
-            match met.judged.verdict() {
-                Some(sn::RxAdmit::Gap { .. }) => seat.ended.skips(),
-                Some(sn::RxAdmit::Stale) => seat.ended.drops(),
-                _ => {}
-            }
+        match met.judged.verdict() {
+            Some(sn::RxAdmit::Gap { .. }) => seat.ended.skips(),
+            Some(sn::RxAdmit::Stale) => seat.ended.drops(),
+            _ => {}
+        }
+        if !stands {
+            met.arrived = self.rises(row, now_ms);
         }
         met
     }
@@ -1631,13 +1609,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 seat.node.far.set(seat.node.far.get() && many);
             }
             // Of an address it stood at no more it was told by then.
-            let over = NodeEvent::AddressOver(GroupMemberAddressOverRef { here });
+            let over = NodeEvent::address_over(GroupMemberAddressOverRef { here });
             lost.is_some().then_some(over)
         } else if !leaves {
-            Some(NodeEvent::Bare(GroupMemberEvent::NodeSilent))
+            Some(NodeEvent::bare(GroupMemberEvent::NodeSilent))
         } else {
             over = lost.is_some() || !self.moves_from(row, false);
-            over.then_some(NodeEvent::Bare(GroupMemberEvent::NodeLeft))
+            over.then_some(NodeEvent::bare(GroupMemberEvent::NodeLeft))
         };
         let duties = event.map_or(NodeDuties::NONE, |event| self.turn(home, now_ms, event));
         if over {
@@ -1656,14 +1634,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let TokenSaid { ours, asked } = said;
         let here = is_here(sender);
         let said = GroupMemberWordTokenRef { ours, asked, here };
-        self.given(sender, now_ms, NodeEvent::WordToken(said))
+        self.given(sender, now_ms, NodeEvent::word_token(said))
     }
 
     /// The node of the tag `sender` took back something it declared.
     pub fn word_end(&self, sender: u64, now_ms: u64) -> NodeDuties {
         let here = is_here(sender);
         let said = GroupMemberWordEndRef { here };
-        self.given(sender, now_ms, NodeEvent::WordEnd(said))
+        self.given(sender, now_ms, NodeEvent::word_end(said))
     }
 
     /// The node of the tag `sender` declared something by the number of a key this node did not hear it
@@ -1680,7 +1658,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.given(
             sender,
             now_ms,
-            NodeEvent::Bare(GroupMemberEvent::WordUnread),
+            NodeEvent::bare(GroupMemberEvent::WordUnread),
         )
     }
 
@@ -1795,7 +1773,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// The node of the tag `sender` ended an answer.
     pub fn answer_end(&self, sender: u64, end: AnswerEnd, now_ms: u64) -> NodeDuties {
-        self.given(sender, now_ms, NodeEvent::AnswerEnd(end))
+        self.given(sender, now_ms, NodeEvent::answer_end(end))
     }
 
     #[inline(never)]
@@ -1850,7 +1828,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if stand {
             self.owes_join.next.has(NextAsk::HELD, true);
         }
-        let event = NodeEvent::TokensHeard(GroupMemberTokensHeardRef { stand });
+        let event = NodeEvent::tokens_heard(GroupMemberTokensHeardRef { stand });
         self.gives_next((from, false), now_ms, event)
     }
 
@@ -1858,7 +1836,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// seat `from` that is to be asked by now, and the seat to go on from. `None` past the last. Given as
     /// the ask is sure to leave, and before a word of its answers is read.
     pub fn asks_node(&self, from: usize, now_ms: u64) -> Option<(usize, NodeDuties)> {
-        let event = NodeEvent::Bare(GroupMemberEvent::AskDue);
+        let event = NodeEvent::bare(GroupMemberEvent::AskDue);
         self.gives_next((from, true), now_ms, event)
     }
 
@@ -3403,8 +3381,9 @@ mod tests {
 
     const NODES: [(SessionZid, SocketAddr); 3] = [(ZID_A, SRC_A), (ZID_B, SRC_B), (ZID_C, SRC_C)];
 
-    /// The states of a node's machine, what it waits for, and whether a life of its is doubted.
-    type KnownOf = (Vec<u8>, (Due, u8), bool);
+    /// The states of a node's machine and what it waits for, the life held of it, and whether one of its is
+    /// doubted and it stood at more than one address.
+    type KnownOf = (Vec<u8>, (Due, u8), (u32, u32, u32), [bool; 2]);
 
     /// What `d` holds of each node: none of one it does not know.
     fn known<const N: usize, W: MemberRow>(
@@ -3413,18 +3392,21 @@ mod tests {
         NODES.map(|(zid, _)| {
             let node = &d.seat(d.home_of(&zid)?)?.node;
             let states = node.states().into_iter().map(|state| state as u8).collect();
-            Some((states, node.due(), node.doubts_former()))
+            let marks = [node.doubts_former(), node.far.get()];
+            Some((states, node.due(), node.life.get().read(), marks))
         })
     }
 
     /// Tell `way` to a table of `N` rows and to one with a row for each node, which forgets a node as the
-    /// narrow one gives its row to another, and gives that row to none: each answers alike and holds the same of each node, and how many
-    /// were forgotten and met again.
+    /// narrow one gives its row to another, and gives that row to none: each answers alike and holds the
+    /// same of each node, and how many were forgotten and met again. The JOINs of all but the middle node
+    /// say their life and how often it lost a word in it.
     fn told_alike<const N: usize>(way: &[Does]) -> usize {
         let (mut narrow, mut wide) = (table::<N>(), kept::<8>());
         narrow.note_joined(1_000, true);
         wide.note_joined(1_000, true);
         let mut next = [0u64; 3];
+        let mut lives = [(1, 0), (0, 0), (100, 0)];
         let mut forgotten = [false; 3];
         let mut met_again = 0;
         let mut now_ms = 1_000;
@@ -3436,9 +3418,11 @@ mod tests {
                 Does::Joins(_) | Does::Restarts(_) => {
                     if matches!(does, Does::Restarts(_)) {
                         next[node] = 0;
+                        lives[node] = (lives[node].0 + 1, 0);
                     }
+                    let life = (node != 1).then_some(lives[node]);
                     let knew = NODES.map(|(zid, _)| narrow.home_of(&zid).is_some());
-                    let met = joins(&mut narrow, (zid, src), None, next[node], now_ms);
+                    let met = joins(&mut narrow, (zid, src), life, next[node], now_ms);
                     if met.outcome == JoinOutcome::Refused(JoinRefuse::PeerTableFull) {
                         assert!(!knew[node], "{way:?}: one it knows");
                         continue;
@@ -3456,7 +3440,7 @@ mod tests {
                     }
                     met_again += usize::from(core::mem::take(&mut forgotten[node]));
                     assert_eq!(told(met.taken), taken, "{way:?}");
-                    let of_wide = joins(&mut wide, (zid, src), None, next[node], now_ms);
+                    let of_wide = joins(&mut wide, (zid, src), life, next[node], now_ms);
                     assert_eq!(met.outcome, of_wide.outcome, "{way:?}");
                     assert_eq!(told(met.duties), told(of_wide.duties), "{way:?}");
                 }
@@ -3467,7 +3451,10 @@ mod tests {
                     assert_eq!(told(met.duties), told(of_wide.duties), "{way:?}");
                     next[node] += 1;
                 }
-                Does::Loses(_) => next[node] += 1,
+                Does::Loses(_) => {
+                    next[node] += 1;
+                    lives[node].1 += 1;
+                }
                 Does::Silence => {
                     now_ms += LEASE_MS + 1;
                     let sorted = |mut found: Vec<(bool, Vec<Duty>)>| {
@@ -3488,12 +3475,13 @@ mod tests {
     /// of fewer rows than they are answers each word as one with a row for each that forgets them at the
     /// same times, and holds the same of each. So what is known of one node is known of any number of them.
     /// Turned red by a row given to another with its last node's machine told nothing and kept
-    /// (`MulticastDispatcher::takes_row`, `MulticastDispatcher::seats`).
+    /// (`MulticastDispatcher::takes_row`). Of a node at one address: the addresses of one that stands at more
+    /// make room for one another, which a wide table has no need of.
     #[test]
     fn a_narrow_table_is_a_wide_one_that_forgets() {
         const DEPTH: usize = 6;
         fn walk(way: &mut Vec<Does>, met_again: &mut [usize; 2]) {
-            // The nodes are told apart by nothing, so each is the first that did nothing yet.
+            // The nodes are met in their order, the one that says no life behind one that does.
             let met = way.iter().filter(|does| **does != Does::Silence);
             let fresh = met.map(|does| does.node() + 1).max().unwrap_or(0);
             if way.len() == DEPTH {

@@ -9,9 +9,9 @@
 
 use crate::group_member::{
     GroupMemberActions, GroupMemberAddressOverRef, GroupMemberAnswerEndRef, GroupMemberCompiled,
-    GroupMemberDueEnum as Due, GroupMemberEvent, GroupMemberHeld, GroupMemberNodeFrameRef,
-    GroupMemberNodeJoinRef, GroupMemberTokensHeardRef, GroupMemberVerdictEnum,
-    GroupMemberWordEndRef, GroupMemberWordTokenRef,
+    GroupMemberDueEnum as Due, GroupMemberEvent, GroupMemberEventData, GroupMemberHeld,
+    GroupMemberNodeFrameRef, GroupMemberNodeJoinRef, GroupMemberTokensHeardRef,
+    GroupMemberVerdictEnum, GroupMemberWordEndRef, GroupMemberWordTokenRef,
 };
 use crate::member_duty::{Duties, Duty};
 use crate::member_life::{HeldLife, MemberLife};
@@ -77,34 +77,34 @@ impl From<MemberLife> for GroupMemberVerdictEnum {
     }
 }
 
-/// An event of a node, with what its door takes: a value, so that every giver shares one turn of the
-/// machine.
+/// An event of a node, with the data of one that has any: a value, so that every giver shares one turn of
+/// the machine.
 #[derive(Clone, Copy)]
-pub enum NodeEvent {
-    /// One that has no data.
-    Bare(GroupMemberEvent),
-    Join(GroupMemberNodeJoinRef),
-    Frame(GroupMemberNodeFrameRef),
-    AddressOver(GroupMemberAddressOverRef),
-    TokensHeard(GroupMemberTokensHeardRef),
-    WordToken(GroupMemberWordTokenRef),
-    WordEnd(GroupMemberWordEndRef),
-    AnswerEnd(GroupMemberAnswerEndRef),
+pub struct NodeEvent(GroupMemberEvent, Option<GroupMemberEventData>);
+
+macro_rules! says {
+    ($($door:ident: $name:ident($said:ty)),* $(,)?) => {
+        impl NodeEvent {
+            /// One that has no data.
+            pub const fn bare(event: GroupMemberEvent) -> Self {
+                Self(event, None)
+            }
+
+            $(pub const fn $door(said: $said) -> Self {
+                Self(GroupMemberEvent::$name, Some(GroupMemberEventData::$name(said)))
+            })*
+        }
+    };
 }
 
-impl NodeEvent {
-    fn turns(self, machine: &mut GroupMemberCompiled<Recorded>) {
-        match self {
-            Self::Bare(event) => machine.process_event(event),
-            Self::Join(said) => machine.process_node_join_with(said),
-            Self::Frame(said) => machine.process_node_frame_with(said),
-            Self::AddressOver(over) => machine.process_address_over_with(over),
-            Self::TokensHeard(heard) => machine.process_tokens_heard_with(heard),
-            Self::WordToken(said) => machine.process_word_token_with(said),
-            Self::WordEnd(said) => machine.process_word_end_with(said),
-            Self::AnswerEnd(end) => machine.process_answer_end_with(end),
-        }
-    }
+says! {
+    join: NodeJoin(GroupMemberNodeJoinRef),
+    frame: NodeFrame(GroupMemberNodeFrameRef),
+    address_over: AddressOver(GroupMemberAddressOverRef),
+    tokens_heard: TokensHeard(GroupMemberTokensHeardRef),
+    word_token: WordToken(GroupMemberWordTokenRef),
+    word_end: WordEnd(GroupMemberWordEndRef),
+    answer_end: AnswerEnd(GroupMemberAnswerEndRef),
 }
 
 /// The parts of a node's lease its asks are counted in.
@@ -216,7 +216,11 @@ impl MemberNode {
     /// behind is one that did not come: none of its duties is done, and the node is as it was.
     pub fn give(&self, now_ms: u64, event: NodeEvent) -> Duties {
         let mut machine = GroupMemberCompiled::from_held(self.machine.get(), Recorded::default());
-        event.turns(&mut machine);
+        let NodeEvent(event, said) = event;
+        match said {
+            Some(said) => machine.process_event_with(event, said),
+            None => machine.process_event(event),
+        }
         match machine.held() {
             Ok(held) => self.machine.set(held),
             Err(why) => {
@@ -320,13 +324,13 @@ mod tests {
     #[test]
     fn a_turn_tells_its_own_duties_alone() {
         let node = MemberNode::new();
-        let none = NodeEvent::Bare(GroupMemberEvent::WindowOver);
+        let none = NodeEvent::bare(GroupMemberEvent::WindowOver);
         assert_eq!(
             node.give(1_000, none).count(),
             0,
             "a node not met yet has none"
         );
-        let join = NodeEvent::Join(GroupMemberNodeJoinRef {
+        let join = NodeEvent::join(GroupMemberNodeJoinRef {
             begins: false,
             life: MemberLife::Unknown.into(),
             was: MemberLife::Unknown.into(),
@@ -399,7 +403,7 @@ mod tests {
                 Due::Window => GroupMemberEvent::WindowOver,
                 Due::Beat => GroupMemberEvent::BeatOver,
             };
-            if node.give(now_ms, NodeEvent::Bare(event)).has(Duty::SayAsk) {
+            if node.give(now_ms, NodeEvent::bare(event)).has(Duty::SayAsk) {
                 at.push((now_ms - from_ms) * PARTS / LEASE_MS);
             }
         }
@@ -410,7 +414,7 @@ mod tests {
 
     /// A JOIN by which the node is in `life`, and said something in it that no one heard.
     fn join_past_a_word(life: MemberLife) -> NodeEvent {
-        NodeEvent::Join(GroupMemberNodeJoinRef {
+        NodeEvent::join(GroupMemberNodeJoinRef {
             begins: false,
             life: life.into(),
             was: MemberLife::Unknown.into(),
@@ -433,13 +437,13 @@ mod tests {
 
         // What is learned of it has it asked as often as at first.
         let hole_ms = 300_000;
-        let _ = node.give(hole_ms, NodeEvent::Bare(GroupMemberEvent::NodeHole));
+        let _ = node.give(hole_ms, NodeEvent::bare(GroupMemberEvent::NodeHole));
         assert_eq!(asked_at(&node, hole_ms, hole_ms + 260_000), all, "a hole");
         let life_ms = 600_000;
         let _ = node.give(life_ms, join_past_a_word(MemberLife::Other));
         let past = asked_at(&node, life_ms, life_ms + 70_000);
         assert_eq!(past, all[..7], "another life");
-        let whole = NodeEvent::AnswerEnd(GroupMemberAnswerEndRef {
+        let whole = NodeEvent::answer_end(GroupMemberAnswerEndRef {
             ours: true,
             again: true,
             rest: false,
@@ -470,7 +474,7 @@ mod tests {
         );
         let begun_ms = 80_000;
         let heard = GroupMemberTokensHeardRef { stand: true };
-        let _ = node.give(begun_ms, NodeEvent::TokensHeard(heard));
+        let _ = node.give(begun_ms, NodeEvent::tokens_heard(heard));
         let asked = asked_at(&node, begun_ms, begun_ms + 20_000);
         assert_eq!(asked, [1, 3, 9, 17], "behind the subscriber's own");
     }

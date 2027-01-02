@@ -1351,7 +1351,7 @@ struct MemberNotes {
     /// The next number of its reliable channel the member's JOIN heard last stated, or the last one
     /// heard by then where that JOIN came behind it: its low bits, which the member's ring is read in.
     /// Its bytes, which are aligned to none.
-    stated: [u8; 4],
+    stated: core::cell::Cell<[u8; 4]>,
     /// What the member has shown of the list the session names keys by.
     #[cfg(feature = "group-key-form")]
     list: PeerList,
@@ -1367,11 +1367,11 @@ const _: () = assert!(
 
 impl MemberNotes {
     fn stated(&self) -> u32 {
-        u32::from_ne_bytes(self.stated)
+        u32::from_ne_bytes(self.stated.get())
     }
 
-    fn states(&mut self, sent: sn::Sn) {
-        self.stated = (sn::to_wire(sent) as u32).to_ne_bytes();
+    fn states(&self, sent: u32) {
+        self.stated.set(sent.to_ne_bytes());
     }
 }
 
@@ -1527,7 +1527,7 @@ impl<W: MemberRow> PeerSlot<W> {
         let gates = self.rx.gates();
         let late = !gates.admits(crate::qos::Priority::DEFAULT, true, next);
         let past = gates.last_reliable().filter(|_| late).unwrap_or(next);
-        self.rx.noted_mut().states(past);
+        self.rx.noted().states(sn::to_wire(past) as u32);
         self.rx.hold_to(lease_ms);
     }
 
@@ -2054,14 +2054,12 @@ crate::thin_fn_mut! {
 }
 
 /// One walk of a group's members at their lease due ([`MulticastDispatcher::sweep_one`]): the row it
-/// reads next, the first lapse of the members it passed that stand, and the least lease they
-/// stated.
+/// reads next, and the least lease the members it passed that stand stated.
 #[derive(Debug, Clone, Copy)]
 pub struct LapseWalk {
     at: usize,
     /// The walk was begun: the due of the table is what its nodes had it be since.
     begun: bool,
-    first_lapse_ms: u64,
     #[cfg(feature = "transport-keepalive")]
     least_lease_ms: u64,
 }
@@ -2072,7 +2070,6 @@ impl LapseWalk {
         Self {
             at: 0,
             begun: false,
-            first_lapse_ms: u64::MAX,
             #[cfg(feature = "transport-keepalive")]
             least_lease_ms: u64::MAX,
         }
@@ -3906,8 +3903,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             if let Some(duties) = self.node_time(at, now_ms) {
                 return Some(Lapsed { lost: None, duties });
             }
-            for due_ms in [due_ms, self.node_due_ms(at, now_ms)].into_iter().flatten() {
-                walk.first_lapse_ms = walk.first_lapse_ms.min(due_ms);
+            self.wakes_for(at, now_ms);
+            if let Some(due_ms) = due_ms {
+                self.lapse_by(due_ms);
             }
             #[cfg(feature = "transport-keepalive")]
             if let Some(lease_ms) = slot.rx.lease_ms().filter(|_| slot.stands()) {
@@ -3919,7 +3917,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         {
             self.least_lease_ms = walk.least_lease_ms;
         }
-        self.lapse_by(walk.first_lapse_ms);
         None
     }
 

@@ -489,9 +489,15 @@ impl RowSaid {
         given: EntityId,
         change: impl FnOnce(Marks) -> Marks,
     ) -> Self {
-        let marks = self.marks(kind);
-        let now = change(marks);
-        let said = if kind == DeclKind::Token && marks.sure() && !now.sure() && !self.taken_back() {
+        let was = self.marks(kind);
+        self.comes_to(kind, given, was, change(was))
+    }
+
+    /// [`Self::changed`] from `was`, what is known of it, to `now`.
+    // Out of line in a build of a group, several bodies of which change what is known of a row.
+    #[cfg_attr(feature = "session-multicast", inline(never))]
+    fn comes_to(self, kind: DeclKind, given: EntityId, was: Marks, now: Marks) -> Self {
+        let said = if kind == DeclKind::Token && was.sure() && !now.sure() && !self.taken_back() {
             Self::token(given)
         } else {
             self
