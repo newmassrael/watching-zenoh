@@ -312,6 +312,22 @@ impl<T> ReaderSeat<T> {
         monitor: &'s M,
         mut keep: impl FnMut() -> bool,
     ) -> Option<Seated<'s, T, M>> {
+        self.sit_resting(monitor, |held| match keep() {
+            true => Ok(monitor.wait(held)),
+            false => Err(held),
+        })
+    }
+
+    /// [`Self::sit_while`], each rest of a wait made by `rest`: handed the lock with the seat found
+    /// taken under it, it lets the lock go and answers a hold of it made after, `Err` with the hold it
+    /// was handed where the wait is given up. A hold made anew loses no wake: the seat is tried under it
+    /// before the next rest, and a stand-up frees the seat before it tells.
+    #[cfg(feature = "threads")]
+    pub(super) fn sit_resting<'s, M: SeatMonitor>(
+        &'s self,
+        monitor: &'s M,
+        mut rest: impl FnMut(M::Held<'s>) -> Result<M::Held<'s>, M::Held<'s>>,
+    ) -> Option<Seated<'s, T, M>> {
         crate::form::check_wait(HoldRank::Seat);
         let me = this_thread();
         let mut taken = self.take(me);
@@ -322,10 +338,17 @@ impl<T> ReaderSeat<T> {
             // stand-up reads that it waits and tells it, once it waits and lets the lock go.
             fence(Ordering::SeqCst);
             taken = self.take(me);
-            while !taken && keep() {
-                held = monitor.wait(held);
+            // Held until the wait is counted out.
+            let _held = loop {
+                if taken {
+                    break held;
+                }
+                held = match rest(held) {
+                    Ok(held) => held,
+                    Err(held) => break held,
+                };
                 taken = self.take(me);
-            }
+            };
             self.waiting.fetch_sub(1, Ordering::Relaxed);
         }
         taken.then(|| self.sat(monitor))

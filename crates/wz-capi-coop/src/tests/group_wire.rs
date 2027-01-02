@@ -204,11 +204,7 @@ impl Ask {
 /// Whether `sent`, what one member sent from some instant on, says the token on `key` of itself behind a
 /// JOIN: all a member that let it go then is told of it, where it asks for nothing and reads no node's life
 /// in its JOIN, as zenoh, zenoh-pico and a wz node of release 0.2.0 do neither.
-#[cfg(all(
-    feature = "interest-answer",
-    feature = "liveliness",
-    feature = "multicast-beside-unicast"
-))]
+#[cfg(all(feature = "liveliness", feature = "multicast-beside-unicast"))]
 pub(super) fn says_behind_a_join<'a>(sent: impl IntoIterator<Item = &'a [u8]>, key: &str) -> bool {
     use wz_codecs::declare::DeclareVariantIn;
     use wz_session_core::wireexpr_resolve::id_and_suffix;
