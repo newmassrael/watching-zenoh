@@ -4424,7 +4424,7 @@ fn a_history_short_of_more_than_one_thing_is_asked_and_counted_for_each() {
 
 /// A node that said nothing to the end is counted beside one that is asked again, and no number of that
 /// one's takes it off the count, as they do of a history short of that one's alone. Turned red by a silent
-/// node counted as one whose numbers tell (`State::count_silent`).
+/// node counted as one whose numbers tell (`Counted::owed`).
 #[test]
 fn no_numbers_of_another_take_back_the_count_of_a_silent_node() {
     let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
