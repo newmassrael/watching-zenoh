@@ -36751,6 +36751,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the walk of the members reads once.
     #[cfg(all(
         test,
+        feature = "std",
         feature = "group",
         feature = "multicast-beside-unicast",
         any(
