@@ -554,7 +554,7 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
                 #[cfg(feature = "interest-answer")]
                 answers_ms: Cell::new(0),
                 #[cfg(feature = "interest-answer")]
-                answers_long: Cell::new(false),
+                answers_wait: Cell::new(AnswerWait::Members),
                 #[cfg(feature = "interest-answer")]
                 answers_wide: Cell::new(0),
                 // No count is zero then before it wrapped, which `stood` reads as no put that waits.
@@ -1217,6 +1217,17 @@ const MOST_WIDE: u8 = PART_SLOTS.trailing_zeros() as u8;
 /// How long after an answer the next ask that comes again is taken to be of what that one lost.
 #[cfg(feature = "interest-answer")]
 const LOST_LATELY_MS: u16 = 1 << 15;
+/// What the members' next answer waits for, from the last on ([`RowSteps::answers_wait`]).
+#[cfg(feature = "interest-answer")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AnswerWait {
+    /// For the others that may ask meanwhile, the longer the more members there are.
+    Members,
+    /// For the members to read the part of a round longer than one datagram that left last.
+    Part,
+    /// For the turn drawn for an ask that came again, which none waits for that asks besides.
+    Drawn,
+}
 /// A round of answers to the members goes on ([`GroupNotes::answers_begin`]): what is left of it waits
 /// for no JOIN, each of its askers having heard one.
 #[cfg(feature = "interest-answer")]
@@ -4434,10 +4445,9 @@ struct RowSteps {
     /// this word: under the row's send place.
     #[cfg(feature = "interest-answer")]
     answers_ms: Cell<u16>,
-    /// Whether what was answered then was a part of a round longer than one datagram, which the next waits
-    /// behind ([`GroupNotes::answers_apart_ms`]).
+    /// What the next answer waits for from then on ([`GroupNotes::answers_apart_ms`]).
     #[cfg(feature = "interest-answer")]
-    answers_long: Cell<bool>,
+    answers_wait: Cell<AnswerWait>,
     /// How many times the steps an answer's datagrams are drawn among were doubled, for asks made again
     /// ([`GroupTx::asked_again`]).
     #[cfg(feature = "interest-answer")]
@@ -4807,13 +4817,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         (said, left)
     }
 
-    /// The members were answered `since_ms` ago, by a part of a round longer than one datagram where
-    /// `long`.
+    /// The members were answered `since_ms` ago, and the next answer waits for `wait`.
     #[cfg(feature = "interest-answer")]
-    fn answered(&self, since_ms: u16, long: bool) {
+    fn answered(&self, since_ms: u16, wait: AnswerWait) {
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock) as u16;
         self.steps.answers_ms.set(now_ms.wrapping_sub(since_ms));
-        self.steps.answers_long.set(long);
+        self.steps.answers_wait.set(wait);
     }
 
     /// A member asks again for what it did not hear whole, and nothing is to be answered yet: the answer
@@ -4831,14 +4840,24 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             } else {
                 wide.saturating_add(1).min(MOST_WIDE)
             });
-        self.answered(0, true);
+        self.answered(0, AnswerWait::Drawn);
+    }
+
+    /// Something other than such an ask is to be answered: a program waits for that, so what waits a turn
+    /// drawn for it goes with it at once.
+    #[cfg(feature = "interest-answer")]
+    fn asked_besides(&self) {
+        if self.steps.answers_wait.get() == AnswerWait::Drawn {
+            self.answered(ANSWERS_APART_MS.into(), AnswerWait::Members);
+        }
     }
 
     /// When the last datagram of a round of more than one left, which the next of it or the next round waits
-    /// behind: `None` where the last round was one datagram.
+    /// behind, or an ask came again: `None` where the last round was one datagram.
     #[cfg(feature = "interest-answer")]
     fn last_part(&self) -> Option<u16> {
-        (self.steps.answers_long.get()).then(|| self.steps.answers_ms.get())
+        let waits = self.steps.answers_wait.get() != AnswerWait::Members;
+        waits.then(|| self.steps.answers_ms.get())
     }
 
     /// Whether that is `apart_ms` ago ([`Self::answered`]).
@@ -8550,11 +8569,13 @@ impl<
     }
 
     /// [`Self::keep_asked`] of the Interest `id`, through `tx`: an ask a session makes again waits a turn
-    /// drawn for it (`GroupTx::asked_again`), unless others wait already or are answered.
+    /// drawn for it (`GroupTx::asked_again`), unless others wait already or are answered. A program's waits
+    /// for no such turn.
     #[cfg(feature = "interest-answer")]
     pub(super) fn keep_ask(&self, tx: &GroupTx<K, C>, id: u64) {
-        let stands = self.cells().awaits(AWAITS_ASKS | ANSWERS_ON);
-        if !stands && wz_session_core::multicast_dispatch::asks_again(id) {
+        if !wz_session_core::multicast_dispatch::asks_again(id) {
+            tx.asked_besides();
+        } else if !self.cells().awaits(AWAITS_ASKS | ANSWERS_ON) {
             tx.asked_again();
         }
         self.keep_asked();
@@ -8590,7 +8611,7 @@ impl<
             return;
         }
         if now {
-            tx.answered(ANSWERS_APART_MS.into(), false);
+            tx.answered(ANSWERS_APART_MS.into(), AnswerWait::Members);
         }
         if tx.answers_due(self.answers_apart_ms(tx)) {
             self.await_join(JOIN_LEFT);
@@ -8600,7 +8621,7 @@ impl<
     /// A round of answers to all the members asked by now begins (`Dispatch::begin_members_round`).
     #[cfg(feature = "interest-answer")]
     pub(super) fn answers_begin(&self, tx: &GroupTx<K, C>) {
-        tx.steps.answers_long.set(false);
+        tx.steps.answers_wait.set(AnswerWait::Members);
         self.await_join(ANSWERS_ON);
     }
 
@@ -8614,8 +8635,13 @@ impl<
     /// one.
     #[cfg(feature = "interest-answer")]
     pub(super) fn answers_told(&self, tx: &GroupTx<K, C>, more: bool) -> bool {
-        let long = more || tx.steps.answers_long.get();
-        tx.answered(0, long);
+        let long = more || tx.steps.answers_wait.get() == AnswerWait::Part;
+        let wait = if long {
+            AnswerWait::Part
+        } else {
+            AnswerWait::Members
+        };
+        tx.answered(0, wait);
         if !more {
             self.cells().take_awaits(ANSWERS_ON);
         }
