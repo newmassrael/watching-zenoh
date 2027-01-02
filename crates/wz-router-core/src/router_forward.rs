@@ -24297,8 +24297,8 @@ mod tests {
                 sink.reset();
             }
             let key = wz_session_core::wire_key::WireKey::literal("demo/q").expect("a literal key");
-            let own = wz_session_core::request_build::build_request_query(id.into(), key)
-                .expect("request");
+            let own =
+                wz_session_core::request_build::build_request_query(id, key).expect("request");
             let sends = OwnSends {
                 to: None,
                 #[cfg(feature = "own-put-faces")]
