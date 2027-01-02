@@ -617,30 +617,27 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         duties
     }
 
-    /// The table is walked no later than the node of seat `home` has it, or its ask is due.
+    /// The table is walked no later than a time of the node of seat `home` comes next. An ask of it that is
+    /// due by `now_ms` is noted, which leaves behind the pause of the group's asks ([`Self::takes_ask`]); none
+    /// ever is of a table whose host keeps no member's declarations apart
+    /// ([`MulticastConfig::scope_members`]). A session that holds no link asks nothing and hears no answer, so
+    /// the node's silence alone goes on.
     #[inline(never)]
-    fn wakes_for(&self, home: usize, now_ms: u64) {
-        if let Some(next_ms) = self.node_due_ms(home, now_ms) {
-            self.lapse_by(next_ms);
-        }
-    }
-
-    /// When a time of the node of seat `home` comes next. An ask of it that is due by `now_ms` is noted,
-    /// which leaves behind the pause of the group's asks ([`Self::takes_ask`]); none ever is of a table
-    /// whose host keeps no member's declarations apart ([`MulticastConfig::scope_members`]). A session that
-    /// holds no link asks nothing and hears no answer, so the node's silence alone goes on.
-    pub(super) fn node_due_ms(&self, home: usize, now_ms: u64) -> Option<u64> {
-        let (_, mut times) = self.node_times(home, now_ms)?;
-        let due_ms = &mut times[2];
-        if self.seat(home)?.node.due().0 == Due::Ask {
+    pub(super) fn wakes_for(&self, home: usize, now_ms: u64) {
+        let Some((seat, [former_ms, silent_ms, mut due_ms])) = self.node_times(home, now_ms) else {
+            return;
+        };
+        if seat.node.due().0 == Due::Ask {
             if !self.config.scope_members {
-                *due_ms = None;
+                due_ms = None;
             } else if due_ms.is_some_and(|due_ms| due_ms <= now_ms) {
                 self.wants_ask();
-                *due_ms = None;
+                due_ms = None;
             }
         }
-        times.into_iter().flatten().min()
+        for at_ms in [former_ms, silent_ms, due_ms].into_iter().flatten() {
+            self.lapse_by(at_ms);
+        }
     }
 
     /// The times of the node of seat `home`, the one that is given it first where more than one came:
