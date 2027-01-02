@@ -865,6 +865,26 @@ impl Turns {
         Ok(engine)
     }
 
+    /// `turns` turns of every member, the read of the clock behind `reads` more in which finds `ms` gone:
+    /// whether that read came (`Sim::stall_at_read`).
+    #[cfg(all(
+        feature = "router",
+        wz_group_beside,
+        wz_keeps_between,
+        feature = "keep-alive-after-send",
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "query-replies-with-final",
+        feature = "multicast-beside-unicast"
+    ))]
+    pub(super) fn turns_stalled(&self, turns: usize, reads: usize, ms: u64) -> bool {
+        self.sim.stall_at_read(reads, ms, || {});
+        (0..turns).for_each(|_| self.turn());
+        self.sim.stalled()
+    }
+
     /// The world's clock, which a callback that takes its time moves.
     #[cfg(all(wz_keeps_between, feature = "threads", feature = "app-transport"))]
     pub(super) fn clock(&self) -> super::sim::SetClock {
