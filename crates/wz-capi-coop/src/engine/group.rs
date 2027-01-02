@@ -555,6 +555,8 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
                 answers_ms: Cell::new(0),
                 #[cfg(feature = "interest-answer")]
                 answers_long: Cell::new(false),
+                #[cfg(feature = "interest-answer")]
+                answers_wide: Cell::new(0),
                 // No count is zero then before it wrapped, which `stood` reads as no put that waits.
                 #[cfg(all(wz_peer_progress, wz_face_places, wz_send_waits))]
                 aside: Cell::new(u32::MAX),
@@ -1208,7 +1210,13 @@ const ANSWERS_TICK_MS: u8 = 5;
 /// Among how many such steps a datagram of a round draws its own, at most
 /// ([`GroupNotes::answers_apart_ms`]).
 #[cfg(feature = "interest-answer")]
-const PART_SLOTS: u8 = ANSWERS_APART_MS / ANSWERS_TICK_MS;
+const PART_SLOTS: u16 = 16;
+/// How many times those are doubled at most, which one member that answers alone comes to them by.
+#[cfg(feature = "interest-answer")]
+const MOST_WIDE: u8 = PART_SLOTS.trailing_zeros() as u8;
+/// How long after an answer the next ask that comes again is taken to be of what that one lost.
+#[cfg(feature = "interest-answer")]
+const LOST_LATELY_MS: u16 = 1 << 15;
 /// A round of answers to the members goes on ([`GroupNotes::answers_begin`]): what is left of it waits
 /// for no JOIN, each of its askers having heard one.
 #[cfg(feature = "interest-answer")]
@@ -4430,6 +4438,10 @@ struct RowSteps {
     /// behind ([`GroupNotes::answers_apart_ms`]).
     #[cfg(feature = "interest-answer")]
     answers_long: Cell<bool>,
+    /// How many times the steps an answer's datagrams are drawn among were doubled, for asks made again
+    /// ([`GroupTx::asked_again`]).
+    #[cfg(feature = "interest-answer")]
+    answers_wide: Cell<u8>,
     /// How many of the frames the group's link took are not told a send that waits for the group's
     /// room as the link's going on ([`GroupTx::taken`]), a count that wraps: what the session said to
     /// the group while a put waited that found no room ([`GroupTx::put_waits`]).
@@ -4802,6 +4814,24 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock) as u16;
         self.steps.answers_ms.set(now_ms.wrapping_sub(since_ms));
         self.steps.answers_long.set(long);
+    }
+
+    /// A member asks again for what it did not hear whole, and nothing is to be answered yet: the answer
+    /// waits a turn of its own, as the next part of one does, and the turns are drawn among twice as many,
+    /// as the receivers of a loss back off where its repair was lost too (`multicast_dispatch::answer_slot`).
+    /// So members that answer together come apart, and one that reads seldom is told no more between two
+    /// reads than it keeps.
+    #[cfg(feature = "interest-answer")]
+    fn asked_again(&self) {
+        let wide = self.steps.answers_wide.get();
+        self.steps
+            .answers_wide
+            .set(if self.answers_due(LOST_LATELY_MS) {
+                wide / 2
+            } else {
+                wide.saturating_add(1).min(MOST_WIDE)
+            });
+        self.answered(0, true);
     }
 
     /// When the last datagram of a round of more than one left, which the next of it or the next round waits
@@ -8519,15 +8549,28 @@ impl<
         self.await_join(AWAITS_ASKS);
     }
 
+    /// [`Self::keep_asked`] of the Interest `id`, through `tx`: an ask a session makes again waits a turn
+    /// drawn for it (`GroupTx::asked_again`), unless others wait already or are answered.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn keep_ask(&self, tx: &GroupTx<K, C>, id: u64) {
+        let stands = self.cells().awaits(AWAITS_ASKS | ANSWERS_ON);
+        if !stands && wz_session_core::multicast_dispatch::asks_again(id) {
+            tx.asked_again();
+        }
+        self.keep_asked();
+    }
+
     /// How far from the last answer the next lies: the further the more members there are to ask, and not
     /// at all where they are few ([`FEW_MEMBERS`]). One longer than a datagram goes a datagram at a time,
     /// so a member reads each before the next comes: a step apart, and one of several steps apart where
-    /// others may answer what it does (`multicast_dispatch::answer_slot`).
+    /// others may answer what it does (`multicast_dispatch::answer_slot`) or a member asked again for what
+    /// it did not hear (`GroupTx::asked_again`).
     #[cfg(feature = "interest-answer")]
     fn answers_apart_ms(&self, tx: &GroupTx<K, C>) -> u16 {
         let members = self.member_table().map_or(0, MemberTable::members_met);
         if let Some(since) = tx.last_part() {
             let slots = members.clamp(1, usize::from(PART_SLOTS)) as u16;
+            let slots = (slots << tx.steps.answers_wide.get()).min(PART_SLOTS);
             let own = &self.slot.row().params().zid;
             let slot = wz_session_core::multicast_dispatch::answer_slot(own, since, slots);
             return slot

@@ -4117,7 +4117,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     }
                     if owed != OwedAsk::NoRoom {
                         // With the others of its frame: what answers them all goes as it ends.
-                        notes.keep_asked();
+                        notes.keep_ask(tx, asked.interest_id);
                         kept = !waits;
                         return;
                     }

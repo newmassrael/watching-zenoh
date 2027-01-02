@@ -1302,6 +1302,14 @@ pub fn untaken_ask_id(own: &SessionZid, nth: InterestId) -> InterestId {
     group_ask_id(own, nth) & !GROUP_ASK | GROUP_ASK_UNTAKEN
 }
 
+/// Whether the ask `id` of a session's own comes after its first: what it asked for before, and hears in
+/// part. The first takes the ids a session counts as it opens, ahead of any its program declares.
+pub const fn asks_again(id: u64) -> bool {
+    /// Past the four of the first ask, wherever in them its flags put it.
+    const PAST_FIRST: u64 = 7;
+    is_group_ask(id) && id & ASK_NTH as u64 >= PAST_FIRST
+}
+
 /// Which of `slots` turns the session `own` says the next part of an answer in, the last having left as
 /// its clock read `since`: the members one ask is answered by begin at once and hear nothing of each
 /// other's answers, so each draws its turns apart, and others the next time, as the receivers of a loss
@@ -4811,6 +4819,22 @@ mod tests {
         assert!(met < TIMES / 2, "{met} of {TIMES} in one step");
         assert!(drawn.iter().all(|of| *of > TIMES / 10), "{drawn:?}");
         assert_eq!(answer_slot(&near, 7, 0), 0);
+    }
+
+    /// A session's first ask of its group is told from those after it by either name, and no Interest of a
+    /// program's is one. Turned red by a count read past the id's own bits of it.
+    #[test]
+    fn an_ask_after_a_sessions_first_says_so() {
+        let own = SessionZid::from_array([7; 16]);
+        for name in [group_ask_id, untaken_ask_id] {
+            for first in [1, 2, 3, 6] {
+                assert!(!asks_again(name(&own, first).into()), "{first}");
+            }
+            for later in [7, 10, 11, 2_047] {
+                assert!(asks_again(name(&own, later).into()), "{later}");
+            }
+        }
+        assert!(!asks_again(700), "a program's");
     }
 
     /// The head of a frame of the DEFAULT conduit numbered `sn` on `reliable`'s channel.
