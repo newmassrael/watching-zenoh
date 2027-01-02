@@ -1397,6 +1397,11 @@ mod tests {
     /// One queryable alone answers for a peer that declared one on a key the asked one meets, whatever it
     /// declared on others: two on one key are two, each declared by its own id, and one of them undeclared
     /// leaves one. Turned red by a rule that reads whether any does (`RemoteDeclPeer::meets_one`).
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "keyexpr-wildcard-single",
+        feature = "keyexpr-wildcard-double"
+    ))]
     #[test]
     fn a_peer_answers_alone_where_one_queryable_of_it_meets_the_key() {
         let mut reg = RemoteQueryableRegistry::new();

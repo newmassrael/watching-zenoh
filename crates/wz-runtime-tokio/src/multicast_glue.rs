@@ -154,9 +154,12 @@ use wz_session_core::multicast_join::encode_join;
 pub use wz_session_core::multicast_params::{GroupJoinRule, MulticastParams};
 // R311mh — the RX dispatch SSOTs: a reassembly build drives the reassembly-aware
 // dispatch + sweep (the tail wiring lives in `multicast_rx`, not hand-mirrored
-// here); a non-reassembly build calls the bare classify + acts on Close only.
+// here); a non-reassembly build calls the bare classify + acts on Close only, its departures told
+// by the same module's twins for a host that keeps no chains.
 #[cfg(not(feature = "reassembly"))]
-use wz_session_core::multicast_rx::{dispatch_multicast_inbound_in, MulticastRxNext};
+use wz_session_core::multicast_rx::{
+    close_multicast_member, dispatch_multicast_inbound_in, sweep_multicast_members, MulticastRxNext,
+};
 #[cfg(feature = "reassembly")]
 use wz_session_core::multicast_rx::{
     dispatch_multicast_inbound_reassembling_in, sweep_multicast_reassembling,
@@ -1486,9 +1489,7 @@ where
                             // `multicast_rx` Close arm: same announced
                             // departure, same event, so an application sees
                             // the identical stream whichever build it runs.
-                            dispatcher.close_by_src_with(src, |lost| {
-                                on_event(IterationEvent::MulticastPeerLost(lost));
-                            });
+                            close_multicast_member(dispatcher, src, now, &mut on_event);
                         }
                     }
                 }
@@ -1587,19 +1588,12 @@ where
                 // a non-reassembly loop calls the bare sweep.
                 #[cfg(feature = "reassembly")]
                 sweep_multicast_reassembling(dispatcher, &mut reasm, now, &mut on_event);
-                // R311y784 — was a bare `sweep`, which discarded the departure.
-                // A non-reassembly build has no chains to abort, so the slot
-                // index is genuinely unused here (`|_|`) -- but the peer that
-                // fell silent is exactly as reportable as in the reassembly
-                // build, and reporting it in only one of the two would make the
-                // observer stream depend on a feature that has nothing to do
-                // with membership.
+                // R311y784 — the peer that fell silent is as reportable here as in the
+                // reassembly build: reporting it in only one of the two would make the
+                // observer stream depend on a feature that has nothing to do with
+                // membership.
                 #[cfg(not(feature = "reassembly"))]
-                dispatcher.sweep_with(
-                    now,
-                    |_| {},
-                    |lost| on_event(IterationEvent::MulticastPeerLost(lost)),
-                );
+                sweep_multicast_members(dispatcher, now, &mut on_event);
             }
             // A JOIN asked for by a producer's holder (`MulticastTxProducer::request_join`):
             // the beacon is due now, and the top of the loop sends it and restarts the cadence.

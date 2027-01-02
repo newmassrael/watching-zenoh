@@ -1005,11 +1005,9 @@ fn an_answer_in_a_namespace_names_no_key_by_the_dictionary() {
     let answered = |(actions, _link): Bundle| {
         actions.enter_established();
         let ids = KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary");
-        actions.install_link_keys(LinkKeys::new(
-            Some(ids),
-            crate::policy::KeyWireForm::Shared,
-            1,
-        ));
+        // The peer holds the dictionary, as its handshake said.
+        let keys = LinkKeys::new(Some(ids), crate::policy::KeyWireForm::Shared, 1).agreed();
+        actions.install_link_keys(keys);
         actions.answer_by_shared_id(DeclaredKind::Subscriber, 7, "lab/rig", false, 42)
     };
     assert_eq!(answered(bundle_in_namespace()), None, "left to go whole");
@@ -3235,6 +3233,8 @@ fn a_question_is_asked_for_no_initial_end_which_leaves_its_window_alone() {
 fn a_question_is_asked_of_no_other_peer() {
     use crate::link::LinkKind::{Tcp, Udp};
     let told = |(actions, link): &Bundle| {
+        // A peer sent nothing of the program's is asked nothing.
+        number_one_of_the_programs(actions);
         actions.tell_link_end(crate::close_reason::CloseReason::Generic);
         let written = link.frames.lock().expect("no write panicked").len();
         assert!(written <= 2, "{written} written");

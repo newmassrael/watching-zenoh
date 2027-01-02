@@ -904,7 +904,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     }
 
     /// Nothing took the put, though no link refused it.
-    #[cfg(wz_owes_answers)]
+    #[cfg(all(feature = "replay-cache", wz_owes_answers, wz_puts_let_go))]
     pub(super) fn untaken(&self) {
         if let Some(run) = self.link_here() {
             run.misses();
