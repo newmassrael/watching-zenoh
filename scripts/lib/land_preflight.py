@@ -840,11 +840,12 @@ def _commits_on(root: Path, path: str, side: str, *lacking: str) -> list[str]:
 
 
 def merging(root: Path, base: str, land: LandMerges, ends: float, clock: Callable[[], float],
-            rows: dict[str, list[str]]) -> Callable[[str, str], tuple[str, set[str]]]:
+            rows: dict[str, list[str]], taken: set[str] | None = None) -> Callable[[str, str], tuple[str, set[str]]]:
     """The merge of two commits as the integrator makes it on `base`, given until `ends` of `clock`: its tree and
     the paths the integrator returns the item for, git's conflicts and those git does not show, the words of
     the latter into `rows`. A path in conflict that the landing writes is in the tree as the first commit holds
-    it. Called inside a `scratch_objects` scope."""
+    it. `taken`, where given, is told of
+    each such path, which is stale until a derive writes it. Called inside a `scratch_objects` scope."""
     derives = _derives(root, base)
 
     def merge(p1: str, p2: str) -> tuple[str, set[str]]:
@@ -854,6 +855,8 @@ def merging(root: Path, base: str, land: LandMerges, ends: float, clock: Callabl
         written = {p for p in conflicted if landing_writes(derives, p)}
         if written:
             tree = _with_theirs(root, tree, p1, sorted(written))
+            if taken is not None:
+                taken.update(written)
         return tree, (conflicted | set(made)) - written
 
     return merge
