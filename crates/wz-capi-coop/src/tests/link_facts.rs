@@ -805,6 +805,12 @@ fn a_value_ahead_of_its_token_waits(readies: fn(&HandedSession)) {
                 peer.send(Command::DeclareToken(1, "demo/data/@adv/pub/2/7/_"));
             }
             if ends {
+                // By its end, a peer has declared the cache it is asked at.
+                peer.send(Command::DeclareQueryable(
+                    2,
+                    "demo/data/@adv/pub/2/7/_",
+                    false,
+                ));
                 peer.send(Command::FinishInitial);
             }
             sim.turns_to_rest();

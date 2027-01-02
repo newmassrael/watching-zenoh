@@ -458,7 +458,8 @@ enum Command {
     /// Declare queryable `.0` on the key, complete as `.2` says. Declared only: it answers
     /// nothing, which is all a test of what matches needs. Only the builds whose tests watch or
     /// match a peer's queryables send it: a key's matching listener, a querier's key told as it first
-    /// matches, the names of keys by shared ids, a declaration watch of the queryables.
+    /// matches, the names of keys by shared ids, a declaration watch of the queryables, a cache a
+    /// peer that ended its declarations is asked at.
     #[cfg(any(
         feature = "key-matching-listener",
         all(
@@ -477,6 +478,15 @@ enum Command {
                 feature = "declarations-synced-event"
             ),
             any(feature = "query", feature = "queryable")
+        ),
+        all(
+            feature = "advanced",
+            feature = "link-facts",
+            feature = "listen",
+            feature = "liveliness",
+            feature = "push",
+            feature = "query",
+            feature = "ticker"
         )
     ))]
     DeclareQueryable(wz_session_core::wire_id::EntityId, &'static str, bool),
@@ -2679,6 +2689,15 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         feature = "declarations-synced-event"
                     ),
                     any(feature = "query", feature = "queryable")
+                ),
+                all(
+                    feature = "advanced",
+                    feature = "link-facts",
+                    feature = "listen",
+                    feature = "liveliness",
+                    feature = "push",
+                    feature = "query",
+                    feature = "ticker"
                 )
             ))]
             Command::DeclareQueryable(id, key, complete) => {
