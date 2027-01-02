@@ -27193,7 +27193,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// another's.
     #[cfg(wz_owes_answers)]
     #[inline(never)]
-    fn send_held(
+    fn send_first_reply(
         &self,
         at: usize,
         mark: &owed::OwesMark,
@@ -27412,7 +27412,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut waited = asked;
             let sent = if let OwedBy::Reply(mark) = owed.by {
                 waited = ask;
-                match self.send_held(at, mark, of, link, (ask, asked), gone) {
+                match self.send_first_reply(at, mark, of, link, (ask, asked), gone) {
                     Some(sent) => sent,
                     None => continue,
                 }
