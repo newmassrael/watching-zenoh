@@ -6983,9 +6983,9 @@ pub(crate) const fn link_rooms_bytes<L: CoopLinks>() -> usize {
 /// What the face at a place of the table of rooms names.
 #[derive(Clone, Copy)]
 pub(crate) struct RoomPlace {
-    /// What a wait for the face's room waits on, which the held-conduit wait asks; `None` for a
-    /// group between two joins.
-    #[cfg(wz_held_waits)]
+    /// What a wait for the face's room waits on (`LinkRooms::room_of`); `None` for a group between two
+    /// joins.
+    #[cfg(wz_rooms_named)]
     on: Option<WaitOn>,
     /// The table's mark when the face took the place.
     #[cfg(all(
@@ -7756,16 +7756,8 @@ impl<W: LinkWaits> LinkRooms<W> {
         all(feature = "send-wait", wz_windows_wait, wz_window_waits)
     ))]
     pub(crate) fn room_of(&self, at: usize) -> Option<WaitOn> {
-        #[cfg(wz_held_waits)]
-        {
-            let place = self.table()?.places.get(at).copied().flatten();
-            place?.on
-        }
-        #[cfg(not(wz_held_waits))]
-        {
-            let _ = at;
-            None
-        }
+        let place = self.table()?.places.get(at).copied().flatten();
+        place?.on
     }
 
     /// Whether the link whose room `on` names takes bytes now, asked with no wait. One of the
@@ -7799,17 +7791,17 @@ impl<W: LinkWaits> LinkRooms<W> {
         let Some(place) = rooms.place_to_take(at) else {
             return;
         };
-        #[cfg(not(wz_held_waits))]
+        #[cfg(not(wz_rooms_named))]
         let _ = on;
         if place.is_some() {
-            #[cfg(wz_held_waits)]
+            #[cfg(wz_rooms_named)]
             if let Some(held) = place.as_mut() {
                 held.on = Some(on);
             }
             return;
         }
         *place = Some(RoomPlace {
-            #[cfg(wz_held_waits)]
+            #[cfg(wz_rooms_named)]
             on: Some(on),
             #[cfg(all(
                 feature = "push",
@@ -7842,7 +7834,7 @@ impl<W: LinkWaits> LinkRooms<W> {
 
     /// The group at place `at` leaves, to be joined again: what it named is closed next, and its place
     /// stays the group's.
-    #[cfg(all(feature = "group", feature = "threads", wz_held_waits))]
+    #[cfg(all(feature = "group", feature = "threads"))]
     pub(crate) fn unname(&self, at: usize) {
         let Some(mut rooms) = self.table() else {
             return;
