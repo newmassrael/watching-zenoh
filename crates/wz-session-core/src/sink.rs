@@ -47,11 +47,21 @@ use crate::sample_kind::SampleKind;
 pub struct LinkPeer {
     /// The zid the link's handshake gave for the node, or its JOIN.
     pub zid: crate::session_zid::SessionZid,
-    /// It is a member of a group, which is at the end of no link.
-    member: bool,
+    of: SenderOf,
     /// [`Self::untold_link`], in bytes that are aligned to none: as a word it takes each copy of the peer, and
     /// what holds one, a word more.
     untold: [u8; 4],
+}
+
+/// Where a [`LinkPeer`] stands to the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SenderOf {
+    /// At the far end of a link.
+    Link,
+    /// There, and still to say that it told all ([`LinkPeer::until_it_ends`]).
+    LinkThatEnds,
+    /// A member of a group, which is at the end of no link.
+    Group,
 }
 
 impl LinkPeer {
@@ -64,7 +74,7 @@ impl LinkPeer {
     pub const fn over(zid: crate::session_zid::SessionZid, link: u32) -> Self {
         Self {
             zid,
-            member: false,
+            of: SenderOf::Link,
             untold: link.to_ne_bytes(),
         }
     }
@@ -79,9 +89,22 @@ impl LinkPeer {
     /// ([`Self::untold_link`]): a member never says that it told all it declared.
     pub const fn member(zid: crate::session_zid::SessionZid, came: u32) -> Self {
         Self {
-            member: true,
+            of: SenderOf::Group,
             ..Self::over(zid, came)
         }
+    }
+
+    /// The same link's peer as one that says it once it told all, and had not as the message was read.
+    pub const fn until_it_ends(self) -> Self {
+        Self {
+            of: SenderOf::LinkThatEnds,
+            ..self
+        }
+    }
+
+    /// Whether it is one [`Self::until_it_ends`] made.
+    pub const fn ends(&self) -> bool {
+        matches!(self.of, SenderOf::LinkThatEnds)
     }
 
     /// Which of the nodes the session came to reach that node is, by their count as the link came up, where it
@@ -388,7 +411,7 @@ impl<'a> SampleRef<'a> {
         #[cfg(feature = "sample-link-peer")]
         {
             match self.link_peer {
-                Some(of) if !of.member => Some(of.zid),
+                Some(of) if !matches!(of.of, SenderOf::Group) => Some(of.zid),
                 _ => None,
             }
         }
@@ -477,6 +500,23 @@ impl<'a> SampleRef<'a> {
         #[cfg(not(feature = "sample-link-peer"))]
         {
             0
+        }
+    }
+
+    /// Whether the node the message came from says it once it told all it declared, and had not as the
+    /// message was read ([`LinkPeer::until_it_ends`]): word of what it holds may come behind the message
+    /// whenever its link came up. Never in a build whose samples carry none of it.
+    pub const fn stated_until_it_ends(&self) -> bool {
+        #[cfg(feature = "sample-link-peer")]
+        {
+            match self.link_peer {
+                Some(of) => of.ends(),
+                None => false,
+            }
+        }
+        #[cfg(not(feature = "sample-link-peer"))]
+        {
+            false
         }
     }
 
@@ -1380,6 +1420,11 @@ mod link_peer_tests {
         let untold = again.stating_sender(Some(LinkPeer::untold(node(6))));
         assert_eq!(untold.stated_link_peer(), Some(node(6)));
         assert_ne!(untold.stated_untold_link(), 0);
+        assert!(!untold.stated_until_it_ends());
+        let ends = untold.stating_sender(Some(LinkPeer::over(node(6), 7).until_it_ends()));
+        assert_eq!(ends.stated_link_peer(), Some(node(6)));
+        assert_eq!(ends.stated_untold_link(), 7);
+        assert!(ends.stated_until_it_ends());
         assert_eq!(
             core::mem::size_of::<Option<LinkPeer>>(),
             core::mem::size_of::<LinkPeer>()

@@ -1004,12 +1004,12 @@ impl wz_capi_port::SessionApi for Script {
     }
 
     fn links_moved(&self) -> u64 {
-        7
+        7 << 32 | u64::from(self.last_link())
     }
 
     fn may_declare(&self, node: &[u8], since: u64) -> bool {
         assert!(node != &ZID[..], "a publisher of this session");
-        assert_eq!(since, self.links_moved(), "as they were at the declare");
+        assert_eq!(since >> 32, 7, "as they were at the declare");
         // A router never says that it told all, so nothing is waited for on its word.
         node != [ROUTER] && self.telling.load(Ordering::SeqCst)
     }
@@ -6232,6 +6232,34 @@ fn a_node_with_nothing_to_tell_is_waited_for_by_no_value() {
         assert_eq!(delivered.lock().unwrap().last(), Some(&v));
     }
     assert_eq!(script.get_count(), 1, "no history asked");
+}
+
+/// A node that says it once it told all has its history asked by the first value read before that, though
+/// its link was up as the subscriber was made: a cache it declared since is known by its token alone. So it
+/// has where the engine read the end by the time the value is handed on, as that came behind the value.
+/// Turned red by a wait asked of the engine's links as they stand now.
+#[test]
+fn a_value_read_ahead_of_its_nodes_end_waits_for_its_history() {
+    use wz_session_core::sink::LinkPeer;
+
+    for by in [NamedBy::Number, NamedBy::Time { direct: true }] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, _misses) = detecting(&script);
+        let node = SessionZid::new(&[0x02]).expect("a zid");
+        let told = LinkPeer::over(node, script.last_link());
+        let puts = |v: u8, of: LinkPeer| {
+            let sample = by.live(v);
+            script.callback(0)(&(sample.record()).stating_sender(Some(of)));
+        };
+        puts(2, told.until_it_ends());
+        assert_eq!(script.get_count(), 2, "{by:?}");
+        script.reply(1, 0, &by.kept(1));
+        assert!(delivered.lock().unwrap().is_empty(), "{by:?}: held");
+        script.answer_leg(1, 0);
+        puts(3, LinkPeer::told(node));
+        assert_eq!(*delivered.lock().unwrap(), [1, 2, 3], "{by:?}");
+        assert_eq!(script.get_count(), 2, "{by:?}: nothing more");
+    }
 }
 
 /// Of a node that only sent values so far, the first one over a link that came up anew waits for its

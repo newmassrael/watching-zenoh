@@ -2164,14 +2164,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(wz_samples_say_peer, feature = "push"))]
         if let Some(peer) = (record.stated_link_peer()).filter(|_| record.stated_untold_link() != 0)
         {
-            let untold = self.live().and_then(|held| {
-                let core = &held.0;
-                let mut faces = core.faces.placed().map(|(_, face)| face);
-                faces
-                    .find(|face| FaceRec::facts(face).is_some_and(|facts| facts.peer == Some(peer)))
-                    .map(|face| untold_link_of(core, face))
+            let told = self.live().and_then(|held| {
+                let mut faces = held.0.faces.placed().map(|(_, face)| face);
+                let face = faces.find(|face| {
+                    FaceRec::facts(face).is_some_and(|facts| facts.peer == Some(peer))
+                })?;
+                told_of_face(&held.0, face)
             });
-            return record.stating_untold_link(untold.unwrap_or(0));
+            let gone = || wz_session_core::sink::LinkPeer::told(peer);
+            return record.stating_sender(Some(told.unwrap_or_else(gone)));
         }
         record
     }

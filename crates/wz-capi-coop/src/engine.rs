@@ -11562,40 +11562,38 @@ fn link_told_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
     face: registry::HeldFace,
 ) -> Option<wz_session_core::sink::LinkPeer> {
     let place = (core.faces.face(face.at())).filter(|place| place.id == face.id())?;
-    let zid = FaceRec::facts(place).and_then(|facts| facts.peer)?;
-    Some(wz_session_core::sink::LinkPeer::over(
-        zid,
-        untold_link_of(core, place),
-    ))
+    told_of_face(core, place)
 }
 
-/// `LinkPeer::untold_link` of the link of `face`, as the session holds it.
+/// [`link_told_of`] of the link of `face`.
 #[cfg(all(wz_samples_say_peer, feature = "push"))]
 #[inline(always)]
-fn untold_link_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
+fn told_of_face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     core: &EngineState<L, C, Abi>,
     face: &FaceLocked<C, L, Abi>,
-) -> u32 {
+) -> Option<wz_session_core::sink::LinkPeer> {
+    use wz_session_core::sink::LinkPeer;
+    let facts = FaceRec::facts(face)?;
+    let zid = facts.peer?;
     #[cfg(all(
         feature = "advanced",
         feature = "query",
         any(feature = "listen", feature = "group")
     ))]
-    let untold = if may_still_declare(core.engine.config.whatami, face, true) {
-        link_came(core, face)
-    } else {
-        0
-    };
+    if may_still_declare(core.engine.config.whatami, face, true) {
+        let peer = LinkPeer::over(zid, link_came(core, face));
+        return Some(match facts.meets_as_peers() {
+            true => peer.until_it_ends(),
+            false => peer,
+        });
+    }
     #[cfg(not(all(
         feature = "advanced",
         feature = "query",
         any(feature = "listen", feature = "group")
     )))]
-    let untold = {
-        let _ = (core, face);
-        0
-    };
-    untold
+    let _ = core;
+    Some(LinkPeer::told(zid))
 }
 
 /// The pool of the links' receive buffers as a read asks it, off the session's lock, which buffer a
