@@ -131,7 +131,7 @@ use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 mod nodes;
-pub use nodes::{AnswerEnd, HeadMet, Lapsed, TokenSaid};
+pub use nodes::{count_it_came_by, AnswerEnd, HeadMet, Lapsed, TokenSaid};
 use nodes::{Departs, Ear, Home, JoinEnds, NodeSeat};
 
 // The bits [`Untold`] holds are set and cleared by a read-modify-write, which a core with no

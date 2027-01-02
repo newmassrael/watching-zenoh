@@ -1,0 +1,11 @@
+summary = '''
+An advanced subscriber with recovery asks once for what is before the first live sample of a late publisher, where that
+one's cache had nothing as it was asked and the sample's number is not zero, and holds the sample until the answer is
+in: about one round trip, or query_timeout_ms where the cache says nothing, which counts one. Before, the sample was
+delivered at once and the ones lost before it were neither delivered nor counted. A query for what is before the first
+sample of a sequenced source asks for nothing older than the history's max_age_ms, where there is one; before, it named
+no age, as zenoh's and zenoh-pico's do, and brought what the history had left out as too old.
+'''
+change = "meaning"
+reason = '''a loss before a publisher's first sample heard was neither mended nor told, and an age a program asks a history for holds for what is asked of that history later too; decided under the owner's standing instruction that the release has no known defect.'''
+approved_by = "the owner's delegate, 2027-01-02"

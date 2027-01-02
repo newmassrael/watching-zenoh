@@ -14877,6 +14877,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let named = false;
         let stage = DispatchStage::of_group(ask, named);
         let sent = self.dispatch_network_message_in(stage, message);
+        // What the wait of a message its window holds left of it is not the hand-over's of the batch,
+        // whose sender waits with the place let go of.
+        #[cfg(wz_batches_wait)]
+        if !R::LINKS_WAIT_FOR_ROOM && matches!(ask, RoomAsk::Waits) {
+            if let Some(link) = self.link.tx.hold() {
+                let _ = crate::link::BoxedLinkDriver::let_wait(&*link, 0);
+            }
+        }
         match sent {
             Ok(Dispatched::Sent) => return PushOutcome::Pushed,
             Err(SendWireError::Codec(refused)) => return PushOutcome::Refused(refused),
