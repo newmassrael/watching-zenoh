@@ -9319,7 +9319,8 @@ impl<
     /// what is owed, while the link has no room, as `has_room` answers of the program's
     /// link it is handed or else of the group's, asked as that begins and not again: a wait ends at the
     /// room (`RowCells::for_room`), so no look of the row's before it finds any. A stack that names no room
-    /// to wait for, or answers that it has some as it refuses, is offered what is owed on the tick.
+    /// to wait for, or answers that it has some as it refuses, is offered what is owed on the tick, and
+    /// the frame its link keeps at the next look.
     pub(super) fn due_us(
         &self,
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))] kept: KeptDue,
@@ -9385,7 +9386,14 @@ impl<
         };
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
         let drive_owed = drive_owed || matches!(kept, KeptDue::Held);
-        if !((owes || keeps) && !for_room || drive_owed) {
+        let due_us = if keeps && !for_room {
+            due_us.min(
+                (self.clock().now_us()).saturating_add(wz_runtime_coop::session_drive::LOOK_US),
+            )
+        } else {
+            due_us
+        };
+        if !(owes && !for_room || drive_owed) {
             return due_us;
         }
         #[cfg(feature = "interest-answer")]
