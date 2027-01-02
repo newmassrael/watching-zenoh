@@ -2867,7 +2867,15 @@ unsafe fn ask_recovery<E: SubscriberHost>(
     let tag = request.tag;
     let engine = E::upgrade(&shared.engine);
     loop {
-        let parameters = GetParameters::recovery(shared.contract, request.from_sn, request.to_sn);
+        #[cfg_attr(not(feature = "advanced-history"), expect(unused_mut))]
+        let mut parameters =
+            GetParameters::recovery(shared.contract, request.from_sn, request.to_sn);
+        // What is before a source's first sample is of its history, whose bound by an age says that what
+        // is older is not asked for. Past a sample that went on, all that is missing is.
+        #[cfg(feature = "advanced-history")]
+        if request.from_sn.is_none() {
+            parameters.within(shared.contract, shared.late.1);
+        }
         let by = now.saturating_add(u64::from(timeout_ms));
         let (nodes, silence) =
             (engine.as_ref()).map_or((0, 0), |engine| (engine.nodes_came(), engine.silence_ms()));
@@ -3069,12 +3077,9 @@ unsafe fn pay_recoveries<E: SubscriberHost>(shared: &Shared<E>, now: u64, mut ro
     }
     from = 0;
     // SAFETY: the caller's.
-    while let Some(tag) = unsafe { decide(shared, |state| state.next_waited_out(&mut from, now)) } {
+    while let Some(run) = unsafe { decide(shared, |state| state.next_waited_out(&mut from, now)) } {
         // SAFETY: the caller's.
-        unsafe {
-            let run = decide(shared, |state| state.get_over(tag, false));
-            hand_run(shared, run, None, now);
-        }
+        unsafe { hand_run(shared, run, None, now) };
     }
     if let Some(engine) = E::upgrade(&shared.engine) {
         // SAFETY: the caller's.

@@ -4970,15 +4970,18 @@ pub enum LegEnded {
 }
 
 /// What the standing gets of one owner have of what a face was asked by them
-/// ([`SessionTables::heard_of_face`]).
+/// ([`SessionTables::heard_of_face`]), the worse of two after the other.
 #[cfg(feature = "reply-loss-marks")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FaceHeard {
     /// All of it, and each reply was handed.
     Whole,
     /// The face sent all of it, but a call of one of the gets runs or is waited for, and a reply of
     /// the face may be in it or behind it.
     BehindACall,
+    /// The face owes none of them anything, but one that ended is still to be told so, with what it is
+    /// short of.
+    Untold,
     /// The face sent its end, but a reply of some face one of the gets asked was lost or may have been, or
     /// a face was not asked: nothing says whose that was.
     Holed,
@@ -10573,7 +10576,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// ([`FaceHeard`]). Where a call holds it up, that call's end answers
     /// [`Finish::Again`](crate::row_callback::Finish::Again), so its maker walks what waited
     /// ([`Self::take_waiting`]) and the owner may ask again after. A get that ended but was not taken
-    /// yet has its end to come, which its owner is told.
+    /// yet has its end to come, which its owner is told: a face that owed it when it ended owes it still.
     #[cfg(feature = "reply-loss-marks")]
     #[cold]
     #[inline(never)]
@@ -10584,13 +10587,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             if row.owner != Some(owner) || !row.is_query() {
                 continue;
             }
-            if row.fate() != GetFate::Standing || row.owes_from(at, node) {
+            // One that ended keeps who owed it until its end is told.
+            if row.owes_from(at, node) {
                 return FaceHeard::InPart;
+            }
+            if row.fate() != GetFate::Standing {
+                heard = heard.max(FaceHeard::Untold);
+                continue;
             }
             if row.lacks_some() {
                 heard = FaceHeard::Holed;
             }
-            if <F::Latch as RowLatch>::OTHER_THREADS && heard != FaceHeard::Holed {
+            if <F::Latch as RowLatch>::OTHER_THREADS && heard < FaceHeard::BehindACall {
                 let (runs, chain) = (row.callback.leave(), row.held.get());
                 if runs || self.held.lend(lend, &self.keys).waits(&chain) {
                     heard = FaceHeard::BehindACall;

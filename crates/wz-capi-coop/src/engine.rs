@@ -36417,12 +36417,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let count = link_came(core, place);
             let asked =
                 since.is_none_or(|since| count != 0 && !wz_capi_port::came_after(count, since));
-            heard = Some(if asked {
+            heard = heard.max(Some(if asked {
                 tables_mut(&mut core.app).heard_of_face(owner, at, LINK)
             } else {
                 FaceHeard::InPart
-            });
-            if heard != Some(FaceHeard::Whole) {
+            }));
+            if heard == Some(FaceHeard::InPart) {
                 break;
             }
         }
@@ -36432,7 +36432,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             for (row, member) in group.members() {
-                if heard.is_some_and(|heard| heard != FaceHeard::Whole) {
+                if heard == Some(FaceHeard::InPart) {
                     break;
                 }
                 if !names_node(member.zid.as_slice_apart(), node) {
@@ -36443,9 +36443,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     came.is_some_and(|came| !wz_capi_port::came_after(came, since))
                 });
                 let tag = group.node_tag(row).filter(|_| asked);
-                heard = Some(tag.map_or(FaceHeard::InPart, |tag| {
+                heard = heard.max(Some(tag.map_or(FaceHeard::InPart, |tag| {
                     tables_mut(&mut core.app).heard_of_face(owner, group.at(), tag)
-                }));
+                })));
             }
         }
         #[cfg(not(any(
