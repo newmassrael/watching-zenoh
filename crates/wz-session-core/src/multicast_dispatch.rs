@@ -1368,7 +1368,7 @@ struct PeerSlot<W: MemberRow> {
     /// before the JOIN-advertised `next_sn` (§3.2 `init_rx_seq`) and moved by each admitted
     /// frame, the patch level its chains are read under, and when it was last heard against the
     /// lease its JOIN advertised (zenoh-pico `entry->_lease = msg->_lease`,
-    /// multicast/rx.c:393/456). Holds a peer iff `src.is_some()`, and all of this as it was heard last
+    /// `vendor/zenoh-pico/src/transport/multicast/rx.c`:393, 456). Holds a peer iff `src.is_some()`, and all of this as it was heard last
     /// where the member stands there no more.
     ///
     /// Beside them lies what the table notes of the member ([`MemberNotes`]).

@@ -2536,6 +2536,7 @@
 "z_liveliness_declare_background_subscriber 4 member-out-of-range" = "exempt no member of a z_liveliness_subscriber_options_t has a range"
 "z_liveliness_declare_background_subscriber 4 null" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_liveliness_declare_background_subscriber 4 zeroed" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+
 # The session's own link to its group is lost and the group's nodes go on. zenoh-pico tells the
 # subscriber that every token it holds went; wz tells it of a node's as that node's lease is over.
 "z_liveliness_declare_subscriber 0 scene-own-link-to-a-group-lost" = "policy `token-end-on-link-loss` = `at-lease-end` beside `vendor/zenoh-pico/src/transport/multicast/lease.c` @ `_z_liveliness_subscription_undeclare_all(session);` by crates/wz-capi-coop/src/tests/group_first_token.rs::a_lost_link_ends_the_tokens_of_its_nodes_as_the_policy_says"
