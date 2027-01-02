@@ -18122,6 +18122,12 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// meanwhile is told it as its link's replay tells it.
     #[cfg(feature = "liveliness")]
     fn hold_unasked(&mut self, row: DeclaredRow);
+
+    /// No face was sent the ask of the liveliness subscriber `row`, which is held as told
+    /// (`Self::hold_unasked`) and taken back as a link refused what goes before it: it has no ask to
+    /// end there.
+    #[cfg(all(feature = "liveliness", not(wz_told_at_once)))]
+    fn not_told(&mut self, row: DeclaredRow);
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Declarations<L, C, Abi>
@@ -18691,6 +18697,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             }
         }
         tables_mut(&mut self.app).tell_faces(row, up);
+    }
+
+    #[cfg(all(feature = "liveliness", not(wz_told_at_once)))]
+    fn not_told(&mut self, row: DeclaredRow) {
+        let tables = tables_mut(&mut self.app);
+        for at in tables.up_faces().places() {
+            tables.unsettle(at, row);
+        }
     }
 }
 
@@ -27444,6 +27458,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut held_back = HeldBack::default();
         #[cfg(feature = "liveliness")]
         let held = &mut held_back;
+        // Whether that row is held told before anything of it is sent (`Declarations::hold_unasked`),
+        // which the take-back of a refused declaration reads.
+        #[cfg(all(feature = "liveliness", not(wz_told_at_once)))]
+        let held_unasked = core::cell::Cell::new(false);
+        #[cfg(all(feature = "liveliness", not(wz_told_at_once)))]
+        let holds_unasked = &held_unasked;
         let (into, back, place) = (&mut kept, &refused, &mut asked);
         let take = move |core: &mut EngineState<L, C, Abi>,
                          legs: &mut Legs<'_, C, L, Abi>|
@@ -27706,6 +27726,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "liveliness")]
             if asks_later && CoopTables::<Abi>::TOLD_KEPT {
                 core.hold_unasked(row);
+                #[cfg(not(wz_told_at_once))]
+                holds_unasked.set(true);
             }
             // A matching listener that counts the session's own entities of its kind may now
             // match: it is told, outside the lock.
@@ -27735,6 +27757,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                           core,
                           legs| {
                         if let Ok((entity, _, _)) = declared {
+                            #[cfg(all(feature = "liveliness", not(wz_told_at_once)))]
+                            if held_unasked.get() {
+                                core.not_told(entity.row);
+                            }
                             let going = &mut refused.borrow_mut();
                             let _ = self.take_row(
                                 core,
