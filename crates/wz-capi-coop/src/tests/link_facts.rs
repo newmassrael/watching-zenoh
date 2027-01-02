@@ -730,7 +730,8 @@ fn a_value_over_a_link_that_came_again_waits(readies: fn(&HandedSession)) {
 
 /// A value a peer sends ahead of its token, while it still tells what it declares, waits for the peer's
 /// cache and no older one is lost. One of a peer that keeps no cache waits for the one answer that says so
-/// and for no time, which the clock that stands still tells, and the next goes on at once. The CONTROL is a
+/// and for no time, which the clock that stands still tells, and the next goes on at once. So does one whose
+/// token and end are read right behind it. The CONTROL is a
 /// peer that told all, whose value asks nothing. Turned red by a value that goes on past the cached one, or
 /// one that waits out the get.
 #[cfg(all(
@@ -777,12 +778,13 @@ fn a_value_ahead_of_its_token_waits(readies: fn(&HandedSession)) {
     use super::Command;
 
     each_seed(|seed| {
-        for (told, kept, expected, asked) in [
-            (false, true, &[2, 3, 4][..], 2),
-            (false, false, &[3, 4], 2),
-            (true, false, &[3, 4], 1),
+        for (told, kept, ends, expected, asked) in [
+            (false, true, false, &[2, 3, 4][..], 2),
+            (false, true, true, &[2, 3, 4], 2),
+            (false, false, false, &[3, 4], 2),
+            (true, false, false, &[3, 4], 1),
         ] {
-            let case = format!("seed {seed:#x}, told {told}, kept {kept}");
+            let case = format!("seed {seed:#x}, told {told}, kept {kept}, ends {ends}");
             let sim = Sim::new(seed);
             let listener = listening(&sim, |_| {});
             readies(&listener);
@@ -801,6 +803,9 @@ fn a_value_ahead_of_its_token_waits(readies: fn(&HandedSession)) {
             peer.send(Command::PushSequenced("demo/data", &[3], 3));
             if kept {
                 peer.send(Command::DeclareToken(1, "demo/data/@adv/pub/2/7/_"));
+            }
+            if ends {
+                peer.send(Command::FinishInitial);
             }
             sim.turns_to_rest();
             peer.send(Command::PushSequenced("demo/data", &[4], 4));
