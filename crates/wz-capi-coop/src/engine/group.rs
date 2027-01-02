@@ -1228,10 +1228,6 @@ enum AnswerWait {
     /// For the turn drawn for an ask that came again, which none waits for that asks besides.
     Drawn,
 }
-/// A round of answers to the members goes on ([`GroupNotes::answers_begin`]): what is left of it waits
-/// for no JOIN, each of its askers having heard one.
-#[cfg(feature = "interest-answer")]
-const ANSWERS_ON: u8 = 64;
 /// All that waits behind a JOIN.
 const BEHIND_JOIN: u8 = AWAITS_ASKS | AWAITS_OWN_ASK | AWAITS_TELLING;
 /// The JOIN left, and what waited behind it is to go.
@@ -1273,8 +1269,6 @@ const _: () = {
         JOIN_AWAITED,
         JOIN_GOES_ALONG,
         JOIN_ASKED,
-        #[cfg(feature = "interest-answer")]
-        ANSWERS_ON,
     ]));
     assert!(are_apart(&[
         NO_ROOM,
@@ -1670,6 +1664,11 @@ pub(super) struct RowCells {
     /// word another thread may write while the session steps. What is asked or owed is marked by a holder of the row's send place, as
     /// one that sends the JOIN is; a member met, under the session's lock alone.
     awaits: AtomicU8,
+    /// Whether a round of answers to the members goes on ([`GroupNotes::answers_begin`]): what is left of
+    /// it waits for no JOIN, each of its askers having heard one. Written by a holder of the row's send
+    /// place, and read without it as the row's due is made.
+    #[cfg(feature = "interest-answer")]
+    answering: crate::atomic::AtomicBool,
     /// The number of the life the session is ([`GroupsDrawn::life`]), and how often it said,
     /// or could not, by a word that names no Interest, that it made a declaration or took one back: what its JOINs say
     /// ([`Self::says`]). Both stand across its joins of the group: a member that kept its row counts
@@ -1770,6 +1769,8 @@ impl RowCells {
             #[cfg(wz_group_senders)]
             sender: InReadSlot::new(Cell::new(None)),
             awaits: AtomicU8::new(0),
+            #[cfg(feature = "interest-answer")]
+            answering: crate::atomic::AtomicBool::new(false),
             life,
             changes: crate::atomic::AtomicU32::new(0),
             #[cfg(feature = "liveliness")]
@@ -1813,6 +1814,10 @@ impl RowCells {
         *self.for_room.get_mut() &= BEGUN | BEACONS_NEAR;
         self.end.renew();
         *self.awaits.get_mut() = 0;
+        #[cfg(feature = "interest-answer")]
+        {
+            *self.answering.get_mut() = false;
+        }
         // What the group was owed of the declarations as its link went is said there by none.
         if *self.untold.get_mut() & (HELD | WALK_PLACE) != 0 {
             self.count_unsaid();
@@ -2038,7 +2043,7 @@ impl RowCells {
     /// way, or the next ([`Self::keeps_asks`]).
     #[cfg(feature = "interest-answer")]
     fn owes_answers(&self) -> bool {
-        self.awaits(ANSWERS_ON) || self.keeps_asks()
+        self.answering.load(Ordering::Acquire) || self.keeps_asks()
     }
 
     /// Owe the group the tokens the session holds behind each of its next `joins` JOINs
@@ -8040,7 +8045,7 @@ impl<
             return 0;
         }
         #[cfg(feature = "interest-answer")]
-        let waits = self.cells().awaits(ANSWERS_ON) || !tx.answers_due(self.answers_apart_ms(tx));
+        let waits = self.answering() || !tx.answers_due(self.answers_apart_ms(tx));
         // A build that answers no Interest keeps none for others to join.
         #[cfg(not(feature = "interest-answer"))]
         let waits = {
@@ -8576,7 +8581,7 @@ impl<
     pub(super) fn keep_ask(&self, tx: &GroupTx<K, C>, id: u64) {
         if !wz_session_core::multicast_dispatch::asks_again(id) {
             tx.asked_besides();
-        } else if !self.cells().awaits(AWAITS_ASKS | ANSWERS_ON) {
+        } else if !self.cells().awaits(AWAITS_ASKS) && !self.answering() {
             tx.asked_again();
         }
         self.keep_asked();
@@ -8608,7 +8613,7 @@ impl<
     /// on, which the next waits for.
     #[cfg(feature = "interest-answer")]
     pub(super) fn answers_kept(&self, tx: &GroupTx<K, C>, now: bool) {
-        if self.cells().awaits(ANSWERS_ON) || !self.cells().keeps_asks() {
+        if self.answering() || !self.cells().keeps_asks() {
             return;
         }
         if now {
@@ -8623,13 +8628,20 @@ impl<
     #[cfg(feature = "interest-answer")]
     pub(super) fn answers_begin(&self, tx: &GroupTx<K, C>) {
         tx.steps.answers_wait.set(AnswerWait::Members);
-        self.await_join(ANSWERS_ON);
+        // In one order with the mark of the room, as what waits for a JOIN (`RowCells::await_join`).
+        self.cells().answering.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a round of answers goes on.
+    #[cfg(feature = "interest-answer")]
+    fn answering(&self) -> bool {
+        self.cells().answering.load(Ordering::Acquire)
     }
 
     /// Whether the next datagram of the round under way goes now.
     #[cfg(feature = "interest-answer")]
     pub(super) fn answers_go_on(&self, tx: &GroupTx<K, C>) -> bool {
-        self.cells().awaits(ANSWERS_ON) && tx.answers_due(self.answers_apart_ms(tx))
+        self.answering() && tx.answers_due(self.answers_apart_ms(tx))
     }
 
     /// A datagram of the round left, with `more` of it to go or its end: whether the round is longer than
@@ -8644,7 +8656,7 @@ impl<
         };
         tx.answered(0, wait);
         if !more {
-            self.cells().take_awaits(ANSWERS_ON);
+            self.cells().answering.store(false, Ordering::SeqCst);
         }
         long
     }
