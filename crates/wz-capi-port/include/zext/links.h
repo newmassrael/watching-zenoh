@@ -1352,8 +1352,12 @@ typedef struct zext_session_counts_t {
                              that did arrive (frames_refused). A frame carries
                              one message or more; a message sent in fragments
                              takes a frame for each, so it counts as many as its
-                             fragments that did not arrive. NOT counted: the last
-                             frames of a peer that says nothing after them; a
+                             fragments that did not arrive. What the receive
+                             buffer of this node's socket had no room for is
+                             counted here (so_rcvbuf), and nowhere at the node
+                             that sent it, whose put went out whole. NOT counted:
+                             the last frames of a peer that says nothing after
+                             them; a
                              number its sender says it left out; and, of a member
                              whose lease ran out, those of one whose place in the
                              table another node took since, or whose numbers are
