@@ -684,6 +684,16 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         unsafe { self.link.load(Ordering::Relaxed).as_ref() }
     }
 
+    /// Whether a node stands for the link of `generation` at the face `at` that `put` passes over.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn passes_over(&self, put: LeftPut, at: usize, generation: u64) -> bool {
+        let mut passes = false;
+        self.nodes.lock().each_link(put, &mut |place, of| {
+            passes |= place as usize == at && of == generation;
+        });
+        passes
+    }
+
     /// Whether a put is decided by a take, which reads the faces it goes to: one made in a run that
     /// puts, and one left to the nodes as `left_by` where one keeps it for a link.
     #[cfg(wz_prepared_puts)]

@@ -1188,7 +1188,8 @@ static int opening_refused(const struct wz_tls_opening *how, int endpoint)
 #if defined(WZ_TLS_PSK)
 	case WZ_TLS_BY_PSK:
 		if (how->psk == NULL || how->psk->key == NULL || how->psk->key_len == 0 ||
-		    how->psk->identity == NULL || how->psk->identity_len == 0) {
+		    how->psk->identity == NULL || how->psk->identity_len == 0 ||
+		    how->psk->configure == NULL) {
 			return WZ_TLS_E_NO_TRUST;
 		}
 		return 0;
@@ -1336,7 +1337,7 @@ static int psk_named(void *ctx, mbedtls_ssl_context *ssl, const unsigned char *i
 
 /* The configuration of a session that proves a pre-shared key: the key is the proof, so no
  * certificate is asked for or read. */
-static int conf_psk(struct wz_tls_session *s, const struct wz_tls_opening *how, int endpoint)
+int wz_tls_conf_psk(struct wz_tls_session *s, const struct wz_tls_opening *how, int endpoint)
 {
 	mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_NONE);
 #if defined(WZ_TLS_DTLS)
@@ -1367,7 +1368,7 @@ static int conf_answer(struct wz_tls_session *s, const struct wz_tls_opening *ho
 #endif
 #if defined(WZ_TLS_PSK)
 	case WZ_TLS_BY_PSK:
-		return conf_psk(s, how, endpoint);
+		return how->psk->configure(s, how, endpoint);
 #endif
 	default:
 		(void)s;

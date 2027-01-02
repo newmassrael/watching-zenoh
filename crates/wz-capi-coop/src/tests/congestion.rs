@@ -1494,6 +1494,64 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
     });
 }
 
+/// A droppable publish that waits for the send place of the session's one face, which a thread holds until
+/// the publish is answered, as the session closes is told the close. CONTROL: it found the place held.
+/// Turned red by a publish answered by its turn on the place alone (`Session::outlasted`).
+/// In one order: a wait that ends by the clock alone orders nothing, so a search's publish may read the session as it
+/// stood before the close.
+#[cfg(all(
+    feature = "model",
+    feature = "std",
+    debug_assertions,
+    wz_dial_alone,
+    wz_kept_out
+))]
+#[test]
+fn a_droppable_publish_kept_out_of_the_one_faces_place_beside_a_close_is_told_the_close() {
+    use core::sync::atomic::Ordering;
+
+    use wz_capi_port::{FanoutError, SessionDrive, WireKey};
+    use wz_host_sync::model::scope;
+    use wz_host_sync::Parker;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    use super::sim::in_one_order;
+    use super::CatchAll;
+
+    in_one_order(|sim| {
+        let _router = sim.stand_in(CatchAll::None);
+        let mut config = sim.config();
+        config.tx_queue.wait_before_drop_us = 10_000;
+        let engine = sim.open(config);
+        let publish = || {
+            engine.publish_on_wire_all(
+                "demo/held",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Drop),
+            )
+        };
+        let own = scope(|threads| {
+            let held = engine.holding_the_dial_send_place(|| {
+                let own = threads.spawn(publish);
+                while engine.takes.puts_found_held.load(Ordering::SeqCst) == 0 {
+                    Parker::new().park_timeout_ns(1_000);
+                }
+                let closing = threads.spawn(|| SessionDrive::close(&*engine));
+                (own.join(), closing)
+            });
+            let (own, closing) = held.expect("the dial role's place holds the link");
+            closing.join();
+            own
+        });
+        assert_eq!(own, Err(FanoutError::SessionClosed));
+    });
+}
+
 /// A droppable publish that finds the send place of the session's one face held by a hold of the
 /// session's own (a read's look or step, an operation), not a publish's, waits for the place,
 /// however long the hold, within its own wait before a drop
@@ -3708,13 +3766,14 @@ mod stalled_link {
         });
     }
 
-    /// A told subscriber retracted and its key declared again while the link has no room are told in the order they were made: the
-    /// retraction of the old id first, then the declaration under a new id, as the face is owed
-    /// every retraction before any declaration. CONTROL: the first subscriber was told while the
-    /// link had room. Turned red by a declaration written ahead of a retraction owed before it,
-    /// and by a redeclaration that reuses the retracted id.
+    /// A told subscriber retracted and its key declared again while the link has no room are told
+    /// the declaration under a new id first, then the retraction of the old one, so the peer holds
+    /// a subscriber of the key throughout (`SessionTables::replacement_owed`). CONTROL: the first
+    /// subscriber was told while the link had room. Turned red by a retraction written ahead of
+    /// the declaration that stands in its place, and by a redeclaration that reuses the retracted
+    /// id.
     #[test]
-    fn a_retraction_and_a_redeclaration_made_with_no_room_are_told_retraction_first() {
+    fn a_retraction_and_a_redeclaration_made_with_no_room_are_told_declaration_first() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
@@ -3745,9 +3804,9 @@ mod stalled_link {
             assert!(
                 matches!(
                     told.as_slice(),
-                    [(false, gone), (true, again)] if *gone == first_id && *again != first_id
+                    [(true, again), (false, gone)] if *gone == first_id && *again != first_id
                 ),
-                "the old id's retraction is told, then the new id's declaration: {told:?} \
+                "the new id's declaration is told, then the old id's retraction: {told:?} \
                  (seed {seed:#x})"
             );
             assert!(open, "the session is kept (seed {seed:#x})");

@@ -212,6 +212,9 @@ impl<T, K> Change<T, K> {
 /// or names a key the tables name no more, is told to the face with nothing written. The walk ends where the link had no room or refused, where the budget is spent, or where
 /// the face is owed nothing, which the tables are told.
 ///
+/// The declaration of an entity standing in the place of one that went is given before that one's
+/// retraction ([`SessionTables::replacement_owed`]).
+///
 /// Made with `ahead` ([`Self::ahead`]), it gives the declaration that row names ahead of whatever else
 /// the face is owed, and nothing else: the retractions it is owed first, as an id is retracted before a
 /// declaration takes it, then the key expression the row's key is named by as `telling` tells it,
@@ -234,6 +237,11 @@ pub struct OwedWalk {
     pair: Option<Owed>,
     /// Whether the link holds no two in one frame: the change given last is given again alone.
     alone: bool,
+    /// Whether the change given last is a declaration given ahead of a retraction
+    /// ([`SessionTables::replacement_owed`]).
+    replacing: bool,
+    /// Whether the face held such a declaration back, so the retractions go on without it.
+    held_replacement: bool,
     ahead: Option<RowAhead>,
 }
 
@@ -261,6 +269,8 @@ impl OwedWalk {
             read_from: 0,
             pair: None,
             alone: false,
+            replacing: false,
+            held_replacement: false,
             ahead: None,
         }
     }
@@ -318,6 +328,16 @@ impl OwedWalk {
         let owed = loop {
             self.read_from = self.from;
             let owed = tables.next_owed(self.at, self.face, self.telling, &mut self.from, change);
+            self.replacing = false;
+            // A declaration standing in the gone row's place goes before its retraction.
+            if let (Some(Owed::Retraction(row)), false) = (owed, self.held_replacement) {
+                if let Some(first) =
+                    tables.replacement_owed(row, self.at, self.face, self.telling, change)
+                {
+                    self.replacing = true;
+                    break first;
+                }
+            }
             match (&mut self.ahead, owed) {
                 (None, None) => return Err(WriteEnd::Done),
                 (None, Some(owed)) => break owed,
@@ -382,7 +402,10 @@ impl OwedWalk {
                 }
                 None
             }
-            Wrote::Held => None,
+            Wrote::Held => {
+                self.held_replacement |= self.replacing;
+                None
+            }
             // Not in one frame: the first is given again alone, and the walk comes to the other after it.
             Wrote::Apart if pair.is_some() => {
                 self.alone = true;

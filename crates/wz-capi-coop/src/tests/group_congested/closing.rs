@@ -52,6 +52,38 @@ fn beside_a_close<R: Sync>(
     }
 }
 
+/// A droppable put that waits for its group's place, which a thread holds until the put is answered, as the
+/// session closes is told the close. CONTROL: it found the place held. Turned red by a put answered by its
+/// turn on the place alone (`Session::outlasted`). Where the put may be laid for its group it is answered
+/// as sent (`laid`).
+/// In one order: a wait that ends by the clock alone orders nothing, so a search's put may read the session as it
+/// stood before the close.
+#[cfg(all(wz_face_places, wz_kept_out, not(wz_lays_on_groups)))]
+#[test]
+fn a_put_kept_out_of_its_groups_place_beside_a_close_is_told_the_close() {
+    use super::super::sim::in_one_order;
+    use wz_host_sync::Parker;
+
+    in_one_order(|sim| {
+        let member = filling_member_of(sim, |_| {}, |_| {});
+        let clock = sim.clock();
+        let own = scope(|threads| {
+            let held = member.holding_the_group_place(|| {
+                let own = threads.spawn(|| answer_on(&clock, &member, CongestionControl::Drop).0);
+                while member.takes.puts_found_held.load(Ordering::SeqCst) == 0 {
+                    Parker::new().park_timeout_ns(1_000);
+                }
+                let closing = threads.spawn(|| SessionDrive::close(&*member));
+                (own.join(), closing)
+            });
+            let (own, closing) = held.expect("the group's row holds its send part");
+            closing.join();
+            own
+        });
+        assert_eq!(own, Err(FanoutError::SessionClosed));
+    });
+}
+
 /// A put that may not be dropped, decided by a take of its own. Turned red by a put answered as sent
 /// whose group the close left first (`Session::answer_of_groups`).
 #[test]

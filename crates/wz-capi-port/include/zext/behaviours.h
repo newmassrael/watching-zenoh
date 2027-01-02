@@ -39,8 +39,21 @@ extern "C" {
  * other. z_open, zext_open and zext_open_from are as they were and name every
  * behaviour.
  *
- * THE SET IS CLOSED. The behaviours are the ones this file names. What none of
- * them covers belongs to every session and is never refused as unnamed.
+ * THE NAMES AND WHAT THEY COVER. The behaviours are the ones this file names.
+ * What none of them covers belongs to every session. A later release may add
+ * names, after these, and a program built before it is refused nothing by that:
+ *
+ * - a name a release adds covers only what the same release adds: a function, a
+ *   config key, a document member, a value or a link scheme that no release
+ *   before it had. A name already here takes on nothing but what is new either,
+ *   and what belongs to every session stays so;
+ * - for a program that states what it stated before, no release makes a session
+ *   do what a name covers where the release before did not: neither by a
+ *   default nor by what a profile an earlier release had states.
+ *
+ * So a program built against an earlier release, handing a config and making
+ * calls that state nothing new, is refused nothing as unnamed that it was not
+ * refused before, by a build with the same switches.
  *
  * WHAT THIS DOES NOT DO. It refuses; it leaves nothing out of a program. The
  * code of a behaviour a program does not name is linked all the same.

@@ -35,7 +35,7 @@ impl RowCallbacks for Kept {
     type Matching = Quiet;
     type Reply = Quiet;
     type Latch = wz_session_core::row_callback::NoCalls;
-    type QueryablePresence = Absent;
+    type QueryablePresence = Present;
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Absent;
@@ -69,7 +69,7 @@ fn tables() -> (Box<Tables>, DeclaredRow) {
     tables.limit_to(&TableRows {
         keyexprs: caps::MAX_DECLARED_KEYEXPRS,
         subscribers: caps::MAX_SUBSCRIPTIONS,
-        queryables: 0,
+        queryables: 2,
         history_queryables: 0,
         tokens: 2,
         liveliness_subscribers: 0,
@@ -562,4 +562,126 @@ fn the_tokens_a_face_is_owed_are_given_ahead_one_after_another() {
         "the subscriber is owed"
     );
     assert!(tables.owes_row(1, FACE, tokens[0]), "and the other face");
+}
+
+/// Undeclare `row` of `tables`, its retraction owed to the faces told it.
+fn go(tables: &mut Tables, row: DeclaredRow) {
+    let mut gone = RowGone::of(row);
+    let went = tables.undeclare(row, None, Going::Told, false, &mut gone);
+    assert_eq!(went, Some(Ok(())), "declared");
+    tables.settle(&mut gone);
+}
+
+/// A subscriber of `tables` on `key`, each face owed it.
+fn owed_subscriber(tables: &mut Tables, key: &str) -> DeclaredRow {
+    let sub = tables
+        .declare_subscriber(key, Locality::Any, KeyForm::default(), Quiet)
+        .expect("a subscriber");
+    let row = DeclaredRow::of(sub.handle);
+    owe(tables, row);
+    row
+}
+
+/// A subscriber of `tables` on `key` that holds the declaration of `own`, each face owed both.
+fn owed_subscriber_by(tables: &mut Tables, own: &str, key: &str) {
+    let own = tables.declare_keyexpr(own).expect("a key");
+    owe(tables, DeclaredRow::of(own.handle));
+    let form = KeyForm::default().owning(Some(OwnDeclaration::held(own.handle)));
+    let sub = tables
+        .declare_subscriber(key, Locality::Any, form, Quiet)
+        .expect("a subscriber");
+    owe(tables, DeclaredRow::of(sub.handle));
+}
+
+/// A queryable of `tables` on `demo/q`, each face owed it.
+fn owed_queryable(tables: &mut Tables) -> DeclaredRow {
+    let declared = tables
+        .declare_queryable("demo/q", Locality::Any, false, KeyForm::default(), Quiet)
+        .expect("a queryable");
+    let row = DeclaredRow::of(declared.handle);
+    owe(tables, row);
+    row
+}
+
+/// A link to the face at place 0, which took all it was owed.
+fn told_all(tables: &mut Tables) -> Link {
+    let mut link = Link::with_room(16);
+    assert_eq!(write(tables, 0, usize::MAX, &mut link), WriteEnd::Done);
+    link.written.clear();
+    link
+}
+
+/// A face owed the retraction of a subscriber and the declaration of one on a key meeting it is
+/// written the declaration first, its key expression before it. The CONTROL is a declaration on a
+/// key that does not meet it, which stays behind the retraction. Turned red by a walk that writes
+/// every retraction first, or one that names a key the face has not taken.
+#[test]
+fn a_replacements_declaration_goes_ahead_of_the_retraction() {
+    for (own, key, expected) in [
+        (None, "x/y", &["entity", "entity gone"][..]),
+        (
+            Some("x/y"),
+            "x/y",
+            &["keyexpr", "entity", "entity gone"][..],
+        ),
+        (None, "other/k", &["entity gone", "entity"][..]),
+    ] {
+        let (mut tables, _) = tables();
+        let first = owed_subscriber(&mut tables, "x/y");
+        let mut link = told_all(&mut tables);
+        match own {
+            Some(own) => owed_subscriber_by(&mut tables, own, key),
+            None => {
+                owed_subscriber(&mut tables, key);
+            }
+        }
+        go(&mut tables, first);
+        // Told again, an entity that holds a declaration of its key is named by that one.
+        let walk = OwedWalk::new(0, FACE, Telling::Again, usize::MAX);
+        assert_eq!(written(walk, &mut tables, &mut link), WriteEnd::Done);
+        assert_eq!(link.written, expected, "{own:?} {key}");
+        assert!(!tables.owes_face(0), "{own:?} {key}");
+    }
+}
+
+/// A queryable's replacement goes ahead of its retraction as a subscriber's does, and a subscriber
+/// takes no queryable's place. Turned red by a replacement looked for among subscribers alone.
+#[test]
+fn a_queryables_replacement_goes_ahead_of_its_retraction() {
+    for (other, written) in [
+        (false, ["entity", "entity gone"]),
+        (true, ["entity gone", "entity"]),
+    ] {
+        let (mut tables, _) = tables();
+        let first = owed_queryable(&mut tables);
+        let mut link = told_all(&mut tables);
+        if other {
+            owed_subscriber(&mut tables, "demo/q");
+        } else {
+            owed_queryable(&mut tables);
+        }
+        go(&mut tables, first);
+        assert_eq!(write(&mut tables, 0, usize::MAX, &mut link), WriteEnd::Done);
+        assert_eq!(link.written, written, "a subscriber: {other}");
+    }
+}
+
+/// A replacement whose key expression the face waits for its peer to be told keeps the retraction
+/// from nobody: the walk writes it and ends. Turned red by a walk that offers the held key again.
+#[test]
+fn a_replacement_the_face_waits_for_keeps_no_retraction_back() {
+    let (mut tables, _) = tables();
+    let first = owed_subscriber(&mut tables, "x/y");
+    let mut link = told_all(&mut tables);
+    owed_subscriber_by(&mut tables, "x/y", "x/y");
+    go(&mut tables, first);
+    link.held_keys = true;
+    let walk = OwedWalk::new(0, FACE, Telling::Again, usize::MAX);
+    written(walk, &mut tables, &mut link);
+    assert_eq!(
+        link.written.first(),
+        Some(&"entity gone"),
+        "{:?}",
+        link.written
+    );
 }

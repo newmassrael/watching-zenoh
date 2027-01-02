@@ -74,7 +74,8 @@ pub(super) trait SeatMonitor {
     #[cfg(feature = "threads")]
     fn tell(&self, held: &Self::Held<'_>);
 
-    /// A reader stood up: the seat is free, and what its pass wrote is written.
+    /// A reader stood up: the seat is free, and what its pass wrote is written, ahead of the stand-up's
+    /// fence.
     #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
     fn stood_up(&self) {}
 

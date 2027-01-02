@@ -17,7 +17,7 @@ use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use super::sim::{each_seed, SetClock, Sim, SimTcpDial, SimUdpSocket};
-use crate::tls::dtls::{is_dtls, DtlsSocket, HostDtls, HostPort};
+use crate::tls::dtls::{is_dtls, DtlsCalls, DtlsSocket, HostDtls, HostPort};
 use crate::tls::HostTls;
 
 type Host = HostDtls<SimUdpSocket, SetClock>;
@@ -71,8 +71,41 @@ fn host_of(endpoints: Vec<EndpointTls>, clock: SetClock) -> Host {
         endpoints,
         ..SessionTls::default()
     };
-    HostDtls::from_session((), IpAddr::V4(Ipv4Addr::LOCALHOST), &tls, clock)
-        .unwrap_or_else(|_| panic!("the keys make sessions"))
+    HostDtls::from_session(
+        (),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        &tls,
+        clock,
+        DtlsCalls::every(),
+    )
+    .unwrap_or_else(|_| panic!("the keys make sessions"))
+}
+
+/// A dial and a listener nothing stated are refused as a link the session has no keys for,
+/// though the endpoint states one. Turned red by a session or a port made without its door.
+#[test]
+fn a_dial_or_a_listener_nothing_states_is_refused() {
+    let endpoints = vec![
+        own(TlsRole::Dial, 0, DIALLED, keyed(KEY)),
+        own(TlsRole::Listen, 0, ANY, keyed(KEY)),
+    ];
+    let tls = SessionTls {
+        endpoints,
+        ..SessionTls::default()
+    };
+    let sim = Sim::new(1);
+    let local = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let at = SocketAddr::new(local, 7447);
+    let host = Host::from_session((), local, &tls, sim.clock(), DtlsCalls::default())
+        .unwrap_or_else(|refused| panic!("the keys are held: {refused}"));
+    assert!(matches!(
+        host.dial(at, DialPeer::in_row(DIALLED, 0)),
+        Err(LinkOpenError::Unsupported)
+    ));
+    assert!(matches!(
+        host.listen(at, ANY, Some(0)),
+        Err(LinkOpenError::Unsupported)
+    ));
 }
 
 /// A clock that stands at zero, for a test that binds nothing and so needs no world.
@@ -141,7 +174,10 @@ fn keys_and_a_port_are_whole_or_refused_at_each_allocation_refused_alone() {
         ],
         ..SessionTls::default()
     };
-    let host = || Host::from_session((), IpAddr::V4(Ipv4Addr::LOCALHOST), &tls, sim.clock());
+    let host = || {
+        let local = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        Host::from_session((), local, &tls, sim.clock(), DtlsCalls::every())
+    };
     // The library starts once for the process, on memory of its own.
     let whole = host().unwrap_or_else(|refused| panic!("CONTROL: {refused}"));
     for given in 0.. {

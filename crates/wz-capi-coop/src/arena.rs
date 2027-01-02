@@ -515,6 +515,10 @@ pub enum ArenaPart {
     HandedLegPlaces,
     HandedLegs,
     FaceRows,
+    /// What each face names for a wait for its room, a place for each of [`Self::FaceRows`]
+    /// (`ArenaPlan::lay_face_rows`).
+    #[cfg(wz_face_spans)]
+    RoomPlaces,
     PeerAliasPool,
     PeerDeclarationPools,
     PeerInterestPool,
@@ -613,6 +617,8 @@ impl ArenaPart {
             #[cfg(feature = "app-transport")]
             Self::LinksWake => ArenaRun::Head,
             Self::LinkAdmissionRows | Self::FaceClaims => ArenaRun::Opened,
+            #[cfg(wz_face_spans)]
+            Self::RoomPlaces => ArenaRun::Opened,
             Self::AbiPlaces(per) => {
                 if per.with_the_open() {
                     ArenaRun::Opened
@@ -722,6 +728,8 @@ impl ArenaPart {
             Self::HandedLegPlaces => (c"handed leg places", c"HANDED_LEG_BYTES"),
             Self::HandedLegs => (c"handed legs", c"HANDED_LEG_BYTES"),
             Self::FaceRows => (c"link rows", c"MAX_FACES + 1"),
+            #[cfg(wz_face_spans)]
+            Self::RoomPlaces => (c"link room places", c"MAX_FACES + 1"),
             Self::PeerAliasPool => (c"peer alias pool", ALIAS_LIMITS.session.c_name()),
             Self::PeerDeclarationPools => (c"peer declaration pools", DECL_LIMITS.session.c_name()),
             Self::PeerInterestPool => (c"peer interest pool", INTEREST_LIMITS.session.c_name()),
@@ -811,8 +819,8 @@ const PORT_RX_ROWS: usize = 3 * cfg!(feature = "udp-listen") as usize;
 /// face alone owes no other face, nor does one that sends each face under its own lock.
 const HANDED_ROWS: usize =
     2 * cfg!(all(wz_one_lock, any(feature = "listen", feature = "group"))) as usize;
-/// The faces' rooms, laid out at the open ([`ArenaPlan::holding_rooms`]); the region holds each
-/// set's place of its room.
+/// The faces' rooms, laid out at the open ([`ArenaPlan::holding_rooms`]): each face's place of them
+/// is a row ahead of the faces' ([`FACE_TABLE_ROWS`]).
 const ROOM_ROWS: usize = 1;
 /// The waits a session's read makes at once, a row for each (`ArenaPlan::lay_out`).
 const WAIT_ROWS: usize = 1;
@@ -823,8 +831,14 @@ const PEER_ROWS: usize =
     cfg!(wz_peer_pools) as usize * (3 + KEEPS_INTEREST_ROWS as usize) * SHARES_ROWS as usize;
 /// The session's table of its faces, a place's row, told column and the engine's record of its face
 /// for each set of face tables, where the arena lends them (`ArenaPlan::lay_face_rows`): where
-/// faces come and go the places lie in one run.
-const FACE_TABLE_ROWS: usize = cfg!(wz_face_spans) as usize;
+/// faces come and go the places lie in one run, and the places of their rooms ahead of them.
+const FACE_TABLE_ROWS: usize = 2 * cfg!(wz_face_spans) as usize;
+/// The bytes the places of the faces' rooms of `sets` sets take in the arena, `None` past the address
+/// space ([`ArenaPart::RoomPlaces`]).
+#[cfg(wz_face_spans)]
+const fn room_places_bytes(sets: usize) -> Option<usize> {
+    Arena::table_bytes::<Option<crate::engine::RoomPlace>>(sets)
+}
 /// The links' drivers' cells ([`ArenaPlan::holding_cells`]).
 const CELL_ROWS: usize = 1;
 /// The records of the transport's tables of cells, one row of a slot for each, and the records of
@@ -2603,6 +2617,18 @@ impl SessionRows {
     pub(crate) const fn face_rows_at(&self) -> (At, usize) {
         let (at, bytes) = self.face_rows_at;
         (at, bytes.get())
+    }
+
+    /// Where the plan laid the places of the faces' rooms out, one for each set: right ahead of the
+    /// faces'.
+    #[cfg(wz_face_spans)]
+    pub(crate) const fn room_places_at(&self) -> At {
+        let (faces, _) = self.face_rows_at;
+        match room_places_bytes(self.face_sets.get()) {
+            Some(bytes) => faces.ahead(bytes),
+            // No plan lays out a row past the address space.
+            None => faces,
+        }
     }
 
     /// The bytes of the place what is read behind a Request that waits is kept in, and the Request
@@ -4511,9 +4537,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// the places out with its holds. Where faces come and go the open lends the places as one
     /// run, a set holding no row of its own beside its place. Laid out once, at the open, the plan
     /// not settled, for the `sets` of the shape's faces ([`places_of`]), before the rows
-    /// the limits size: the open writes the first face's row, so it lies ahead of theirs.
+    /// the limits size: the open writes the first face's row, so it lies ahead of theirs. Right ahead
+    /// of them lie the places of the faces' rooms, as many, each written as its face first takes it: a
+    /// session of few faces keeps those few among the rows its open writes, and none for the faces the
+    /// build alone admits.
     #[cfg(wz_face_spans)]
     pub(crate) const fn lay_face_rows(&mut self, sets: usize, bytes: usize) {
+        let rooms = self.sized(room_places_bytes(sets));
+        self.put(ArenaPart::RoomPlaces, 1, rooms);
         let place_bytes = self.sized(Arena::span(bytes));
         let at = self.put(ArenaPart::FaceRows, sets, place_bytes);
         self.laid.session.face_rows_at = (at, self.held(self.laid.laid_since(at)));

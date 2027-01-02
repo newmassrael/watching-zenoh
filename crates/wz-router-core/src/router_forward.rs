@@ -24209,8 +24209,9 @@ mod tests {
 
     /// A peer that has not ended its initial declarations may hold what it has not said yet, so a put and a
     /// query whose source lies south of the node, a client's or the node's own, go to it with nothing of it
-    /// known, and once where it declared it (`zenoh/src/net/routing/hat/peer/pubsub.rs` and `queries.rs`
-    /// @ `dst.has_unfinalized_initial_interest = true`). The CONTROL is a peer that ended them, which is
+    /// known, and once where it declared it (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `dst.has_unfinalized_initial_interest = true`,
+    /// and `zenoh/src/net/routing/hat/peer/queries.rs` @
+    /// `dst.has_unfinalized_initial_interest = true`). The CONTROL is a peer that ended them, which is
     /// sent neither, and a put of another peer, which is transit. Turned red by a route that reads the
     /// declarations of a peer still telling as all it holds ([`OnTables::owed_unsaid`]).
     #[test]

@@ -440,20 +440,6 @@ register = ["WS-4"]
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
-key = "name:PeriodicJobs"
-count = 2
-bytes = 415
-linked = { api = 236, client = 0, peer = 0 }
-images = ["api"]
-sites = [
-  "crates/wz-ext-pubsub/src/advanced_subscriber/options.rs:791",
-  "crates/wz-session-core/src/periodic_jobs.rs:93",
-]
-source = "crates/wz-session-core/src/periodic_jobs.rs"
-register = ["OI-9"]
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:HeldAt"
 count = 3
 bytes = 320

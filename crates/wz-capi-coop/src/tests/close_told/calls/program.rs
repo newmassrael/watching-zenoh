@@ -23,7 +23,7 @@ use super::super::super::sim::{
     SeededEntropy, Sim, SimStream, SimTcpDial, SimUdpSocket, SESSION_HOST, STAND_IN_AT,
 };
 use super::super::super::{app_links, AppLinks, CatchAll, ROUTER_ZID};
-use super::{of_one_link, scene, told_over, up, Act, Call, Over, Scene, STEPS};
+use super::{of_one_link, scene, told_over, up, Act, Call, Over, Scene, States, STEPS};
 
 /// What the program carries a session's one link over: the world's stream or its datagrams.
 enum Wire {
@@ -130,7 +130,7 @@ mod held {
 
     use super::super::super::super::sim::in_one_order;
     use super::super::{Call, Over, Told};
-    use super::{beside_the_port, Port};
+    use super::{beside_the_port, Port, States};
 
     /// A send of the program's transport that stands inside the program: it is told so, and goes on as
     /// the test says, finding the socket's room as that is then.
@@ -166,7 +166,7 @@ mod held {
     fn a_put_kept_for_room_as_the_close_ends_its_link_is_heard_or_told_of_the_close() {
         let over = Over::ProgramDatagramsSent;
         let (told, heard, closed_ns) = in_one_order(move |sim| {
-            beside_the_port(sim, over, None, |scene, port, transport| {
+            beside_the_port(sim, over, States::default(), |scene, port, transport| {
                 let before = scene.router.seen(|seen| seen.pushes);
                 let held = Arc::<Held>::default();
                 *port.1.lock() = Some(Arc::clone(&held));
@@ -211,19 +211,19 @@ const QUEUE: usize = 128 * 1024;
 
 /// `act` on the scene of a session over `over`, one of the program's links.
 pub(super) fn on_scene<A: Act>(sim: &Sim, over: Over, act: A) -> A::Out {
-    let lease_ms = act.lease_ms();
-    beside_the_port(sim, over, lease_ms, |scene, _, _| act.on(sim, scene, over))
+    let states = act.states();
+    beside_the_port(sim, over, states, |scene, _, _| act.on(sim, scene, over))
 }
 
-/// `act` on the scene of a session over `over` that states the lease `lease_ms` (`of_one_link`), with the
+/// `act` on the scene of a session over `over` that states `states` (`of_one_link`), with the
 /// program that carries its link and the transport it does so by.
 fn beside_the_port<T>(
     sim: &Sim,
     over: Over,
-    lease_ms: Option<u64>,
+    states: States,
     act: impl FnOnce(Scene<AppLinks<SeededEntropy>>, &Port, &TransportHold) -> T,
 ) -> T {
-    let config = of_one_link(sim, lease_ms);
+    let config = of_one_link(sim, states);
     let (router, kind) = if !matches!(over, Over::Program) {
         (sim.stand_in(CatchAll::Held), "udp")
     } else {

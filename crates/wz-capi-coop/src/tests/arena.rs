@@ -5414,6 +5414,43 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
     assert_eq!(places.entry_bytes, span(SimEngine::FACE_ROW_BYTES));
 }
 
+/// What a face names for a wait for its room lies right ahead of the faces' rows, among what the open
+/// writes, a place for each face the session may hold and none for one only the build admits: a
+/// session of one face has one place there, however many faces the build's limits name. Turned red by
+/// a row of the build's count, or by one laid anywhere but where the open makes the table over it.
+#[cfg(wz_face_spans)]
+#[test]
+fn the_places_of_the_rooms_are_as_many_as_the_sessions_faces() {
+    use crate::arena::ArenaPart;
+    let bytes = |sets| {
+        wz_session_core::bounded::Arena::table_bytes::<Option<crate::engine::RoomPlace>>(sets)
+            .expect("within the space")
+    };
+    let most = crate::arena::admitted_faces(&SessionLimits::defaults()).expect("the build's");
+    let mut counted = Vec::new();
+    for max_faces in [0, most] {
+        let config = client_config().with(|config| CoopConfig {
+            max_faces,
+            ..config
+        });
+        let plan = sim_plan(&config).expect("lays an arena out");
+        assert_eq!(
+            row(&plan, "link room places").bytes(),
+            Some(bytes(plan.face_sets()))
+        );
+        let ahead: usize = plan
+            .rows()
+            .filter(|row| row.name.in_body())
+            .take_while(|row| row.name != ArenaPart::RoomPlaces)
+            .map(|row| row.span().expect("within the space"))
+            .sum();
+        assert_eq!(plan.session().room_places_at().offset(), ahead);
+        counted.push(plan.face_sets());
+    }
+    assert_eq!(counted[0], 1, "CONTROL: a session of one face");
+    assert!(counted[1] > 1, "CONTROL: a session of more");
+}
+
 /// What an open writes of the session's rows lies apart from what it does not: the directory of the
 /// peers' pools and their heads in the arena's head, and in the body the ABI's places of the session's
 /// own, the faces' claims and the links' admission rows, then the faces' rows, ahead of the pools' rows. A session

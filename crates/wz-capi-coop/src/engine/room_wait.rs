@@ -623,7 +623,7 @@ fn folded(took: bool, outcome: Result<usize, FanoutError>) -> Result<usize, Fano
     if took && kept_waiting(&outcome) {
         return Err(FanoutError::TookInPart);
     }
-    #[cfg(wz_lays_puts)]
+    #[cfg(wz_kept_out)]
     if took && outcome == Err(FanoutError::SessionClosed) {
         return Err(FanoutError::LostInPart);
     }
@@ -1487,7 +1487,7 @@ impl SendWait {
             self.noted.set(self.noted.get().saturating_add(1));
         }
         // A link the close ends before this message, which another's may have taken by now.
-        let closed = cfg!(wz_lays_puts) && error == FanoutError::SessionClosed;
+        let closed = cfg!(wz_kept_out) && error == FanoutError::SessionClosed;
         if self.misses(failed) {
             self.missed.set(Missed::Stands);
         } else if (closed || lost && cfg!(wz_in_place)) && self.missed.get() == Missed::None {
@@ -2026,7 +2026,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // it since the pass found it owed, none is left to write, and the link has the room the send
         // was held back from.
         #[cfg(wz_holds_sends)]
-        if self.tell_first(wait, &no_room) || (self.waits_for_no_room() && self.tells_first(wait)) {
+        if self.tell_first(wait, &no_room)
+            || (self.waits_for_no_room_rarely() && self.tells_first(wait))
+        {
             let again = Again::outside_the_lines(no_room, false);
             no_room = self.pass_over(mark, wait, (false, false), &again, &mut pass);
             if no_room.is_empty() {
@@ -2042,7 +2044,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return PassesEnded::Done;
             }
         }
-        if !wait.is_past_store() && self.waits_for_no_room() {
+        if !wait.is_past_store() && self.waits_for_no_room_rarely() {
             #[cfg(feature = "push")]
             if wait.drops_past_its_wait() {
                 // One that comes back is dropped nowhere (`Self::count_unsent_drop`).
@@ -3061,9 +3063,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.shut().is_some() {
             return Err(NoTake::Closed);
         }
-        let guard = match self.try_lock() {
-            Some(guard) => guard,
-            None => self.held_in_turn(wait).ok_or(NoTake::Held)?,
+        let Some(guard) = self.try_lock().or_else(|| self.held_in_turn(wait)) else {
+            // A close that began amid the wait is what ended the message.
+            return Err(if Session::is_closed(self) {
+                NoTake::Closed
+            } else {
+                NoTake::Held
+            });
         };
         #[cfg(test)]
         self.takes.core.fetch_add(1, Ordering::Relaxed);
@@ -3717,30 +3723,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         #[cfg(wz_behind_waiters)]
         {
+            if again.is_some_and(|again| again.last) {
+                return false;
+            }
             // The first pass of one that is dropped at once behind a wait read the line already, and
             // found none there: a send that came to stand since stands behind it.
-            let judged = || droppable && again.is_none() && self.drops_at_once();
-            let behind = !again.is_some_and(|again| again.last)
-                && ((self.rooms.behind(at, again.map(|again| &again.line)) && !judged())
-                    || (owed_first() && !self.rooms.line_goes_first(at)))
-                && !self.reads_past_the_lines(again)
-                && !keeps_chain();
-            if behind {
-                #[cfg(test)]
-                self.takes
-                    .passed_behind
-                    .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            let stands = self.rooms.behind(at, again.map(|again| &again.line))
+                && !(droppable && again.is_none() && self.drops_at_once());
+            // Read here, ahead of the call: a send with no wait and no answer ahead of it, as most
+            // have, asks no more.
+            if !stands && !owed_first() {
+                return false;
             }
-            if let Some(again) = again.filter(|_| behind) {
+            if !self.line_holds(at, again, stands) || keeps_chain() {
+                return false;
+            }
+            #[cfg(test)]
+            self.takes
+                .passed_behind
+                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            if let Some(again) = again {
                 again.passes(at);
             }
-            behind
+            true
         }
         #[cfg(not(wz_behind_waiters))]
         {
             let _ = (at, again, droppable, owed_first, keeps_chain);
             false
         }
+    }
+
+    /// The rest of [`Self::passes_over_owing`] where something stands ahead of the send on the face
+    /// at place `at`: a wait of another send, `stands`, or else what the session's reader owes the
+    /// link. One body for every send that asks, out of line: each of them inlines the first question
+    /// alone.
+    #[cfg(wz_behind_waiters)]
+    #[cold]
+    #[inline(never)]
+    fn line_holds(&self, at: usize, again: Option<&Again>, stands: bool) -> bool {
+        (stands || !self.rooms.line_goes_first(at)) && !self.reads_past_the_lines(again)
     }
 
     /// Whether the calling thread is the session's reader and sends past every line: all but the
@@ -4011,6 +4033,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_room_asks)]
     pub(super) fn waits_for_no_room(&self) -> bool {
         self.program_drives() || self.reads_here() || self.comes_back()
+    }
+
+    /// [`Self::waits_for_no_room`] asked where a send already lacks room or a link already owes, by
+    /// a wait, a close and a window's flush: one body out of line, where each of them would carry the
+    /// inlined one. A put, a get and a reply ask the inlined one on their way.
+    #[cfg(wz_room_asks)]
+    #[allow(dead_code, reason = "each form asks from its own of these places")]
+    #[inline(never)]
+    pub(super) fn waits_for_no_room_rarely(&self) -> bool {
+        self.waits_for_no_room()
     }
 
     /// Whether a droppable put that no link took answers its drop, which a peer's then goes on past

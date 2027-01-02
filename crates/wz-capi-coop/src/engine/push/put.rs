@@ -767,8 +767,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(wz_lays_puts)]
     #[inline(always)]
-    fn lays_at(&mut self, at: usize) -> Result<(), direct::LegUnplaced> {
+    fn lays_at(&mut self, at: usize) -> bool {
         self.session.lay_put(self.legs, at)
+    }
+
+    #[cfg(wz_kept_out)]
+    #[inline(always)]
+    fn closed_at(&mut self, at: usize) {
+        #[cfg(wz_write_reports)]
+        self.legs.settles(at, link_report::LinkOutcome::Aborted);
+        #[cfg(not(wz_write_reports))]
+        let _ = at;
+        self.legs.wait.failed_on(Some(FanoutError::SessionClosed));
     }
 
     #[cfg(wz_lays_puts)]
@@ -5742,7 +5752,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_write_reports)]
         let left_waiting = |no_room: &DroppedOn, spent: bool| {
             if let Some(report) = legs.report {
-                report.left_waiting(no_room, spent || self.waits_for_no_room());
+                report.left_waiting(no_room, spent || self.waits_for_no_room_rarely());
             }
         };
         #[cfg(wz_write_reports)]
@@ -5961,32 +5971,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`OwedAnswers::lay`), and the face's reader is woken to. Whether it was laid, the put then sent as
     /// far as its caller is told; not one of a form the build writes from no parts, nor one the ring has no
     /// room for, nor one that restates, which the face is owed once whatever its periods come to, nor one
-    /// the session's close came before, which is told that close.
+    /// the session's close came before.
     #[cfg(wz_lays_puts)]
     #[cold]
     #[inline(never)]
-    fn lay_put(&self, legs: &UnheldLegs<'_, '_>, at: usize) -> Result<(), direct::LegUnplaced> {
+    fn lay_put(&self, legs: &UnheldLegs<'_, '_>, at: usize) -> bool {
         #[cfg(wz_beats_wait)]
         if legs.wait.restates() {
-            return Err(direct::LegUnplaced::Held);
+            return false;
         }
         let laid = self.laid_on(at, legs.reached, legs.leg, legs.sender);
-        match laid {
-            Ok(()) => {
-                #[cfg(wz_write_reports)]
-                if let Some(report) = legs.report {
-                    report.settle_fate(at, LegFate::Took, None);
-                }
-                legs.wait.answered(LegFate::Took, None, || None);
+        if laid {
+            #[cfg(wz_write_reports)]
+            if let Some(report) = legs.report {
+                report.settle_fate(at, LegFate::Took, None);
             }
-            Err(direct::LegUnplaced::Closing) => {
-                #[cfg(wz_write_reports)]
-                if let Some(report) = legs.report {
-                    report.settle(at, link_report::LinkOutcome::Aborted);
-                }
-                legs.wait.failed_on(Some(FanoutError::SessionClosed));
-            }
-            Err(_) => {}
+            legs.wait.answered(LegFate::Took, None, || None);
         }
         laid
     }
@@ -9188,6 +9188,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match turn {
             Some(_) if self.shut().is_some() => ToPublish::Closed,
             Some(send) => ToPublish::Live(send),
+            // A close that began amid the wait is what ended the put.
+            None if Session::is_closed(self) => ToPublish::Closed,
             None => ToPublish::DroppedOn {
                 faces: (),
                 told: self.tells_drop(),

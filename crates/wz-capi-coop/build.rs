@@ -858,6 +858,13 @@ fn main() {
     if place_turns {
         println!("cargo:rustc-cfg=wz_place_turns");
     }
+    // Where another thread may hold the place past that wait, what is kept out of it asks whether the
+    // session closed meanwhile before it is dropped (`Session::outlasted`).
+    println!("cargo:rustc-check-cfg=cfg(wz_kept_out)");
+    let kept_out = place_turns && threads;
+    if kept_out {
+        println!("cargo:rustc-cfg=wz_kept_out");
+    }
     // Where the faces share the session's send lock and no send waits for room with it held, a
     // droppable publish that finds that lock held waits for its turn on it the same way
     // (`Session::send_to_publish`).
@@ -1499,7 +1506,7 @@ fn main() {
     let put_rings = owes_answers && pushes && face_places && set("CARGO_FEATURE_HOST_PAGES");
     // A droppable put another thread's hold of a place keeps out past its wait is laid there, and its
     // caller goes on whether that thread runs or not.
-    let lays_puts = put_rings && place_turns && threads;
+    let lays_puts = put_rings && kept_out;
     if lays_puts {
         println!("cargo:rustc-cfg=wz_lays_puts");
         // A governed group judges a put by the parts it is written from, which one laid no longer has.

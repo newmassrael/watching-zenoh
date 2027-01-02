@@ -2838,7 +2838,7 @@ fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
     SessionDrive::start_read_task(&*second).expect("the second's read task starts");
     until_members_know_each_other(&first, &second);
 
-    let answered: Arc<Mutex<Option<Answer>>> = Arc::default();
+    let answered: Arc<wz_host_sync::Mutex<Option<Answer>>> = Arc::default();
     let session = EngineHold::downgrade(&second);
     let sink = {
         let called = std::sync::atomic::AtomicBool::new(false);
@@ -2854,7 +2854,7 @@ fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
             let before = network.beacons_of(2);
             let asked = engine.send_join_on_groups();
             let after = network.beacons_of(2);
-            *answered.lock().unwrap() = Some((asked, before, after));
+            *answered.lock() = Some((asked, before, after));
         })
     };
     second
@@ -2867,9 +2867,7 @@ fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
         .expect("a session with ids left declares");
     put_beside_the_reads(&first, "demo/group/ask", b"ask");
 
-    let (asked, before, after) = until("the callback's ask to return", || {
-        answered.lock().unwrap().take()
-    });
+    let (asked, before, after) = until("the callback's ask to return", || answered.lock().take());
     assert_eq!(asked, Ok(1), "the one group is asked");
     assert_eq!(after, before + 1, "its JOIN left inside the call");
     SessionDrive::close(&*second);

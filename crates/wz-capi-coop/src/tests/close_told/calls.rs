@@ -576,13 +576,21 @@ const LISTENER_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
 #[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
 const DIALLER_HOST: u8 = 3;
 
+/// What a session states, each `None` where it states the scene's own.
+#[derive(Clone, Copy, Default)]
+struct States {
+    lease_ms: Option<u64>,
+    /// How long a message that may be dropped waits.
+    wait_before_drop_us: Option<u64>,
+}
+
 /// What a test does with a session whose scene stands, over whichever links it runs.
 trait Act {
     type Out;
 
-    /// The lease the session states, where it is not the scene's own.
-    fn lease_ms(&self) -> Option<u64> {
-        None
+    /// What the session states where it is not the scene's own.
+    fn states(&self) -> States {
+        States::default()
     }
 
     fn on<L: CoopLinks + 'static>(self, sim: &Sim, scene: Scene<L>, over: Over) -> Self::Out;
@@ -590,11 +598,13 @@ trait Act {
 
 /// The config of a session that holds one link and no more: its open lays out what each face it
 /// admits is lent, and writes all of it, so one that admits the build's own number spends a run on
-/// links no scene has. It states the lease `lease_ms`, or the scene's own.
-fn of_one_link(sim: &Sim, lease_ms: Option<u64>) -> Stated {
+/// links no scene has. It states `states`.
+fn of_one_link(sim: &Sim, states: States) -> Stated {
     let mut config = sim.config();
     config.max_faces = 1;
-    config.lease_ms = lease_ms.unwrap_or(config.lease_ms);
+    config.lease_ms = states.lease_ms.unwrap_or(config.lease_ms);
+    let waits = &mut config.tx_queue.wait_before_drop_us;
+    *waits = states.wait_before_drop_us.unwrap_or(*waits);
     config
 }
 
@@ -604,7 +614,7 @@ fn on_scene<A: Act>(sim: &Sim, over: Over, act: A) -> A::Out {
     if over.is_the_programs() {
         return program::on_scene(sim, over, act);
     }
-    let config = of_one_link(sim, act.lease_ms());
+    let config = of_one_link(sim, act.states());
     #[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
     if matches!(over, Over::TcpListened) {
         let config = config
