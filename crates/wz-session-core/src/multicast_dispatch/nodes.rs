@@ -706,7 +706,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             (_, Due::Beat) => GroupMemberEvent::BeatOver,
             (_, Due::None | Due::Ask) => return None,
         };
-        let duties = self.turn(home, now_ms, NodeEvent::Bare(event));
+        let duties = self.turn(home, now_ms, NodeEvent::bare(event));
         if event == GroupMemberEvent::FormerOver {
             seat.node.former_ended();
         }
@@ -857,7 +857,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if let Some(of) = of.filter(|of| Some(*of) != home) {
             if !self.moves_from(row, false) {
                 let event = GroupMemberEvent::RowTaken;
-                duties = Some(self.turn(of, now_ms, NodeEvent::Bare(event)));
+                duties = Some(self.turn(of, now_ms, NodeEvent::bare(event)));
                 self.forget_node(of);
             }
         }
@@ -1289,7 +1289,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             stood: self.owes_join.stood(self.config.lease_ms, now_ms),
             awaited: self.owes_join.next.is(NextAsk::HELD),
         };
-        met.duties = self.turn(home, now_ms, NodeEvent::Join(said));
+        met.duties = self.turn(home, now_ms, NodeEvent::join(said));
         if let Some(seat) = self.seat(home) {
             if !was_last {
                 seat.hold_was(None);
@@ -1362,7 +1362,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             was: MemberLife::Unknown.into(),
             far,
         };
-        let duties = self.turn(home, now_ms, NodeEvent::Frame(said));
+        let duties = self.turn(home, now_ms, NodeEvent::frame(said));
         debug_assert!(duties.duties.is_none(), "a life that goes on");
         seat.hold_was(None);
     }
@@ -1407,7 +1407,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             slot.list().missed();
         }
         self.home_at(row).map_or(NodeDuties::NONE, |home| {
-            self.give(home, now_ms, NodeEvent::Bare(GroupMemberEvent::NodeHole))
+            self.give(home, now_ms, NodeEvent::bare(GroupMemberEvent::NodeHole))
         })
     }
 
@@ -1529,7 +1529,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             was: was.into(),
             far,
         };
-        let duties = self.turn(home, now_ms, NodeEvent::Frame(said));
+        let duties = self.turn(home, now_ms, NodeEvent::frame(said));
         self.renumbers(row, duties, (before, last), Some(ends_ms));
         self.wakes_for(home, now_ms);
         let mut met = HeadMet {
@@ -1631,13 +1631,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 seat.node.far.set(seat.node.far.get() && many);
             }
             // Of an address it stood at no more it was told by then.
-            let over = NodeEvent::AddressOver(GroupMemberAddressOverRef { here });
+            let over = NodeEvent::address_over(GroupMemberAddressOverRef { here });
             lost.is_some().then_some(over)
         } else if !leaves {
-            Some(NodeEvent::Bare(GroupMemberEvent::NodeSilent))
+            Some(NodeEvent::bare(GroupMemberEvent::NodeSilent))
         } else {
             over = lost.is_some() || !self.moves_from(row, false);
-            over.then_some(NodeEvent::Bare(GroupMemberEvent::NodeLeft))
+            over.then_some(NodeEvent::bare(GroupMemberEvent::NodeLeft))
         };
         let duties = event.map_or(NodeDuties::NONE, |event| self.turn(home, now_ms, event));
         if over {
@@ -1656,14 +1656,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let TokenSaid { ours, asked } = said;
         let here = is_here(sender);
         let said = GroupMemberWordTokenRef { ours, asked, here };
-        self.given(sender, now_ms, NodeEvent::WordToken(said))
+        self.given(sender, now_ms, NodeEvent::word_token(said))
     }
 
     /// The node of the tag `sender` took back something it declared.
     pub fn word_end(&self, sender: u64, now_ms: u64) -> NodeDuties {
         let here = is_here(sender);
         let said = GroupMemberWordEndRef { here };
-        self.given(sender, now_ms, NodeEvent::WordEnd(said))
+        self.given(sender, now_ms, NodeEvent::word_end(said))
     }
 
     /// The node of the tag `sender` declared something by the number of a key this node did not hear it
@@ -1680,7 +1680,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.given(
             sender,
             now_ms,
-            NodeEvent::Bare(GroupMemberEvent::WordUnread),
+            NodeEvent::bare(GroupMemberEvent::WordUnread),
         )
     }
 
@@ -1790,7 +1790,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// The node of the tag `sender` ended an answer.
     pub fn answer_end(&self, sender: u64, end: AnswerEnd, now_ms: u64) -> NodeDuties {
-        self.given(sender, now_ms, NodeEvent::AnswerEnd(end))
+        self.given(sender, now_ms, NodeEvent::answer_end(end))
     }
 
     #[inline(never)]
@@ -1845,7 +1845,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if stand {
             self.owes_join.next.has(NextAsk::HELD, true);
         }
-        let event = NodeEvent::TokensHeard(GroupMemberTokensHeardRef { stand });
+        let event = NodeEvent::tokens_heard(GroupMemberTokensHeardRef { stand });
         self.gives_next((from, false), now_ms, event)
     }
 
@@ -1853,7 +1853,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// seat `from` that is to be asked by now, and the seat to go on from. `None` past the last. Given as
     /// the ask is sure to leave, and before a word of its answers is read.
     pub fn asks_node(&self, from: usize, now_ms: u64) -> Option<(usize, NodeDuties)> {
-        let event = NodeEvent::Bare(GroupMemberEvent::AskDue);
+        let event = NodeEvent::bare(GroupMemberEvent::AskDue);
         self.gives_next((from, true), now_ms, event)
     }
 
