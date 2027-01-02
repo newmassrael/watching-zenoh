@@ -2509,7 +2509,18 @@ fn closes_of(network: &Network, member: u8) -> usize {
 /// of its own owes a send.
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 fn quiet_member(network: &Arc<Network>) -> EngineHold<Engine> {
-    let mut config = member_config(1, GROUP);
+    quiet_member_under(network, member_config(1, GROUP))
+}
+
+/// [`quiet_member`] of `config`.
+#[cfg(any(
+    all(feature = "threads", feature = "std", not(wz_one_lock)),
+    all(feature = "multicast-send-hold", feature = "tx-fragment-credit")
+))]
+fn quiet_member_under(
+    network: &Arc<Network>,
+    mut config: crate::tests::Stated,
+) -> EngineHold<Engine> {
     config.groups[0].profile.lease_ms = 180_000;
     config.groups[0].profile.join_interval_ms = 60_000;
     let member = open_member(network, 1, config).expect("the member joins");
@@ -2805,14 +2816,10 @@ fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
 #[test]
 fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_place() {
     let network = Arc::new(Network::default());
-    // No beacon falls due while the test runs: the step that finds the link lost waits for
-    // nothing before it reads.
-    let mut config = member_config(1, GROUP);
-    config.groups[0].profile.lease_ms = 180_000;
-    config.groups[0].profile.join_interval_ms = 60_000;
-    let member = open_member(&network, 1, config).expect("the member joins");
+    // No JOIN falls due while the test runs: the step that finds the link lost waits for the
+    // place at its look alone, where a step that owes the group a send waits for it ahead of that.
+    let member = quiet_member(&network);
     SessionDrive::start_read_task(&*member).expect("the read task starts");
-    until("the beacon of the open", || network.beacons_of(1) == 1);
     member
         .holding_the_group_place(|| {
             let looks = member.takes.group_looks.load(Ordering::Relaxed);
@@ -11213,7 +11220,7 @@ mod cut {
 
     /// A JOIN asked from a thread that is not the reader, while the read task holds the reader's
     /// seat, leaves at once: the call sends it through the group's row's send place, and not at
-    /// the next beacon a minute away. CONTROL: the open's JOIN alone has left once the reader
+    /// the next beacon a minute away. CONTROL: the opening's JOINs alone have left once the reader
     /// waits. Turned red by a call that leaves the JOIN to a step of the group's session
     /// (`Session::send_join_on_groups` asking the session's cells, or `GroupTx::join_or_owe` with
     /// no `join_at_once`), the reader then asleep until the beacon.
@@ -11221,20 +11228,19 @@ mod cut {
     fn a_join_asked_while_the_read_task_waits_leaves_at_once() {
         let network = Arc::new(Network::default());
         let mut config = member_config(1, GROUP);
-        config.groups[0].profile.lease_ms = 180_000;
-        config.groups[0].profile.join_interval_ms = 60_000;
         // The reader's wait is bounded by what is due alone.
         config.idle_wait_ms = u32::MAX;
-        let member = open_member(&network, 1, config).expect("the member joins");
+        let member = quiet_member_under(&network, config);
+        let polls = member.takes.polls.load(Ordering::SeqCst);
         SessionDrive::start_read_task(&*member).expect("the member's read task starts");
         // Nothing is due before the beacon a minute away.
         until("the reader to wait on its inputs", || {
-            member.takes.polls.load(Ordering::SeqCst) > 0
+            member.takes.polls.load(Ordering::SeqCst) > polls
         });
         assert_eq!(
             network.beacons_of(1),
-            1,
-            "CONTROL: the open's JOIN alone has left"
+            OPENING_JOINS,
+            "CONTROL: the opening's JOINs alone have left"
         );
         assert_eq!(
             member.send_join_on_groups(),
@@ -11243,7 +11249,7 @@ mod cut {
         );
         assert_eq!(
             network.beacons_of(1),
-            2,
+            OPENING_JOINS + 1,
             "the JOIN left inside the call, not at the next beacon"
         );
         SessionDrive::close(&*member);

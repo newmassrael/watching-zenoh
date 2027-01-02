@@ -901,6 +901,7 @@ workspace = true
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
 hears-parts = "use: A get whose long answer arrives over a slow link counts its time from each part of it read, so an answer that is on its way is not given up as late."
+closes-by-turns = "use: A program closes its session of one link while another of its threads is stopped inside a call, and the close ends in its time with what the link had room for sent."
 app-link-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
 link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
 listen-set = "use: An address whose handshakes are as many as it admits takes no further link while the other addresses of the node go on taking theirs."

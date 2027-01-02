@@ -45,7 +45,7 @@ fn end(mut config: z_owned_config_t) {
 
 /// The document this library writes of a config to read it itself, at an open and at a validation,
 /// and the file one is read from. Turned red by either text dropped as it is
-/// (`ConfigState::read_nested`, `read_file_text`), by the document read of them
+/// (`ConfigDocument::read_nested`, `read_file_text`), by the document read of them
 /// (`install_parsed`), or by a statement the config refuses.
 #[test]
 fn a_config_read_whole_leaves_no_secret() {

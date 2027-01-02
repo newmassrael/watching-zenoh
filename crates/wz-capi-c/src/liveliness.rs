@@ -119,13 +119,13 @@ unsafe fn fire_liveliness(call: CCall, context: *mut c_void, sample: LivelinessS
     // value: no attachment, no timestamp, no `(zid, eid, sn)`, no encoding
     // and no QoS ext — upstream's carries none of them either. The default
     // meta says exactly that, and says it once, so a field added to
-    // [`SampleMeta`](crate::sample::SampleMeta) does not need a decision
+    // [`SampleOptionals`](crate::sample::SampleOptionals) does not need a decision
     // here to keep compiling.
     let mut marshal = SampleMarshal::new(
         String::new(),
         Vec::new(),
         liveliness_kind_of(sample.kind),
-        crate::sample::SampleMeta::default(),
+        crate::sample::SampleOptionals::default(),
     )
     .lending_key(sample.keyexpr);
     // Bind AFTER the move out of `new` — see `SampleMarshal::bind`.

@@ -36,7 +36,7 @@ type Handed = WriteMark;
 type Handed = core::convert::Infallible;
 
 /// The step a wait for what was sent asks its caller to have made ([`Session::step_to_send`]).
-pub struct SendStep<'a> {
+pub struct StepToSend<'a> {
     /// The most it waits, in microseconds.
     most_us: u64,
     /// Whether what it waits for still stands, asked in the reader's seat.
@@ -97,7 +97,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn send_wait(
         &self,
         given_ms: u32,
-        step: &dyn Fn(&SendStep<'_>) -> Result<(), StepRefused>,
+        step: &dyn Fn(&StepToSend<'_>) -> Result<(), StepRefused>,
     ) -> Option<usize> {
         // The frames below hold the place the call is made from, which no look may take.
         if self.is_in_program_call() {
@@ -170,7 +170,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         face: &DirectFace<L, C, Abi>,
         (holds, handed): (Holds, Option<Handed>),
-        step: &dyn Fn(&SendStep<'_>) -> Result<(), StepRefused>,
+        step: &dyn Fn(&StepToSend<'_>) -> Result<(), StepRefused>,
         #[cfg(wz_behind_waiters)] (watched, seen): (&PassesWatched<'_, L::Waits>, u32),
         left_us: u64,
         wait: &mut Between,
@@ -191,7 +191,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let mut mark = handed;
                 self.look_at_sent(face, &mut mark) == Holds::Unsent
             };
-            let asks = SendStep {
+            let asks = StepToSend {
                 most_us: if waits { left_us } else { 0 },
                 still: &still,
             };
@@ -238,7 +238,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that is free, which waits only while what it waits for still stands as looked at there. Another
     /// thread's pass may have written it since the wait's own look, and tells nobody it did once this one
     /// sits. Nor is the seat waited for: the wait sleeps behind a reader in it.
-    pub fn step_to_send(&self, step: &SendStep<'_>) -> Result<(), StepRefused> {
+    pub fn step_to_send(&self, step: &StepToSend<'_>) -> Result<(), StepRefused> {
         if step.most_us == 0 {
             return self.step_once(0);
         }

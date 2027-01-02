@@ -6,7 +6,7 @@
 //! it (`image-stand-in`, which only a dev-dependency names): the kernel arm's tests run on the host
 //! linked as an image would link them, where without these the test binary has no definition of a
 //! name the kernel arm calls. The locks are the host's own calls (`wz-host-sync`), as every lock
-//! of a crate the cooperative pico links is; the threads and the sleep are the test process's
+//! of a crate the cooperative pico links is, and so is the sleep; the threads are the test process's
 //! `std`. The places are the kernel arm's, so each object here fits the words it states
 //! (`MUTEX_WORDS`, `CONDVAR_WORDS`).
 
@@ -266,11 +266,8 @@ extern "C" fn wz_os_thread_is_finished(id: usize) -> c_int {
 
 #[unsafe(no_mangle)]
 extern "C" fn wz_os_sleep_ms(ms: u32) {
-    if ms == 0 {
-        std::thread::yield_now();
-    } else {
-        std::thread::sleep(Duration::from_millis(u64::from(ms)));
-    }
+    // The checker's clock counts it where the calling thread is one of a run of its.
+    wz_host_sync::sleep_ms(u64::from(ms));
 }
 
 #[cfg(test)]
@@ -280,6 +277,7 @@ mod tests {
     };
     use core::mem::MaybeUninit;
     use core::ptr::NonNull;
+    use wz_host_sync::model::{check, now_ns, scope, simulate};
     use wz_host_sync::RawMutex;
 
     static RAISED: StaticMutex<bool> = StaticMutex::new(false);
@@ -340,6 +338,51 @@ mod tests {
         const _: () = assert!(<KernelLock as RawMutex>::WAITS);
         // SAFETY: made in `place`, dropped once, there.
         unsafe { place.assume_init_drop() };
+    }
+
+    /// Run `body` with a kernel mutex made in a place of this frame's, holding `value`.
+    fn with_mutex(value: u32, body: impl FnOnce(&Mutex<u32>)) {
+        let mut place = MaybeUninit::<Mutex<u32>>::uninit();
+        // SAFETY: the place is this frame's, unmoved until it is dropped below.
+        unsafe { mutex_in(NonNull::from(&mut place).cast(), |at| at.write(value)) };
+        // SAFETY: made above.
+        body(unsafe { place.assume_init_ref() });
+        // SAFETY: made in `place`, dropped once, there.
+        unsafe { place.assume_init_drop() };
+    }
+
+    /// The kernel's functions name no take with a time, so the arm tries the mutex between sleeps: a
+    /// held one is not given within a time that runs out first, all of which is slept, and is once its
+    /// holder lets it go inside one, under every schedule of the two threads on the checker's clock.
+    /// Turned red by a take that tries once, or that sleeps another time than it was handed.
+    #[test]
+    fn a_held_kernel_mutex_is_taken_within_a_time_once_it_is_let_go() {
+        simulate(|| {
+            with_mutex(7, |mutex| {
+                let held = mutex.lock();
+                let asked = now_ns();
+                assert!(mutex.try_lock_for(0).is_none(), "no time");
+                assert_eq!(now_ns(), asked, "nothing slept");
+                assert!(mutex.try_lock_for(2_000_000).is_none(), "the time ran out");
+                assert_eq!(now_ns() - asked, 2_000_000);
+                drop(held);
+                assert_eq!(mutex.try_lock_for(0).map(|value| *value), Some(7), "free");
+            });
+        });
+        check(|| {
+            with_mutex(0, |mutex| {
+                scope(|threads| {
+                    threads.spawn(|| {
+                        let mut held = mutex.lock();
+                        wz_host_sync::sleep_ms(2);
+                        *held += 1;
+                    });
+                    let taken = mutex.try_lock_for(10_000_000);
+                    assert!(taken.is_some(), "let go within the time");
+                });
+                assert_eq!(*mutex.lock(), 1);
+            });
+        });
     }
 
     /// A kernel mutex made in two steps (`mutex_place_in`) is made before its value is written, and

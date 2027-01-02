@@ -66,7 +66,7 @@ pub(in crate::engine) struct LinksWait {
     /// The links and groups with no room yet for what a batch window left on them
     /// ([`Session::end_batching`]).
     #[cfg(wz_windows_wait)]
-    windows: DroppedOn,
+    windows: room_wait::Unsettled,
     /// The link that owes its stack some of it still.
     #[cfg(all(wz_window_waits, any(wz_face_places, wz_send_lock)))]
     window_debt: Option<usize>,
@@ -107,7 +107,7 @@ impl LinksWait {
             room_came: true,
             room_told: false,
             #[cfg(wz_windows_wait)]
-            windows: DroppedOn::none(0),
+            windows: room_wait::Unsettled::none(0),
             #[cfg(all(wz_window_waits, any(wz_face_places, wz_send_lock)))]
             window_debt: None,
         }
@@ -213,7 +213,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             #[cfg(wz_windows_wait)]
             {
-                wait.windows = steps.found.get();
+                wait.windows = room_wait::Unsettled::found(steps.found.get());
                 step = steps.keeps().then_some(BatchStep::Flush);
             }
             #[cfg(not(wz_windows_wait))]

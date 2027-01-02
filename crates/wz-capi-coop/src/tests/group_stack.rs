@@ -624,11 +624,13 @@ impl Turns {
         any(
             feature = "group-host",
             all(
-                feature = "interest-answer",
-                feature = "link-facts",
                 feature = "query",
                 feature = "queryable",
-                wz_owes_answers
+                wz_owes_answers,
+                any(
+                    wz_group_tokens_first,
+                    all(feature = "interest-answer", feature = "link-facts")
+                )
             )
         )
     ))]
