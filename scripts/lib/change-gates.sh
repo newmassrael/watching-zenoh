@@ -18,8 +18,10 @@
 # that tells cargo nothing (build_script_rerun_gate), a removal nothing counts
 # (discard_site_lint), a comment that says its own work is undone (self_report_lint), a table that
 # reads a limit from the build (limit_read_gate), a document revision the C consumer does not pin
-# (doc_revision_consumer_pin), and a cache restored that nothing saves or a workflow step without
-# its interpreter (workflow_cache_save_gate). On one day (2026-12-13) five landings broke the
+# (doc_revision_consumer_pin), a cache restored that nothing saves or a workflow step without
+# its interpreter (workflow_cache_save_gate), a test module that newly reaches the host outside
+# the system layer (deterministic_test_layer_gate, pre-push gate 1g) and a test that newly waits
+# on the host (host_test_rule_gate, gate 1n). On one day (2026-12-13) five landings broke the
 # first; nothing asked it before the landing.
 #
 # Sourced, not run, but for `--selftest`. The shebang is for shellcheck.
@@ -117,13 +119,16 @@ DRIVE
     printf 'python3 scripts/lib/base_gate.py --check\n' >scripts/run-ci.sh
     printf 'path\tkind\tsources\treason\nscripts/lib/old.py\tsystem\tprocess\tits subject\n' \
         >docs/deterministic-tests/python-system-layer.tsv
+    # The register quotes a design the gate declares it reads, as a tree's must: quoted from
+    # another, a change that asks the gate and breaks nothing is refused for the read.
     printf 'The doors keep the places.\n' >docs/design.md
+    cp docs/design.md docs/c-abi-architecture.md
     cat >deploy/fact_owners.json <<'REGISTER'
 {"layers": [{"crate": "wz-capi-demo", "layer": "L4",
-             "basis": {"at": "docs/design.md:1", "quote": "The doors"}}],
+             "basis": {"at": "docs/c-abi-architecture.md:1", "quote": "The doors"}}],
  "outside": [], "primitives": [],
  "facts": [{"id": "places", "what": "the places", "owner": "L4", "modules": ["wz-capi-demo::places"],
-            "basis": {"at": "docs/design.md:1", "quote": "the places"}}],
+            "basis": {"at": "docs/c-abi-architecture.md:1", "quote": "the places"}}],
  "repay": [], "paid": [], "entities": [], "duplicates": [], "carried": []}
 REGISTER
     printf '[workspace]\nmembers = ["crates/wz-capi-demo"]\n' >Cargo.toml
@@ -173,6 +178,24 @@ REGISTER
     _wz_change_expect "the call and its function are named" "$out" \
         "  - \`scripts/use.sh\`:2: calls the function \`lib_holds\`"
     git checkout -q HEAD -- scripts || return 1
+
+    mkdir -p crates/wz-capi-demo/tests || return 1
+    printf '#[test]\nfn t() {}\n' >crates/wz-capi-demo/tests/near.rs
+    _wz_change_asked
+    _wz_change_expect "CONTROL: a test that waits on nothing passes" "$out" "0|"
+    _wz_change_commit || return 1
+    # Assembled, since the gates read this file too.
+    printf '#[test]\nfn t() {\n    std::thread::sle%s(D);\n}\n' ep >crates/wz-capi-demo/tests/near.rs
+    _wz_change_asked
+    _wz_change_expect "RED: a test that newly waits on the host refuses the commit" "$out" "1|"
+    _wz_change_expect "its crate and rule are named" "$out" "crates/wz-capi-demo has 1 site(s) of sleep"
+    git checkout -q HEAD -- crates || return 1
+    printf '#[test]\nfn t() {\n    std::process::Command%s("true").status().unwrap();\n}\n' '::new' \
+        >crates/wz-capi-demo/tests/near.rs
+    _wz_change_asked
+    _wz_change_expect "RED: a test that newly reaches the host refuses the commit" "$out" "1|"
+    _wz_change_expect "its module is named" "$out" "crates/wz-capi-demo/tests/near.rs\` reaches"
+    git checkout -q HEAD -- crates || return 1
 
     git checkout -q -b side || return 1
     printf '%s' "$host" >scripts/lib/red.py
