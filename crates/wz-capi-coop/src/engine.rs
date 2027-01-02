@@ -36589,20 +36589,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The session's [`SessionApi::token_stands`]: read of its router's tables where it is one, and
-    /// of the faces its sends go to otherwise, so a token of a link that was lost stands no more though the
-    /// loss is still being told.
+    /// The session's [`SessionApi::token_stands`]: read of the faces its sends go to, so a token of a
+    /// link that was lost stands no more though the loss is still being told. Of the links a router of its
+    /// own holds, read of that one's tables: its own rows hold the members of its groups alone.
     #[cfg(all(feature = "advanced", feature = "query", feature = "liveliness"))]
     #[cold]
     #[inline(never)]
     pub(crate) fn token_stands(&self, keyexpr: &str) -> bool {
         #[cfg(feature = "router")]
-        if let Some(role) = self.router.get() {
-            return role.token_stands(keyexpr);
+        let routed = self.router.get();
+        #[cfg(feature = "router")]
+        if routed.is_some_and(|role| role.token_stands(keyexpr)) {
+            return true;
         }
         self.live().is_some_and(|held| {
-            held.0.faces.placed().any(|(_, face)| {
-                FaceRec::sent_to(face).is_some() && face.row.peer.tokens().stand_on(keyexpr)
+            let faces = &held.0.faces;
+            faces.held_places().any(|(at, face)| {
+                // A group's row holds no face, and what its members declared.
+                #[cfg(feature = "group")]
+                let of_group = group_key_at(faces, at).is_some();
+                #[cfg(not(feature = "group"))]
+                let of_group = {
+                    let _ = at;
+                    false
+                };
+                #[cfg(feature = "router")]
+                let own = of_group || routed.is_none() && FaceRec::sent_to(face).is_some();
+                #[cfg(not(feature = "router"))]
+                let own = of_group || FaceRec::sent_to(face).is_some();
+                own && face.row.peer.tokens().stand_on(keyexpr)
             })
         })
     }
