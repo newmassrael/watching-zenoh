@@ -313,6 +313,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/let_go_later.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/image_layout.rs` | excluded: test | A test-only measurement of the image's parts, built under `cfg(test)` alone. |
 | `crates/wz-capi-coop/src/engine/ingress.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/jobs.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/keep_alive_judge.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/leader_seat.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/lease_task.rs` | S7 | |
@@ -365,6 +366,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/seat.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/standing.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/state_places.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/stated.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/table_rows.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/told.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/transport.rs` | S7 | |

@@ -210,7 +210,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     #[cfg(feature = "node-clock")]
     engine.push(("node_clock", offset_of!(Engine, node_clock)));
     #[cfg(feature = "ticker")]
-    engine.push(("next_local", offset_of!(Engine, next_local)));
+    engine.push(("jobs_fns", offset_of!(Engine, jobs_fns)));
     #[cfg(feature = "threads")]
     engine.push(("reader", offset_of!(Engine, reader)));
     #[cfg(feature = "threads")]

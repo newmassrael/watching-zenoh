@@ -1,0 +1,14 @@
+title = "step 1: the periodic jobs' run, stop and owed links are reached by the table a job's start states"
+design = "docs/size/steps/stated-planes.md"
+section = "2"
+status = "branch"
+branch = "size-030-d3-stated-planes"
+change = "I6133239ccb4db8fa97dee3f88eb808fac20757c5"
+families = ["advanced"]
+cases = ["*"]
+owner = "size-030"
+estimate = [0, 6000]
+deletes = ["the read's, the put's and the stop's calls by name into a periodic job's bodies", "Session::next_local and Session::next_local_id"]
+# Not measured on the branch. The estimate is what a program that starts no job may leave out, read
+# from names and sizes, not from an attempt; a program that starts one gains the table. The session's size is the same before and after on x86-64
+# and i686, read of the pico ABI's engine with the ticker built.
