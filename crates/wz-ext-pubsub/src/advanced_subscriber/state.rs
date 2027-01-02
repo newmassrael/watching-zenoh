@@ -1164,10 +1164,15 @@ const fn part_bits(patience_ms: u32) -> u32 {
     (31 - (patience_ms | 1).leading_zeros()).saturating_sub(3)
 }
 
-/// The part `now_ms` is in, by its low bits, and never the zero that names none.
+/// How many names there are for a part, one after another and from the first again: what a byte has but
+/// for the zero that names none.
+#[cfg(feature = "engine-host")]
+const PART_MARKS: u8 = u8::MAX;
+
+/// The name of the part `now_ms` is in, of [`PART_MARKS`].
 #[cfg(feature = "engine-host")]
 fn part_mark(now_ms: u64, patience_ms: u32) -> u8 {
-    ((now_ms >> part_bits(patience_ms)) as u8).max(1)
+    1 + ((now_ms >> part_bits(patience_ms)) % u64::from(PART_MARKS)) as u8
 }
 
 /// How many parts a live sample waits at the most: [`WAITS_GETS`], and what the first and the last
@@ -1181,14 +1186,19 @@ const fn waits_parts(patience_ms: u32) -> u8 {
 /// once it waited as long as it may.
 #[cfg(feature = "engine-host")]
 fn parts_left(from: u8, now_ms: u64, patience_ms: u32) -> u8 {
-    let waited = part_mark(now_ms, patience_ms).wrapping_sub(from);
+    let now = part_mark(now_ms, patience_ms);
+    let waited = match now.checked_sub(from) {
+        Some(waited) => waited,
+        None => PART_MARKS - from + now,
+    };
     waits_parts(patience_ms).saturating_sub(waited)
 }
 
-/// The low bits of the millisecond `parts` parts of a get's time past `now_ms`.
+/// The low bits of the millisecond the part begins at that is so many past the one `now_ms` is in.
 #[cfg(feature = "engine-host")]
 fn after_parts(now_ms: u64, parts: u8, patience_ms: u32) -> u32 {
-    (now_ms as u32).wrapping_add(u32::from(parts) << part_bits(patience_ms))
+    let bits = part_bits(patience_ms);
+    (((now_ms >> bits) as u32).wrapping_add(parts.into())) << bits
 }
 
 /// What is so and what is not of one holder, a bit for each, so a holder of many says all of them in
