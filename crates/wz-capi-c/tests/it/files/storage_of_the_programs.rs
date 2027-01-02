@@ -8,14 +8,11 @@
 
 #![cfg(all(feature = "app-transport", feature = "time-base", feature = "peer"))]
 
-use std::ffi::CStr;
-
 use crate::storage::*;
 use wz_capi_c::abi::z_owned_config_t;
 use wz_capi_c::config::{z_config_clone, z_config_loan, z_config_loan_mut};
 use wz_capi_c::result::Z_OK;
 use wz_capi_c::session::{z_close, z_session_loan_mut};
-use wz_capi_c::time_base::wz_capi_c_time_base_loan;
 
 /// A config holds what it was given until it goes, and so does its clone. Turned red by a config or
 /// a clone that takes no hold of its own, or one that keeps it past its drop.
@@ -121,7 +118,9 @@ fn a_declared_handle_holds_them_past_its_sessions_drop() {
 #[cfg(feature = "transfer-endpoint")]
 #[test]
 fn a_bound_transfer_endpoint_holds_its_time_base_until_its_drop() {
+    use std::ffi::CStr;
     use wz_capi_c::session::z_session_loan;
+    use wz_capi_c::time_base::wz_capi_c_time_base_loan;
     use wz_capi_c::transfer_endpoint::{
         wz_capi_c_owned_transfer_endpoint_t, wz_capi_c_transfer_binding_options_default,
         wz_capi_c_transfer_binding_options_t, wz_capi_c_transfer_endpoint_bind,
