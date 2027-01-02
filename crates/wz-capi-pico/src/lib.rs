@@ -767,7 +767,7 @@ mod last_timestamp;
     feature = "e2e-supervision",
     feature = "entropy-source",
     feature = "memory-provider",
-    feature = "object-pool-region",
+    feature = "object-pool",
     feature = "placed-channels",
     feature = "scout",
     feature = "scout-mcu",
