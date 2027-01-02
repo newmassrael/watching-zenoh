@@ -1,6 +1,0 @@
-# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
-# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
-# Filed by the landing queue's test-sets action; a name leaves only by a row of
-# removed.toml.
-
-"C1af shm_buffer :: wz-shm-host|src/lib.rs|shm_buffer::tests::a_views_sole_bytes_let_go_of_what_they_hold" = ""

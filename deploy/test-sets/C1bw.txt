@@ -3,6 +3,7 @@
 # Filed by the landing queue's test-sets action; a name leaves only by a row of
 # removed.toml.
 
+"C1bw kind_name :: wz-session-core|src/lib.rs|inbound::kind_name_tests::a_kind_s_number_reads_back_as_that_kind_and_no_other_number_does" = ""
 "C1bw kind_name :: wz-session-core|src/lib.rs|inbound::kind_name_tests::every_reachable_variant_answers_its_pinned_code" = ""
 "C1bw kind_name :: wz-session-core|src/lib.rs|inbound::kind_name_tests::every_reachable_variant_is_named_by_its_own_identifier" = ""
 "C1bw kind_name :: wz-session-core|src/lib.rs|inbound::kind_name_tests::no_two_variants_answer_the_same_code" = ""
@@ -50,6 +51,7 @@
 "C1bw wz-analyze :: wz-analyze|src/lib.rs|tests::a_file_that_is_not_a_capture_is_refused" = ""
 "C1bw wz-analyze :: wz-analyze|src/lib.rs|tests::a_growing_read_reports_the_complete_blocks_and_how_far_they_reach" = ""
 "C1bw wz-analyze :: wz-analyze|src/lib.rs|tests::a_json_publishers_payload_is_opened_into_named_rows_at_the_terminal" = ""
+"C1bw wz-analyze :: wz-analyze|src/lib.rs|tests::a_key_let_go_of_is_told_from_one_that_was_never_there" = ""
 "C1bw wz-analyze :: wz-analyze|src/lib.rs|tests::a_live_read_is_accepted_and_every_incomplete_form_is_refused_by_name" = ""
 "C1bw wz-analyze :: wz-analyze|src/lib.rs|tests::a_mid_connection_quic_capture_needs_the_caller_to_say_so" = ""
 "C1bw wz-analyze :: wz-analyze|src/lib.rs|tests::a_quic_capture_reports_quic_and_decodes_no_zenoh_from_it" = ""

@@ -1,9 +1,0 @@
-# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
-# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
-# Filed by the landing queue's test-sets action; a name leaves only by a row of
-# removed.toml.
-
-"C1AX coop namespace :: wz-capi-coop|src/lib.rs|tests::namespace::a_namespaced_get_is_told_an_error_that_names_no_key" = ""
-"C1AX namespace :: wz-session-core|src/lib.rs|namespace::tests::an_error_that_names_no_key_passes_a_namespace_both_ways" = ""
-"C1AX session-multicast :: wz-session-core|src/lib.rs|group_ask::tests::written::tokens_are_asked_for_under_the_namespace" = ""
-"C1AX session-multicast :: wz-session-core|src/lib.rs|namespace::tests::an_error_that_names_no_key_passes_a_namespace_both_ways" = ""

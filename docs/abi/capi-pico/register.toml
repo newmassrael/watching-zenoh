@@ -5025,6 +5025,22 @@ link's tokens go as it ends, as before.
 A change of meaning, approved by the owner, 2026-12-31: the end of a session's own link says nothing of the nodes it heard there, so a subscriber was told that nodes went that had not: the owner approved this structure on 2026-12-31.
 '''
 
+[[revision]]
+revision = 188
+major = 2
+records = ["session-counts-tell-unacknowledged"]
+summary = '''
+`zext_session_counts_t` has the member `bytes_unacknowledged`, its last: the bytes the streams of the unicast
+links that went had taken and the hosts of their peers had not acknowledged when each link ended, possibly
+lost. Whether they arrived is not known, so no message of them is in `messages_lost`, which counts what it
+did. The framing and the KeepAlives are among the bytes. What a host acknowledged and its program did not read
+is not counted, as no acknowledgement of a host tells it. It is `ZEXT_COUNT_UNREAD` once a link ended over a
+system that counts none. Before, nothing told of such bytes as a link ended under a session that stands. The
+struct is 136 bytes on every target, and its base is the 128 it was: a program built before is written as far
+as its struct goes. The member is by the judgment of the owner's delegate of 2027-01-01, under the owner's
+standing instruction of 2026-12-31 that no known defect stays.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
