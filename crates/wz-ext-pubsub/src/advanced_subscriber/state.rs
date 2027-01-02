@@ -1177,6 +1177,14 @@ const fn waits_parts(patience_ms: u32) -> u8 {
     ((WAITS_GETS as u64 * patience_ms as u64) >> part_bits(patience_ms)) as u8 + 2
 }
 
+/// How many of its parts a live sample that waits from the one marked `from` waits yet at `now_ms`, zero
+/// once it waited as long as it may.
+#[cfg(feature = "engine-host")]
+fn parts_left(from: u8, now_ms: u64, patience_ms: u32) -> u8 {
+    let waited = part_mark(now_ms, patience_ms).wrapping_sub(from);
+    waits_parts(patience_ms).saturating_sub(waited)
+}
+
 /// The low bits of the millisecond `parts` parts of a get's time past `now_ms`.
 #[cfg(feature = "engine-host")]
 fn after_parts(now_ms: u64, parts: u8, patience_ms: u32) -> u32 {
@@ -2283,11 +2291,8 @@ impl SourceState {
     /// once it waited as long as it may. `None` where none waits.
     #[cfg(feature = "engine-host")]
     fn waits_yet(&self, now_ms: u64, patience_ms: u32) -> Option<u8> {
-        if self.waits_from == 0 || self.held.len() == 0 {
-            return None;
-        }
-        let waited = part_mark(now_ms, patience_ms).wrapping_sub(self.waits_from);
-        Some(waits_parts(patience_ms).saturating_sub(waited))
+        (self.waits_from != 0 && self.held.len() != 0)
+            .then(|| parts_left(self.waits_from, now_ms, patience_ms))
     }
 
     /// The history of `source`, this one, is asked for at `now_ms`, or `again` for the same: where it is ordered by time and the answers

@@ -4345,6 +4345,40 @@ fn a_need_is_asked_again_and_settled_by_one_rule() {
     assert_eq!(plain.need(), Attempt::NEW.need());
 }
 
+/// A live sample waits no less than ten gets' times, and no more than a quarter of one past them, at whatever
+/// instant it came and whenever its wait is looked at again; the instant told for the end is the end. Turned
+/// red by a part that is named as the one after it (`part_mark`), at which a wait may end before its time,
+/// or by an end told past the last part (`after_parts`).
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_live_sample_waits_ten_gets_times_and_no_more_than_a_quarter_past() {
+    for patience_ms in [8u32, 100, 1_000, 1_023, 1_024, 10_000, 60_000] {
+        let part = 1u64 << part_bits(patience_ms);
+        let (least, most) = (
+            10 * u64::from(patience_ms),
+            10 * u64::from(patience_ms) + u64::from(patience_ms) / 4,
+        );
+        for nth in 0..2 * 256u64 {
+            for past in [0, part / 2, part - 1] {
+                let from = (1 << 33) + nth * part + past;
+                let mark = part_mark(from, patience_ms);
+                assert_ne!(mark, 0, "zero names none");
+                let run = format!("{patience_ms} ms, from part {nth} and {past}");
+                let left = |at| parts_left(mark, from + at, patience_ms);
+                assert_ne!(left(least - 1), 0, "{run}: no less");
+                // Looked at again so long after, its end is told.
+                for looked in [0, part, least / 2, least - 1] {
+                    let at = from + looked;
+                    let told = after_parts(at, left(looked), patience_ms);
+                    let end = looked + u64::from(told.wrapping_sub(at as u32));
+                    assert!(end <= most, "{run}: looked at {looked}, told {end}");
+                    assert_eq!(left(end), 0, "{run}: the end told is the end");
+                }
+            }
+        }
+    }
+}
+
 /// A source's row is held once per source, so what a need's record is made of must not widen it.
 /// Turned red by a field, or by a nested record whose padding is not reused.
 #[cfg(all(
