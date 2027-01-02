@@ -1,0 +1,16 @@
+title = "a wait's questions of a send's thread and line asked by one body each, off the put's way"
+design = "docs/size/steps/size-030-structural.md"
+section = "R3"
+status = "branch"
+branch = "size-030-room-wait"
+change = "I6d2494af54a3510129e91a14ff98a9d0b5926d57"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "size-030"
+# Step R3.1 of room-wait-row, the part of it that is copies made one. Measured after the landing:
+# no size, stack or instruction count was read on the branch.
+# A send with nothing ahead of it on a face asks as before, inlined; what follows that answer is
+# Session::line_holds. The put's own legs keep waits_for_no_room and chain_sender inlined; the
+# waits, gets, answers and closes call one body.
+deletes = ["the inlined copies of the line's judgment in Session::passes_over_owing's callers", "the inlined copies of Session::waits_for_no_room and Session::chain_sender off a put's way"]
+adds = ["Session::line_holds", "Session::waits_for_no_room_rarely", "Session::chain_sender_rarely"]

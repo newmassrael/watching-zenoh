@@ -26585,7 +26585,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
         held: SendHeld<'_>,
     ) -> Result<usize, FanoutError> {
-        let sender = self.chain_sender();
+        let sender = self.chain_sender_rarely();
         let mut held = Some(held);
         let mut outcome = Ok(0);
         #[cfg(all(feature = "push", wz_send_waits, wz_counts_refused))]
@@ -26623,7 +26623,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let sent = self.legs_after_take(leg, fan, again.map_or(to, Again::faces));
             #[cfg(feature = "link-report")]
-            leg.left_waiting(no_room, spent || wait.is_over() || self.waits_for_no_room());
+            leg.left_waiting(
+                no_room,
+                spent || wait.is_over() || self.waits_for_no_room_rarely(),
+            );
             if sent.is_err() {
                 outcome = sent;
             }
@@ -26695,7 +26698,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait.ends_by(send.until_us.get());
         #[cfg(feature = "push")]
         if let wz_capi_port::GetOf::Query(query) = &send.order.of {
-            if !self.waits_for_no_room() && self.drops_request(query) {
+            if !self.waits_for_no_room_rarely() && self.drops_request(query) {
                 wait.may_be_dropped();
             }
         }
@@ -26779,7 +26782,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             leg,
             to,
             wait: &wait,
-            sender: self.chain_sender(),
+            sender: self.chain_sender_rarely(),
         };
         let mut no_room = DroppedOn::none(to.as_of());
         self.request_pass(&passes, false, None, &mut no_room);
@@ -26801,7 +26804,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait,
         );
         #[cfg(feature = "link-report")]
-        send.left_waiting(&no_room, self.waits_for_no_room());
+        send.left_waiting(&no_room, self.waits_for_no_room_rarely());
         self.until_room(
             passes.to.as_of(),
             wait,
@@ -26809,7 +26812,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             room_wait::EachPass::new(&mut |spent, again, no_room| {
                 self.request_pass(passes, spent, again, no_room);
                 #[cfg(feature = "link-report")]
-                send.left_waiting(no_room, spent || wait.is_over() || self.waits_for_no_room());
+                send.left_waiting(
+                    no_room,
+                    spent || wait.is_over() || self.waits_for_no_room_rarely(),
+                );
             }),
             |(), _| (),
         );
@@ -26960,7 +26966,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             refuse_at: self.takes.refuse_own_at.load(Ordering::Relaxed),
         };
         #[cfg(feature = "link-report")]
-        send.send.left_waiting(to, self.waits_for_no_room());
+        send.send.left_waiting(to, self.waits_for_no_room_rarely());
         self.until_room(
             to.as_of(),
             wait,
@@ -26987,8 +26993,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 self.request_pass(&leg, fan, again.map_or(to, Again::faces));
                 #[cfg(feature = "link-report")]
-                send.send
-                    .left_waiting(no_room, spent || wait.is_over() || self.waits_for_no_room());
+                send.send.left_waiting(
+                    no_room,
+                    spent || wait.is_over() || self.waits_for_no_room_rarely(),
+                );
             }),
             |(), _| (),
         );
@@ -29002,7 +29010,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(all(wz_issue_waits, any(wz_request_after_take, wz_request_planned)))]
                 get: core::cell::Cell::new(None),
                 #[cfg(all(wz_one_link, not(wz_in_place)))]
-                waits: !self.waits_for_no_room(),
+                waits: !self.waits_for_no_room_rarely(),
                 ended_now: core::cell::Cell::new(false),
                 #[cfg(feature = "declaration-refusal-excludes")]
                 left_now: core::cell::Cell::new(false),
@@ -29029,7 +29037,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let now = RequestNow {
                 send,
                 wait: SendWait::of(false).of_an_ask(),
-                sender: self.chain_sender(),
+                sender: self.chain_sender_rarely(),
                 no_room_now: core::cell::Cell::new(false),
                 no_room_at: core::cell::Cell::new(None),
             };
@@ -29730,15 +29738,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
                 let mut asking: Option<room_wait::AskWait> = None;
                 #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
-                let (mut room, sender) = if issue.asks_groups && !self.waits_for_no_room() {
-                    (RoomAsk::Tries, self.chain_sender())
+                let (mut room, sender) = if issue.asks_groups && !self.waits_for_no_room_rarely() {
+                    (RoomAsk::Tries, self.chain_sender_rarely())
                 } else {
                     (RoomAsk::Spent, 0)
                 };
                 #[cfg(all(feature = "group", not(all(wz_send_waits, not(wz_one_link)))))]
                 let room = {
                     #[cfg(wz_room_asks)]
-                    let waits = !self.waits_for_no_room();
+                    let waits = !self.waits_for_no_room_rarely();
                     #[cfg(not(wz_room_asks))]
                     let waits = true;
                     if waits {
@@ -30321,7 +30329,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // link did not take is refused to its caller, as zenoh-pico's reply is
         // (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
         #[cfg(wz_owes_answers)]
-        let reads = !cfg!(wz_plans) || self.waits_for_no_room();
+        let reads = !cfg!(wz_plans) || self.waits_for_no_room_rarely();
         let reply = AnswerReply {
             session: self,
             answer,
@@ -34285,7 +34293,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Late, as a put its link took in part is there.
         #[cfg(wz_room_asks)]
-        if self.waits_for_no_room() {
+        if self.waits_for_no_room_rarely() {
             return Some(true);
         }
         let Some(until) = until_us.or_else(|| self.written_until_us()) else {
@@ -34532,7 +34540,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             // Late, as a put its link took in part is there.
             #[cfg(wz_room_asks)]
-            if self.waits_for_no_room() {
+            if self.waits_for_no_room_rarely() {
                 return true;
             }
             let left_us = until_us.saturating_sub(now_us);
