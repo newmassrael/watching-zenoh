@@ -402,6 +402,8 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::overlapping_sends::sends_that_overlap_on_a_sessions_faces_each_reach_their_peer|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::replay_overlap::values_put_beside_two_answers_of_a_link_reach_it_or_are_told|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::an_idle_close_returns_without_waiting_on_the_clock|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_listening_sessions_get_ends_at_its_timeout_when_its_peer_never_answers|\

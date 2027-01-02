@@ -119,6 +119,8 @@ mod models {
     mod close_awaited;
     #[cfg(all(feature = "config-limits", feature = "reader-never-waits"))]
     mod overlapping_sends;
+    #[cfg(feature = "replay-cache")]
+    mod replay_overlap;
     #[cfg(feature = "config-limits")]
     mod shared_session;
 

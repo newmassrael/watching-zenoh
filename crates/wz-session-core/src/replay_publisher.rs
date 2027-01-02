@@ -822,7 +822,7 @@ impl<'a> ReplayPublisher<'a> {
         others: impl FnOnce(u32) -> u32,
     ) -> Result<Sent, RecordRefused> {
         let before = self.counts;
-        let for_all = self.holding && (self.unlinked != 0 || self.owed_to_any() & ALL != 0);
+        let for_all = self.holds_for_all();
         let mut owed = u64::from(self.owing);
         if for_all {
             owed |= ALL | u64::from(others(self.begun).min(OTHERS_MOST)) << OTHERS_AT;
@@ -857,6 +857,16 @@ impl<'a> ReplayPublisher<'a> {
             told,
             as_of: self.begun,
         })
+    }
+
+    /// Whether a frame recorded now is held for every link: [`Self::send`] then asks to how many.
+    pub fn holds_for_all(&self) -> bool {
+        self.holding && (self.unlinked != 0 || self.owed_to_any() & ALL != 0)
+    }
+
+    /// The number by which a send made now passes a link over ([`Sent::as_of`]).
+    pub fn numbered(&self) -> u32 {
+        self.begun
     }
 
     /// The send of `sent`, which [`Self::send`] said goes, returned, whatever it came to.
