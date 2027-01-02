@@ -25,13 +25,17 @@ use super::*;
 const LINKS: usize = 2;
 
 /// The values put while the queries are asked, half by each of two threads.
-const VALUES: u8 = 6;
+const VALUES: u8 = 12;
 
 /// The puts of every run that were made while an answer was under way.
 static BESIDE: AtomicUsize = AtomicUsize::new(0);
 
 /// The puts of every run the program was told did not go.
 static REFUSED: AtomicUsize = AtomicUsize::new(0);
+
+/// The values of every run a link missed with its put untold, and those the caches counted.
+static MISSED: AtomicUsize = AtomicUsize::new(0);
+static COUNTED: AtomicUsize = AtomicUsize::new(0);
 const KEY: &CStr = c"demo/replay/one";
 const ASKED: &CStr = c"demo/replay/one/ask";
 
@@ -116,7 +120,7 @@ fn replay_beside_puts() {
         let shape = zext_replay_shape_t {
             struct_size: std::mem::size_of::<zext_replay_shape_t>(),
             frame_max: 8,
-            depth: 16,
+            depth: 2,
             instances: 1,
         };
         let mut size = 0;
@@ -246,6 +250,8 @@ fn replay_beside_puts() {
                 .filter(|&value| times[value] == 0 && !told[value].load(Ordering::SeqCst))
                 .count() as u64;
         }
+        MISSED.fetch_add(missed_untold as usize, Ordering::SeqCst);
+        COUNTED.fetch_add(counts.deferred_overwritten as usize, Ordering::SeqCst);
         assert!(
             missed_untold <= counts.deferred_overwritten,
             "values neither heard, told nor counted: {missed_untold} missed, {} counted",
@@ -280,7 +286,11 @@ fn values_put_beside_two_answers_of_a_link_reach_it_or_are_told() {
     };
     model::check_with(search, replay_beside_puts);
     let refused = REFUSED.load(Ordering::SeqCst);
-    std::eprintln!("refused puts over the runs: {refused}");
+    std::eprintln!(
+        "over the runs: {refused} puts refused, {} missed untold, {} counted",
+        MISSED.load(Ordering::SeqCst),
+        COUNTED.load(Ordering::SeqCst)
+    );
     assert!(
         BESIDE.load(Ordering::SeqCst) > 0,
         "CONTROL: no put of any run was beside an answer"
