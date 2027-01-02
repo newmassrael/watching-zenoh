@@ -132,7 +132,9 @@ impl FaceForwarder for TokioRouter {
         push: &PushOwned,
         from: Option<&SessionZid>,
     ) {
-        TokioRouter::route_mcast_ingress(self, priority, reliable, push, from);
+        // No sample of this engine's says which of the session's nodes a member is.
+        let from = from.map(|zid| wz_session_core::sink::LinkPeer::member(*zid, 0));
+        TokioRouter::route_mcast_ingress(self, priority, reliable, push, from.as_ref());
     }
 
     #[cfg(feature = "router-multicast-faces")]

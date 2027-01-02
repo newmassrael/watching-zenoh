@@ -755,6 +755,134 @@ fn a_members_query_reaches_a_client_through_the_node() {
     );
 }
 
+/// A member heard before it had any publisher leaves, and comes back with one: its first value, sent ahead
+/// of its token, waits at a node that routes its group for what the member keeps, and the older one goes
+/// first. The router hands the sample on naming the member and when it came, as the session's own read of a
+/// group does (`tests::group`). The CONTROL is the member's next value, which asks nothing. Turned red by a
+/// sample the router is handed of no member's life.
+#[cfg(all(feature = "advanced", feature = "query", feature = "queryable"))]
+#[test]
+fn a_member_that_comes_back_is_asked_for_what_it_keeps_at_a_node() {
+    use std::sync::atomic::AtomicUsize;
+    use wz_ext_pubsub::advanced_contract::AdvancedContract;
+    use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
+    use wz_ext_pubsub::advanced_subscriber::{
+        AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig,
+    };
+    use wz_session_core::query_sink::{AnswerParts, ReplyMeta};
+    use wz_session_core::sample::TimestampHint;
+
+    let id = Side::Member.id();
+    let stamp = move |v: u8| TimestampHint::new(u64::from(v) << 32, &[id; 4]).expect("a stamp");
+    let puts = |member: &Engine, v: u8| {
+        let options = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_timestamp(stamp(v));
+        member
+            .publish_on_wire_all("demo/data", &WireKey::literal(), &[v], &options)
+            .expect("a put the group carries");
+    };
+    let turns = Turns::new(SEED);
+    let program = Arc::new(Program::default());
+    let node = node_config(vec![join(GROUP, 0)]);
+    let node = open_on(&turns, &program, Side::Node, node).expect("the node opens");
+    let heard: Heard = Arc::default();
+    let into = Arc::clone(&heard);
+    let options = AdvancedSubscriberOptions::default()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let _subscriber = EngineSubscriber::declare(&node, "demo/data", options, move |sample| {
+        sample.with_view(|view| into.lock().unwrap().push(view.payload.to_vec()));
+    })
+    .expect("the subscriber declares on the cooperative engine");
+    turns.for_ms(200);
+    let joins = || {
+        let member = open_on(&turns, &program, Side::Member, member_config(id, GROUP))
+            .expect("the member opens");
+        // Long enough for each to have said its JOIN to the other.
+        turns.for_ms(5_500);
+        member
+    };
+    let first = joins();
+    puts(&first, 1);
+    turns.for_ms(200);
+    assert_eq!(*heard.lock().unwrap(), [vec![1]], "CONTROL");
+    SessionDrive::close(&*first);
+    drop(first);
+    turns.for_ms(200);
+
+    let member = joins();
+    let mut named = String::new();
+    AdvancedContract::default().write_zid(&[id; 4], &mut named);
+    let key = publisher_adv_ke("demo/data", &named, "uhlc", None);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let answers = crate::tests::answering(&member, move |_query, out| {
+        count.fetch_add(1, Ordering::SeqCst);
+        let meta = ReplyMeta::new();
+        out.send(AnswerParts::keyed_meta(
+            "demo/data",
+            &[2],
+            meta.with_timestamp(Some(&stamp(2))),
+        ))
+        .expect("a reply the query accepts");
+    });
+    let cache = wz_capi_port::ListenerAsk::queryable(Locality::Remote, false, false, answers);
+    let declares = |of| {
+        member
+            .declare_entity_on_wire(&key, WireKey::literal(), None, of)
+            .expect("the member declares");
+    };
+    declares(cache);
+    puts(&member, 3);
+    turns.for_ms(500);
+    assert_eq!(*heard.lock().unwrap(), [vec![1], vec![2], vec![3]]);
+    declares(wz_capi_port::ListenerAsk::token(()));
+    turns.for_ms(500);
+    let before = asked.load(Ordering::SeqCst);
+    puts(&member, 4);
+    turns.for_ms(200);
+    assert_eq!(heard.lock().unwrap().last(), Some(&vec![4]));
+    assert_eq!(asked.load(Ordering::SeqCst), before, "CONTROL");
+}
+
+/// A token one of a group declared stands at each of the others until it is taken back, at a node that
+/// routes the group and at a member that does not. Turned red by a token looked for among those the router
+/// holds alone, which are its links', or among those of links (`Session::token_stands`).
+#[cfg(all(feature = "advanced", feature = "query", feature = "liveliness"))]
+#[test]
+fn a_token_of_a_group_stands_until_it_is_taken_back() {
+    use wz_capi_port::SessionApi;
+
+    let turns = Turns::new(SEED);
+    let program = Arc::new(Program::default());
+    let node = node_config(vec![join(GROUP, 0)]);
+    let node = open_on(&turns, &program, Side::Node, node).expect("the node opens");
+    let config = member_config(Side::Member.id(), GROUP);
+    let member = open_on(&turns, &program, Side::Member, config).expect("the member opens");
+    // Long enough for each to have said its JOIN to the other.
+    turns.for_ms(5_500);
+    for (case, of, at) in [
+        ("at the node", &member, &node),
+        ("at the member", &node, &member),
+    ] {
+        let stands = || SessionApi::token_stands(&**at, "demo/*/alive");
+        assert!(!stands(), "CONTROL, {case}");
+        let token = of
+            .declare_entity_on_wire(
+                "demo/grp/alive",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::token(()),
+            )
+            .expect("the token is declared");
+        turns.for_ms(200);
+        assert!(stands(), "{case}");
+        of.undeclare_entity(token.id);
+        turns.for_ms(200);
+        assert!(!stands(), "{case}: taken back");
+    }
+}
+
 /// A peer's get whose leg on a link its egress rules deny, asked of its group besides, ends with the
 /// member's answer, long before its deadline: the leg the gate answered at once is given back at
 /// the issue, so the get does not wait for a Final from that link's face, which was sent nothing.

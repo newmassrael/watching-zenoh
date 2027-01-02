@@ -350,6 +350,17 @@ impl Node {
                 self.fwd.register(FaceId(*id), &actions);
                 self.sinks.insert(*id, sink);
                 self.read.insert(*id, 0);
+                // A peer that held nothing when the link came up ends its declarations at once; one
+                // that did not would be owed what comes of the south.
+                if matches!(wire, Wire::Peer) {
+                    let end = wz_session_core::lent_control::LentDeclaration::FinalReply {
+                        interest_id: wz_session_core::extbound::INITIAL_INTEREST_ID,
+                    }
+                    .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                    .read_back()
+                    .expect("the end of its declarations");
+                    self.deliver(*id, NetworkMessage::Declare(Box::new(end)));
+                }
             }
             Step::LinkBack(id, neighbour, sn) => {
                 let oam = build_linkstate_oam_owned(&list(vec![

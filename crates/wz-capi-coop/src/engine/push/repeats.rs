@@ -195,7 +195,8 @@ pub(crate) struct PushRepeats<Abi: EngineCallbacks> {
     /// (`LinkPeer::untold_link`), read with the key.
     #[cfg(wz_samples_say_peer)]
     untold_link: u32,
-    /// That node, zeros for none (`SessionZid::of_padded`).
+    /// That node, zeros for none (`SessionZid::of_padded`). Whether it says it once it told all
+    /// (`LinkPeer::until_it_ends`) is the mark of `push`.
     #[cfg(wz_samples_say_peer)]
     link_peer: [u8; wz_session_core::session_zid::ZID_MAX],
     push: KeptPush,
@@ -265,6 +266,7 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
         let peer = link_told_of(core, face);
         self.link_peer = peer.map_or(Default::default(), |peer| peer.zid.into_padded());
         self.untold_link = peer.map_or(0, |peer| peer.untold_link());
+        self.push.mark(peer.is_some_and(|peer| peer.ends()));
     }
 
     /// What the link says of each sample: the node at its far end, and the link while that may still
@@ -272,7 +274,11 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
     #[cfg(wz_samples_say_peer)]
     fn link_told(&self) -> Option<wz_session_core::sink::LinkPeer> {
         let zid = SessionZid::of_padded(self.link_peer)?;
-        Some(wz_session_core::sink::LinkPeer::over(zid, self.untold_link))
+        let peer = wz_session_core::sink::LinkPeer::over(zid, self.untold_link);
+        Some(match self.push.marked() {
+            true => peer.until_it_ends(),
+            false => peer,
+        })
     }
 
     /// Whether a Push is kept, which a record may repeat.

@@ -2847,11 +2847,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return true;
         };
         self.name_whole(record, &mut message);
+        let sender = source.map(|zid| wz_session_core::sink::LinkPeer::member(zid, 0));
+        // The router knows no lives of members: the group's row does, read while it is held.
+        #[cfg(wz_members_told)]
+        let sender = {
+            let (at, number) = (self.records.face.at(), record.sender());
+            let mut teller = None;
+            self.under_hold(|core| {
+                let nodes = core.engine.get_room.nodes_came();
+                teller =
+                    super::group_at(&core.faces, at).and_then(|group| group.teller(number, nodes));
+            });
+            teller.or(sender)
+        };
         #[cfg(feature = "threads")]
         self.let_go();
         match &message {
             wz_session_core::network_message::NetworkMessage::Push(push) => router
-                .route_mcast_ingress(record.priority(), record.reliable(), push, source.as_ref()),
+                .route_mcast_ingress(record.priority(), record.reliable(), push, sender.as_ref()),
             wz_session_core::network_message::NetworkMessage::Request(request) => {
                 router.route_mcast_ingress_request(record.reliable(), request, source.as_ref())
             }

@@ -1435,6 +1435,7 @@ fn a_local_query_is_told_at_once_of_a_link_that_never_took_it() {
             goes: None,
             make: None,
             apart: false,
+            unsaid: false,
         };
         let sends = fwd.get_own(&blocking_query(77), &own);
         let expired = Some(wz_session_core::send_wire_error::SendWireError::Expired);
@@ -1467,6 +1468,7 @@ fn the_maker_of_the_sends_lets_go_of_the_branches_no_link_took() {
         goes: None,
         make: Some(&make),
         apart: true,
+        unsaid: false,
     };
     let sends = fwd.get_own(&blocking_query(77), &own);
     assert_eq!(sends, PublishSends::default(), "told where they are made");
@@ -1508,6 +1510,7 @@ fn a_local_query_its_own_node_answers_was_taken() {
         goes: None,
         make: None,
         apart: false,
+        unsaid: false,
     };
     let sends = fwd.get_own(&blocking_query(77), &own);
     assert_eq!((sends.took, sends.failed), (true, None));

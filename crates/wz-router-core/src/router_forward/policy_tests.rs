@@ -263,6 +263,16 @@ fn a_nodes_own_writes_reach_nodes_that_declared_nothing_as_its_policy_says() {
         };
         let (_peer, to_peer) = node(1, &PEER, 0b01);
         let (_client, to_client) = node(2, &[0xC2, 0x02], 0b10);
+        // The peer has told all it declares: one that has not is sent what the node writes meanwhile.
+        let end = wz_session_core::lent_control::LentDeclaration::FinalReply {
+            interest_id: wz_session_core::extbound::INITIAL_INTEREST_ID,
+        };
+        let end = end
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .read_back()
+            .expect("the end of its declarations");
+        let end = [NetworkMessage::Declare(Box::new(end))];
+        route_frame_lent(&fwd, FaceId(1), &end, true, Priority::DEFAULT);
         fwd.tick();
         // The puts and the ids of the queries each was sent since the last look.
         let sent = || {
@@ -300,6 +310,7 @@ fn a_nodes_own_writes_reach_nodes_that_declared_nothing_as_its_policy_says() {
             goes: None,
             make: None,
             apart: false,
+            unsaid: false,
         };
         fwd.publish_own("demo/none", b"own", &PublishOptions::put(), &to_peer)
             .expect("a put to one node");

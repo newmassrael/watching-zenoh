@@ -4897,14 +4897,18 @@
 
 # A routing listener reads its link synced by the end of the peer's declarations its router read
 # (`router`), which the session handed it with the face, and the tokens told over it where its router
-# holds them, which an advanced subscriber (`advanced`) asks.
+# holds them, which an advanced subscriber (`advanced`) asks. That one holds a value its router read
+# ahead of the token of its publisher, whose sample names its link (`link-peer`), by the session's
+# timers (`ticker`).
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74" = "wz-capi-coop|hook|tests::link_facts::a_routing_listener_|"
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 advanced" = ""
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 link-facts" = ""
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 link-peer" = ""
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 listen" = ""
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 liveliness" = ""
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 query" = ""
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 router" = ""
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 ticker" = ""
 
 # A link lost before a turn of the declarations was made over it is not counted among those whose
 # peer was being told, in the pico C library's form, where the turn that marks it is the one that
@@ -6351,12 +6355,15 @@
 # one that joins a second group is refused by its row; a member's query reaches a client's
 # queryable through the node (`query`, `queryable`); a node that governs its group judges it by
 # the group's link (`access-acl-multicast`), and one asked what became of a put's sends refuses it
-# (`link-report`).
+# (`link-report`). Its advanced subscriber (`advanced`) asks a member that came back for what that
+# keeps, and finds the tokens of its members (`liveliness`).
 "wz-capi-coop:tests::router_group:::70a0d5ca" = "wz-capi-coop|hook|tests::router_group::|"
 "wz-capi-coop:tests::router_group:::70a0d5ca access-acl-multicast" = ""
+"wz-capi-coop:tests::router_group:::70a0d5ca advanced" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca app-transport" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca group" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca link-report" = ""
+"wz-capi-coop:tests::router_group:::70a0d5ca liveliness" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca query" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca queryable" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca router" = ""
@@ -14415,6 +14422,15 @@
 "wz-session-core:pubsub::placed_names:::f0d4e116 shared-key-ids" = ""
 "wz-session-core:pubsub::placed_names:::f0d4e116 static-key-ids" = ""
 "wz-session-core:pubsub::placed_names:::f0d4e116 storage-profile" = ""
+
+# The Push a link keeps to know its repeats by lends its holder one bit (`sample-link-peer`): whether
+# the node that sent it had still to end its declarations.
+"wz-session-core:pubsub::repeated_push:::0375fc27" = "wz-session-core|hook|pubsub::repeated_push::|"
+"wz-session-core:pubsub::repeated_push:::0375fc27 codec-push" = ""
+"wz-session-core:pubsub::repeated_push:::0375fc27 pubsub-put" = ""
+"wz-session-core:pubsub::repeated_push:::0375fc27 rx-push" = ""
+"wz-session-core:pubsub::repeated_push:::0375fc27 sample-link-peer" = ""
+"wz-session-core:pubsub::repeated_push:::0375fc27 storage-profile" = ""
 
 # The three request slots a build may or may not honour (`query-target`, `query-timeout`,
 # `query-consolidation`): each test of `query_options::` asserts the slot read and carried in
