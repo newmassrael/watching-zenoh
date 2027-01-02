@@ -74,7 +74,7 @@ const ASKED: u32 = CHANGES_RING + 1;
 
 impl HeldLife {
     /// The number of the life, the word of its changes, and the number of the life before it.
-    #[cfg(feature = "test-doors")]
+    #[cfg(any(test, feature = "test-doors"))]
     pub(crate) fn read(self) -> (u32, u32, u32) {
         (self.number, self.changes, self.last)
     }

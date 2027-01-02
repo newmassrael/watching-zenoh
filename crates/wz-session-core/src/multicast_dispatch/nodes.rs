@@ -3397,8 +3397,9 @@ mod tests {
 
     const NODES: [(SessionZid, SocketAddr); 3] = [(ZID_A, SRC_A), (ZID_B, SRC_B), (ZID_C, SRC_C)];
 
-    /// The states of a node's machine, what it waits for, and whether a life of its is doubted.
-    type KnownOf = (Vec<u8>, (Due, u8), bool);
+    /// The states of a node's machine and what it waits for, the life held of it, and whether one of its is
+    /// doubted and it stood at more than one address.
+    type KnownOf = (Vec<u8>, (Due, u8), (u32, u32, u32), [bool; 2]);
 
     /// What `d` holds of each node: none of one it does not know.
     fn known<const N: usize, W: MemberRow>(
@@ -3407,18 +3408,21 @@ mod tests {
         NODES.map(|(zid, _)| {
             let node = &d.seat(d.home_of(&zid)?)?.node;
             let states = node.states().into_iter().map(|state| state as u8).collect();
-            Some((states, node.due(), node.doubts_former()))
+            let marks = [node.doubts_former(), node.far.get()];
+            Some((states, node.due(), node.life.get().read(), marks))
         })
     }
 
     /// Tell `way` to a table of `N` rows and to one with a row for each node, which forgets a node as the
-    /// narrow one gives its row to another, and gives that row to none: each answers alike and holds the same of each node, and how many
-    /// were forgotten and met again.
+    /// narrow one gives its row to another, and gives that row to none: each answers alike and holds the
+    /// same of each node, and how many were forgotten and met again. The JOINs of all but the middle node
+    /// say their life and how often it lost a word in it.
     fn told_alike<const N: usize>(way: &[Does]) -> usize {
         let (mut narrow, mut wide) = (table::<N>(), kept::<8>());
         narrow.note_joined(1_000, true);
         wide.note_joined(1_000, true);
         let mut next = [0u64; 3];
+        let mut lives = [(1, 0), (0, 0), (100, 0)];
         let mut forgotten = [false; 3];
         let mut met_again = 0;
         let mut now_ms = 1_000;
@@ -3430,9 +3434,11 @@ mod tests {
                 Does::Joins(_) | Does::Restarts(_) => {
                     if matches!(does, Does::Restarts(_)) {
                         next[node] = 0;
+                        lives[node] = (lives[node].0 + 1, 0);
                     }
+                    let life = (node != 1).then_some(lives[node]);
                     let knew = NODES.map(|(zid, _)| narrow.home_of(&zid).is_some());
-                    let met = joins(&mut narrow, (zid, src), None, next[node], now_ms);
+                    let met = joins(&mut narrow, (zid, src), life, next[node], now_ms);
                     if met.outcome == JoinOutcome::Refused(JoinRefuse::PeerTableFull) {
                         assert!(!knew[node], "{way:?}: one it knows");
                         continue;
@@ -3450,7 +3456,7 @@ mod tests {
                     }
                     met_again += usize::from(core::mem::take(&mut forgotten[node]));
                     assert_eq!(told(met.taken), taken, "{way:?}");
-                    let of_wide = joins(&mut wide, (zid, src), None, next[node], now_ms);
+                    let of_wide = joins(&mut wide, (zid, src), life, next[node], now_ms);
                     assert_eq!(met.outcome, of_wide.outcome, "{way:?}");
                     assert_eq!(told(met.duties), told(of_wide.duties), "{way:?}");
                 }
@@ -3461,7 +3467,10 @@ mod tests {
                     assert_eq!(told(met.duties), told(of_wide.duties), "{way:?}");
                     next[node] += 1;
                 }
-                Does::Loses(_) => next[node] += 1,
+                Does::Loses(_) => {
+                    next[node] += 1;
+                    lives[node].1 += 1;
+                }
                 Does::Silence => {
                     now_ms += LEASE_MS + 1;
                     let sorted = |mut found: Vec<(bool, Vec<Duty>)>| {
@@ -3482,12 +3491,13 @@ mod tests {
     /// of fewer rows than they are answers each word as one with a row for each that forgets them at the
     /// same times, and holds the same of each. So what is known of one node is known of any number of them.
     /// Turned red by a row given to another with its last node's machine told nothing and kept
-    /// (`MulticastDispatcher::takes_row`, `MulticastDispatcher::seats`).
+    /// (`MulticastDispatcher::takes_row`). Of a node at one address: the addresses of one that stands at more
+    /// make room for one another, which a wide table has no need of.
     #[test]
     fn a_narrow_table_is_a_wide_one_that_forgets() {
         const DEPTH: usize = 6;
         fn walk(way: &mut Vec<Does>, met_again: &mut [usize; 2]) {
-            // The nodes are told apart by nothing, so each is the first that did nothing yet.
+            // The nodes are met in their order, the one that says no life behind one that does.
             let met = way.iter().filter(|does| **does != Does::Silence);
             let fresh = met.map(|does| does.node() + 1).max().unwrap_or(0);
             if way.len() == DEPTH {
