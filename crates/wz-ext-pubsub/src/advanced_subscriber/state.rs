@@ -2305,9 +2305,10 @@ impl SourceState {
             .then(|| parts_left(self.waits_from, now_ms, patience_ms))
     }
 
-    /// The history of `source`, this one, is asked for at `now_ms`, or `again` for the same: where it is ordered by time and the answers
-    /// before brought some of what lies before the live samples that wait, those wait as long as they may from
-    /// here on, as a history some of which is lost each time comes in as many parts.
+    /// The history of `source`, this one, is asked for at `now_ms`, or `again` for the same: where it is
+    /// ordered by time and the answers before brought some of what lies before the live samples that wait,
+    /// those wait as long as they may from here on, as a history some of which is lost each time comes in as
+    /// many parts.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     fn waits_anew(&mut self, source: &SourceKey, now_ms: u64, patience_ms: u32, again: bool) {
         if matches!(source, SourceKey::Sequenced(_)) {
