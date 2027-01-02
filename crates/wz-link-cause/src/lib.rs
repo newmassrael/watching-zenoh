@@ -450,13 +450,13 @@ mod tests {
     /// Turned red by a kind renumbered.
     #[test]
     fn each_kind_keeps_the_abis_number() {
-        let codes = (0..=20).chain(64..=74).chain([255u8]);
+        let codes = (0..=20).chain(64..=75).chain([255u8]);
         assert_eq!(codes.clone().count(), LinkCauseKind::ALL.len());
         for (kind, code) in LinkCauseKind::ALL.into_iter().zip(codes) {
             assert_eq!(kind.code(), code);
             assert_eq!(LinkCauseKind::from_code(code), Some(kind));
         }
-        for none in [21, 63, 75, 127, 128, 254] {
+        for none in [21, 63, 76, 127, 128, 254] {
             assert_eq!(LinkCauseKind::from_code(none), None, "{none}");
         }
         assert!(!LinkCause::UNSTATED.is_stated());
