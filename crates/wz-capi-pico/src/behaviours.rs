@@ -675,20 +675,16 @@ pub unsafe extern "C" fn zext_open_named(
     ext: *const zext_open_options_t,
     refused: *mut zext_open_refused_t,
 ) -> ZResult {
-    let judgment = crate::ffi::guarded(|| {
+    crate::ffi::guarded(|| {
         let _told = crate::ffi::HandsOn;
         match judged(config, options, behaviours, behaviour_count, refused) {
-            Ok(()) => Z_OK,
+            Ok(()) => crate::ffi::step(|| zext_open(session, config, options, ext)),
             Err(code) => {
                 forgo_open(session, config, ext);
                 code
             }
         }
-    });
-    if judgment != Z_OK {
-        return judgment;
-    }
-    zext_open(session, config, options, ext)
+    })
 }
 
 /// `zext_open_from` with the behaviours of [`zext_open_named`]: the table is stated into a config,

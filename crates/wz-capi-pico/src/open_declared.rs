@@ -1158,31 +1158,31 @@ pub unsafe extern "C" fn zext_close(
     options: *const z_close_options_t,
     ext: *const zext_close_options_t,
 ) -> ZResult {
-    let ext = if ext.is_null() {
-        zext_close_options_t::DEFAULT
-    } else {
-        match crate::sized_in::read_in(ext) {
-            Ok(ext) => ext,
-            Err(code) => return crate::ffi::guarded(|| code),
+    crate::ffi::guarded(|| {
+        let ext = if ext.is_null() {
+            zext_close_options_t::DEFAULT
+        } else {
+            match crate::sized_in::read_in(ext) {
+                Ok(ext) => ext,
+                Err(code) => return code,
+            }
+        };
+        let Some(way) = CloseWay::of(&ext) else {
+            return CloseWay::refused(ext.on_failure, ext.pending, ext.reserved);
+        };
+        let report = match report_asked(ext.report) {
+            Ok(report) => report,
+            Err(code) => return code,
+        };
+        let code = crate::ffi::step(|| close_as(session, options, &ext, way));
+        if let Some(report) = report {
+            crate::ffi::aside(|| {
+                report.put(&close_told(session));
+                Z_OK
+            });
         }
-    };
-    let Some(way) = CloseWay::of(&ext) else {
-        return crate::ffi::guarded(|| {
-            CloseWay::refused(ext.on_failure, ext.pending, ext.reserved)
-        });
-    };
-    let report = match report_asked(ext.report) {
-        Ok(report) => report,
-        Err(code) => return crate::ffi::guarded(|| code),
-    };
-    let code = close_as(session, options, &ext, way);
-    if let Some(report) = report {
-        crate::ffi::aside(|| {
-            report.put(&close_told(session));
-            Z_OK
-        });
-    }
-    code
+        code
+    })
 }
 
 /// [`zext_close`] the way its options `ext` state.
