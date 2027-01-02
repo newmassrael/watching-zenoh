@@ -17465,9 +17465,10 @@ impl<
     /// face `id`, ahead of the kind-dispatch — a denied message is dropped (not counted as
     /// received Push/Query, not routed) and witnessed. The empty-chain fast path (no ACL) is
     /// a single predicate read.
-    fn admits_ingress(&self, id: FaceId, message: &NetworkMessage, reliable: bool) -> bool {
+    fn admits_ingress(&self, place: FaceRowRef, message: &NetworkMessage, reliable: bool) -> bool {
+        let id = place.id;
         #[cfg(feature = "shared-key-ids")]
-        self.hear_number(id, || JudgedFacts::of_message(message, reliable));
+        self.hear_number(place, || JudgedFacts::of_message(message, reliable));
         let verdict = self.admit_inbound(id, message, reliable);
         if let Some(kind) = verdict.dropped_by() {
             self.interceptor_dropped.bump();
@@ -17487,9 +17488,10 @@ impl<
     /// [`Self::admits_ingress`] of a record the receive lent: judged by the facts read where its
     /// frame lies. Only a refused record is made whole, to be charged to its face and, for a
     /// request, ended for whoever asked.
-    fn admits_ingress_record(&self, id: FaceId, record: &InPlaceRecord<'_, '_>) -> bool {
+    fn admits_ingress_record(&self, place: FaceRowRef, record: &InPlaceRecord<'_, '_>) -> bool {
+        let id = place.id;
         #[cfg(feature = "shared-key-ids")]
-        self.hear_number(id, || JudgedFacts::of_record(record));
+        self.hear_number(place, || JudgedFacts::of_record(record));
         let verdict = self.admit_inbound_facts(id, || JudgedFacts::of_record(record));
         if let Some(kind) = verdict.dropped_by() {
             self.interceptor_dropped.bump();
@@ -17511,10 +17513,13 @@ impl<
     /// Hear the number by which a message of `facts` names its key, one the peer of face `id` declared no
     /// key by, while the peer has still to show by one that it holds the dictionary
     /// (`FaceKeyForm::awaits_number`): ahead of the ingress rules, which judge the message by that key.
+    ///
+    /// The face is read where its row lies, as the frame that carries the message found it: a
+    /// message finds no face by its id.
     #[cfg(feature = "shared-key-ids")]
-    fn hear_number<'m>(&self, id: FaceId, facts: impl FnOnce() -> JudgedFacts<'m>) {
+    fn hear_number<'m>(&self, place: FaceRowRef, facts: impl FnOnce() -> JudgedFacts<'m>) {
         use wz_session_core::judged::JudgedKey;
-        let Some(face) = self.tables.faces.get(&id) else {
+        let Some(face) = self.tables.faces.at(place) else {
             return;
         };
         let key_form = &face.runtime.key_form;
@@ -18511,7 +18516,7 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
         if writes {
             let on = self.writing.get_or_insert_with(|| fwd.on_tables_mut());
             self.writes_held += 1;
-            if !on.admits_ingress(id, message, reliable) {
+            if !on.admits_ingress(place, message, reliable) {
                 return;
             }
             match message {
@@ -18595,7 +18600,7 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
             let run = self.reading.get_or_insert_with(|| ReadRun::begin(fwd));
             run.held += 1;
             let (on, deliveries) = (&run.on, &run.deliveries);
-            if !on.admits_ingress(id, message, reliable) {
+            if !on.admits_ingress(place, message, reliable) {
                 return;
             }
             // The QoS overwrite of the ingress chain: what is routed from here on is the
@@ -18715,7 +18720,7 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
         let run = self.reading.get_or_insert_with(|| ReadRun::begin(fwd));
         run.held += 1;
         let (on, deliveries) = (&run.on, &run.deliveries);
-        if !on.admits_ingress_record(id, record) {
+        if !on.admits_ingress_record(place, record) {
             return;
         }
         fwd.data_seen.bump();
