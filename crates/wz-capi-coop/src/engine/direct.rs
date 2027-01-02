@@ -31135,6 +31135,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// What a look at what a link holds or is owed takes before the link's send place, in every form:
+    /// what a send takes there. One made with that not held would have the send find the place held and
+    /// its link unwritten. `None` while a send holds it, which the look does not wait for.
+    #[inline(always)]
+    fn look_before_place(&self) -> Option<impl Sized + '_> {
+        #[cfg(any(wz_reads_on, wz_keeps_between))]
+        {
+            self.look_turn()
+        }
+        #[cfg(all(wz_send_lock, not(any(wz_reads_on, wz_keeps_between))))]
+        {
+            self.try_send_held()
+        }
+        #[cfg(all(wz_one_lock, not(any(wz_reads_on, wz_keeps_between))))]
+        {
+            Some(self.lock_called())
+        }
+        #[cfg(not(any(wz_reads_on, wz_keeps_between, wz_send_lock, wz_one_lock)))]
+        {
+            Some(())
+        }
+    }
+
     /// Say the store took input of the link of `face` where a read into `store` left it some, and have
     /// the face stepped for it: whether nothing said so before.
     #[cfg(wz_reads_on)]
