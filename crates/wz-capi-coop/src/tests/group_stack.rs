@@ -895,12 +895,6 @@ impl Turns {
         wz_runtime_coop::ClockSource::now_us(&self.sim.clock())
     }
 
-    /// The clock, for a callback to move on.
-    #[cfg(all(feature = "multicast-beside-unicast", feature = "router"))]
-    pub(super) fn clock(&self) -> super::sim::SetClock {
-        self.sim.clock()
-    }
-
     /// Move the clock on by `ms`, no member stepped meanwhile.
     #[cfg(all(
         feature = "multicast-beside-unicast",
