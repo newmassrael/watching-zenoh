@@ -61,7 +61,7 @@ pub(crate) fn sample_kind_of(kind: SampleKind) -> z_sample_kind_t {
 /// A subscriber's sample is read out of its [`SampleRef`] in one place,
 /// [`SampleMarshal::reload`], so a field added to the record is carried by one edit.
 #[derive(Default)]
-pub(crate) struct SampleMeta {
+pub(crate) struct SampleOptionals {
     attachment: Option<Payload>,
     timestamp: Option<crate::timestamp::z_timestamp_t>,
     source_info: Option<wz_session_core::sample::SourceInfo>,
@@ -83,7 +83,7 @@ pub(crate) struct SampleMeta {
     reliability: Option<wz_session_core::reliability::Reliability>,
 }
 
-impl SampleMeta {
+impl SampleOptionals {
     /// Override the attachment — for a marshal built from a view whose payload
     /// split differs (a reply's Err arm).
     #[must_use]
@@ -195,7 +195,7 @@ impl SampleMarshal {
         keyexpr: String,
         payload: impl Into<Payload>,
         kind: z_sample_kind_t,
-        meta: SampleMeta,
+        meta: SampleOptionals,
     ) -> Self {
         Self {
             me: 0,
@@ -277,7 +277,7 @@ impl SampleMarshal {
             String::new(),
             Payload::Owned(Vec::new()),
             Z_SAMPLE_KIND_PUT,
-            SampleMeta::default(),
+            SampleOptionals::default(),
         )
     }
 

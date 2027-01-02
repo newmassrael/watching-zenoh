@@ -10027,9 +10027,9 @@
 "wz-capi-pico:key_set::tests::sessions:::e80b5dd4 key-set-closed" = ""
 "wz-capi-pico:key_set::tests::sessions:::e80b5dd4 session-step" = ""
 "wz-capi-pico:key_set::tests::sessions:::e80b5dd4 time-base" = ""
-"wz-capi-pico:last_timestamp::tests:::78e5c5be" = "wz-capi-pico|hook|last_timestamp::tests::|"
-"wz-capi-pico:last_timestamp::tests:::78e5c5be advanced" = ""
-"wz-capi-pico:last_timestamp::tests:::78e5c5be model" = ""
+"wz-capi-pico:last_timestamp::tests:::5ee62403" = "wz-capi-pico|hook|last_timestamp::tests::|"
+"wz-capi-pico:last_timestamp::tests:::5ee62403 advanced" = ""
+"wz-capi-pico:last_timestamp::tests:::5ee62403 model" = ""
 
 # The module of a link's cause (`link_cause::tests::`, compiled with `link-event-cause` over the
 # program's transport): the kinds' numbers are the table's and the struct is laid out as the
