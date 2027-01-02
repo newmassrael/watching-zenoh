@@ -6256,7 +6256,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
     #[inline(always)]
     fn stood_up(&self) {
-        self.rooms.pass_ended();
+        self.rooms.pass_ended_past_a_fence();
     }
 
     // A thread another keeps from running may hold the session, and the one that tells here may be its
@@ -7864,6 +7864,14 @@ impl<W: LinkWaits> LinkRooms<W> {
     #[inline(always)]
     pub(crate) fn pass_ended(&self) {
         crate::atomic::fence(Ordering::SeqCst);
+        self.pass_ended_past_a_fence();
+    }
+
+    /// [`Self::pass_ended`] of a caller that made a fence of the one order (`Ordering::SeqCst`) after
+    /// the last write of the pass, which pairs with the wait's as the one made there does.
+    #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+    #[inline(always)]
+    pub(crate) fn pass_ended_past_a_fence(&self) {
         if self.watched.load(Ordering::Relaxed) != 0 {
             cold_path();
             self.ring();

@@ -234,6 +234,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait.clock.rested(look_us, false);
     }
 
+    /// How often `reads` rang a wait for what was sent that stood beside it (`LinkRooms::watch_passes`).
+    #[cfg(all(test, feature = "std", wz_behind_waiters))]
+    pub(crate) fn rings_beside(&self, reads: impl FnOnce()) -> u32 {
+        let watched = self.rooms.watch_passes();
+        let before = watched.rings();
+        reads();
+        watched.rings().wrapping_sub(before)
+    }
+
     /// Make the step a wait for what was sent asks for (`Self::send_wait`): a pass in the reader's seat where
     /// that is free, which waits only while what it waits for still stands as looked at there. Another
     /// thread's pass may have written it since the wait's own look, and tells nobody it did once this one

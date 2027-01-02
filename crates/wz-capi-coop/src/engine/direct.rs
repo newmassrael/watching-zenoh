@@ -16813,14 +16813,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.run_over(Some(run)) {
             return took_nothing(Err(self.reads_nothing())).map(|_| ());
         }
-        self.pump(
+        let read = self.pump(
             own,
             #[cfg(any(feature = "listen", feature = "group"))]
             Some(run),
             NO_STEP_BOUND_US,
             &mut StepRead::of_task(),
-        )
-        .map(|_| ())
+        );
+        // The task keeps the seat past its read, whose stand-up rings for every other.
+        #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+        self.rooms.pass_ended();
+        read.map(|_| ())
     }
 
     /// Whether a pass may gather its wait: not once the session closed. What the program left to the
@@ -18712,12 +18715,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let goes_on = run.is_some_and(|run| !self.run_over(Some(run)));
             #[cfg(not(feature = "threads"))]
             let goes_on = run.is_some();
-            // The read task keeps the seat past its pass.
-            #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
-            self.rooms.pass_ended();
             if looked || !goes_on {
                 break Ok(walk.took);
             }
+            // The read goes on in the seat: what rings for its last pass is its end.
+            #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+            self.rooms.pass_ended();
         };
         let read = self.read_ends(read);
         if tells_what_is_held(self.rooms.waits()) && stands != 0 && read.is_ok() {
@@ -19228,9 +19231,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut kept = self.seat_slot(self.direct.dial());
             self.one_face_turn(own, &mut kept.0, most_us, at)
         };
-        // The read task keeps the seat past its read.
-        #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
-        self.rooms.pass_ended();
         self.read_ends(read)
     }
 
