@@ -7451,7 +7451,10 @@ mod chain_cut_without_a_stop_fragment {
     /// machine open, its gates seeded at `sender`'s first number and its chains read under the
     /// start and drop markers. A link's receive reads a unit by the step its machine stands in
     /// (`crate::link_step`), and gates no Open seeded take no frame.
-    #[cfg(feature = "session-unicast")]
+    #[cfg(all(
+        feature = "session-unicast",
+        any(feature = "rx-push", feature = "rx-in-place", wz_hears_parts)
+    ))]
     fn open_peer(
         sender: &SessionLinkActions<PlainRuntime, StillClock>,
     ) -> (
@@ -7462,7 +7465,10 @@ mod chain_cut_without_a_stop_fragment {
     }
 
     /// `peer` as [`open_peer`] stands one.
-    #[cfg(feature = "session-unicast")]
+    #[cfg(all(
+        feature = "session-unicast",
+        any(feature = "rx-push", feature = "rx-in-place", wz_hears_parts)
+    ))]
     fn opened(
         peer: Arc<SessionLinkActions<PlainRuntime, StillClock>>,
         sender: &SessionLinkActions<PlainRuntime, StillClock>,
@@ -7498,7 +7504,7 @@ mod chain_cut_without_a_stop_fragment {
     /// so the next chain's first fragment starts its message in an empty buffer. Turned red by a
     /// receive that drops the fragment it finds the partial message ended at, which drops the next
     /// chain with the partial one.
-    #[cfg(feature = "session-unicast")]
+    #[cfg(all(feature = "session-unicast", feature = "rx-push"))]
     #[test]
     fn a_cut_chain_leaves_its_peer_the_next_chain_whole() {
         use crate::driver_loop::IterationEvent;

@@ -14686,6 +14686,18 @@
 "wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 transport-qos" = ""
 "wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 transport-tx-lend" = ""
 
+# The same cuts where the stop is written (`tx-fragment-credit`, a default) and what the link did
+# not carry is counted (`transport-stats`): a stop its link refuses is no drop beside its
+# message's.
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::2b1371a6" = "wz-session-core|hook|session_actions::bundle_tests::chain_cut_without_a_stop_fragment::|"
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::2b1371a6 codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::2b1371a6 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::2b1371a6 rx-push" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::2b1371a6 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::2b1371a6 transport-fragmentation" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::2b1371a6 transport-stats" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::2b1371a6 tx-lend-only" = ""
+
 # The send's behaviours beyond zenoh-pico's transport left out (`tx-expiry-run`,
 # `tx-fragment-credit`, `tx-held-wait`, each a default of the crate), as the zenoh-pico preset
 # builds the session core: the crate's defaults without the three, spelled out, over the first
