@@ -910,6 +910,28 @@ impl Turns {
         self.sim.advance_us(us);
     }
 
+    /// Have the next wait at rest last `us`, and member `member` of `network` have room again as it ends:
+    /// what the last pass of a send finds that none before it did.
+    #[cfg(all(
+        feature = "multicast-beside-unicast",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        wz_group_tokens_first,
+        wz_owes_answers
+    ))]
+    pub(super) fn room_comes_after(&self, us: u64, network: &Arc<Network>, member: u8) {
+        let (clock, network) = (self.sim.clock(), Arc::clone(network));
+        self.sim.beside_idle_wait(
+            || true,
+            move || {
+                clock.advance_us(us);
+                network.full.lock().unwrap().retain(|of| *of != member);
+                network.writable(member);
+            },
+        );
+    }
+
     /// Step every member once, a closed one not at all, and move the clock on.
     pub(super) fn turn(&self) {
         self.step_every();

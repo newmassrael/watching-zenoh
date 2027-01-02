@@ -3745,6 +3745,17 @@ fn a_member_that_was_silent_for_its_lease_joins_ahead_of_its_first_value() {
 ))]
 const SILENT_LEASE_MS: u64 = 4_000;
 
+/// How long their puts that may be dropped wait for room.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+const SILENT_DROP_US: u64 = 10_000;
+
 /// A node that holds a token on each of `keys`, whose socket took nothing for longer than its lease at the
 /// address it had and takes datagrams again from here on, before the node steps: the member that stayed
 /// and let go of it, the node, and how many datagrams were sent as its room came. Each declares first what
@@ -3768,6 +3779,7 @@ fn silent_past_its_lease(
 
     let [stays, node] = [1, 2].map(|member| {
         let mut config = member_config(member, GROUP);
+        config.tx_queue.wait_before_drop_us = SILENT_DROP_US;
         config.groups[0].profile.join_interval_ms = SILENT_LEASE_MS / 4;
         config.groups[0].profile.lease_ms = SILENT_LEASE_MS;
         (turns.open(network, member, config)).expect("the member joins")
@@ -3961,6 +3973,72 @@ fn a_node_silent_past_its_lease_says_its_tokens_ahead_of_its_first_value() {
             }
         }
         assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    });
+}
+
+/// A put that may be dropped, made in a silence past its node's lease, whose socket has room only as the
+/// put's wait ends: the JOIN goes, and the put, which has no wait left for the tokens behind it, is told
+/// dropped and counted so once, and the next goes behind them. The CONTROL is the time the put took.
+/// Turned red by a put offered the link behind the JOIN that held it back, counted there and again as it
+/// is given up (`GroupTx::settle_join`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+#[test]
+fn a_put_given_up_behind_the_join_that_ends_a_silence_is_counted_once() {
+    use wz_capi_port::FanoutError;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    const KEYS: [&str; 2] = ["demo/alive/1", "demo/alive/2"];
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        turns.spend_idle_waits();
+        let network = Arc::new(Network::default());
+        let (sessions, sent) = silent_past_its_lease(&turns, &network, &KEYS, |_, _| {}, |_| {});
+        let node = &sessions[1];
+        network.full.lock().unwrap().push(2);
+        turns.room_comes_after(SILENT_DROP_US, &network, 2);
+        let put = || {
+            let options = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop);
+            node.publish_on_wire_all("demo/value", &WireKey::literal(), &[1], &options)
+        };
+        #[cfg(feature = "link-facts")]
+        let lost = lost_by(node);
+        #[cfg(feature = "transport-stats")]
+        let dropped = node.transport_stats().tx.n_dropped;
+        let from_us = turns.now_us();
+        let given_up = put();
+        assert_eq!(
+            turns.now_us() - from_us,
+            SILENT_DROP_US,
+            "CONTROL: {seed:#x}"
+        );
+        assert_eq!(given_up, Err(FanoutError::HeldConduit), "{seed:#x}");
+        #[cfg(feature = "link-facts")]
+        assert_eq!(lost_by(node) - lost, 1, "{seed:#x}");
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(
+            node.transport_stats().tx.n_dropped - dropped,
+            1,
+            "{seed:#x}"
+        );
+        assert_eq!(said_since(&network, sent), ["join"], "{seed:#x}");
+        assert_eq!(put(), Ok(0), "{seed:#x}");
+        let said = said_since(&network, sent);
+        let expected = ["join", "demo/alive/1", "demo/alive/2", "value"];
+        assert_eq!(said, expected, "{seed:#x}");
+        for session in sessions {
+            SessionDrive::close(&*session);
+        }
     });
 }
 
