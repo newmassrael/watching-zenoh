@@ -1,0 +1,18 @@
+title = "a closed key set is searched through the table its catalogue holds"
+design = "docs/design/stated-behaviours.md"
+section = "5"
+status = "branch"
+branch = "size-030-d5-d7-stated-policies"
+change = "I652c629515ba1512e5225fe3112c303e61b83dd1"
+families = ["keyexpr"]
+cases = ["*"]
+owner = "size-030"
+# A program that states no key set links no search of one: the catalogue's constructor alone names
+# them, and the table of no key holds no address. Read from the source, not measured.
+# The session's size does not change: the selection offsets are kept by their start, which pays for
+# the table's pointer (a_table_takes_no_more_than_its_arrays_did). A library that links the door
+# gains four relocated pointers of data, 32 bytes at 64 bits and 16 at 32, by calculation.
+# Unmeasured on speed: on a closed set a changed key takes an indirect call where it took a direct
+# one (a repeated key is still answered by its text), and a local declaration two or three. An open
+# session takes none.
+deletes = ["the direct calls of KeyCatalogue::find_exact, find_entity, key_of_message and is_met_by into their bodies"]

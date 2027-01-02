@@ -56,3 +56,12 @@ holds a row, so `zext_config_group`, a document's `zext/groups` and listen list,
 or as a file, and an open table state it. Those ways are listed once, in the test
 `every_way_to_state_a_group_row_states_what_admits_it`. The open asks the pointer where it asked whether
 the config states a row. The group the listen key names is joined as before.
+
+## 5. A closed key set
+
+The searches of a closed key set are named by the constructor of the table
+(`KeyCatalogue::try_new`, `crates/wz-session-core/src/key_catalogue.rs`), which the door of a
+stated set calls. The table of no key, which a closed session given no set is held to, holds none
+and finds nothing, so no policy door has to carry the searches: a policy that closes a session
+without a set refuses every key, as before. The gate and the router keep their test of whether a
+table is held.
