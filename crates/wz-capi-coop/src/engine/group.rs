@@ -3532,6 +3532,12 @@ impl<
             })
     }
 
+    /// Whether the node tagged `sender` is a member of the group now.
+    #[cfg(all(feature = "advanced", feature = "query", feature = "liveliness"))]
+    pub(super) fn is_member(&self, sender: u64) -> bool {
+        self.table().is_some_and(|table| table.is_member(sender))
+    }
+
     /// How many nodes the session had come to reach as the node `node` names, a member, came last, of the
     /// `nodes` it came to by now.
     #[cfg(wz_members_told)]

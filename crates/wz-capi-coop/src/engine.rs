@@ -36641,9 +36641,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The session's [`SessionApi::token_stands`]: read of the faces its sends go to, so a token of a
-    /// link that was lost stands no more though the loss is still being told. Of the links a router of its
-    /// own holds, read of that one's tables: its own rows hold the members of its groups alone.
+    /// The session's [`SessionApi::token_stands`]: read of the faces its sends go to and of the members its
+    /// groups have, so a token of a link that was lost, or of a member that left, stands no more though the
+    /// loss is still being told. Of the links a router of its own holds, read of that one's tables: its own
+    /// rows hold the members of its groups alone.
     #[cfg(all(feature = "advanced", feature = "query", feature = "liveliness"))]
     #[cold]
     #[inline(never)]
@@ -36657,19 +36658,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.live().is_some_and(|held| {
             let faces = &held.0.faces;
             faces.held_places().any(|(at, face)| {
+                let tokens = face.row.peer.tokens();
                 // A group's row holds no face, and what its members declared.
                 #[cfg(feature = "group")]
-                let of_group = group_key_at(faces, at).is_some();
+                if let Some(group) = group_at(faces, at) {
+                    return tokens.stand_on(keyexpr, &|sender| group.is_member(sender));
+                }
                 #[cfg(not(feature = "group"))]
-                let of_group = {
-                    let _ = at;
-                    false
-                };
+                let _ = at;
                 #[cfg(feature = "router")]
-                let own = of_group || routed.is_none() && FaceRec::sent_to(face).is_some();
-                #[cfg(not(feature = "router"))]
-                let own = of_group || FaceRec::sent_to(face).is_some();
-                own && face.row.peer.tokens().stand_on(keyexpr)
+                if routed.is_some() {
+                    return false;
+                }
+                FaceRec::sent_to(face).is_some() && tokens.stand_on(keyexpr, &|_| true)
             })
         })
     }
