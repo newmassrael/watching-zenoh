@@ -1839,6 +1839,9 @@ struct SlowCache {
     /// The first value of an answer comes no sooner after its question than the next one after it.
     begins_late: bool,
     live: u32,
+    /// The number of the first value there is, which a publisher that numbers from elsewhere than zero
+    /// leaves nothing to tell by.
+    first: u32,
 }
 
 /// How many values the cache of a [`SlowCache`] gives.
@@ -1893,6 +1896,7 @@ fn hears_a_slow_cache(scene: SlowCache) -> (Vec<u32>, [u64; 3], usize) {
         newest_alone,
         begins_late,
         live,
+        first,
     } = scene;
     let turns = Turns::new(60);
     let network = Arc::new(Network::default());
@@ -1941,7 +1945,7 @@ fn hears_a_slow_cache(scene: SlowCache) -> (Vec<u32>, [u64; 3], usize) {
             .with_locality(Locality::Remote)
             .with_timestamp(stamp(number));
         if numbered {
-            options = options.with_source_info(SourceInfo::new(&[1; 4], 7, number));
+            options = options.with_source_info(SourceInfo::new(&[1; 4], 7, number + first));
         }
         let payload = number.to_le_bytes();
         members[0]
@@ -1963,7 +1967,8 @@ fn hears_a_slow_cache(scene: SlowCache) -> (Vec<u32>, [u64; 3], usize) {
         for (&row, given) in answered {
             if endless || *given < KEPT {
                 let number = *given % KEPT;
-                let (source, stamp) = (SourceInfo::new(&[1; 4], 7, number), stamp(number));
+                let source = SourceInfo::new(&[1; 4], 7, number + first);
+                let stamp = stamp(number);
                 let meta = ReplyMeta::new()
                     .with_timestamp(Some(&stamp))
                     .with_source_info(numbered.then_some(&source));
@@ -2046,6 +2051,7 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
             newest_alone: false,
             begins_late: false,
             live: 12,
+            first: 0,
         };
         let (heard, counted, times) = hears_a_slow_cache(scene);
         let least = if asked == Asked::Late { 2 } else { 1 };
@@ -2098,11 +2104,11 @@ fn a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time() {
         (10_000, 9_000, 0, 0..4, 4),
         (10_000, 9_000, 0, 16..20, 4),
     ] {
-        for at in scenes.flat_map(|at| [at, at | 64]) {
+        for at in scenes.flat_map(|at| [at, at | 64, at | 128, at | 192]) {
             let is = |mark: usize| at & mark != 0;
             // One asked again before its first value comes, and that forgets what it was asked before,
             // is told from one the question was lost to by nothing: it has what is left of a get's time.
-            if is(64) && !is(16) && apart_ms > 1_000 {
+            if is(64) && !is(16) && apart_ms > 1_000 || is(128) && is(1) {
                 continue;
             }
             let scene = SlowCache {
@@ -2117,6 +2123,7 @@ fn a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time() {
                 newest_alone: !is(16),
                 begins_late: is(64),
                 live,
+                first: if is(128) { 5 } else { 0 },
             };
             let (heard, counted, times) = hears_a_slow_cache(scene);
             let whole = heard == (0..KEPT + live).collect::<Vec<u32>>();
