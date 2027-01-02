@@ -13914,6 +13914,73 @@ mod static_dispatch_tests {
     }
 }
 
+/// The sizes of the links a session of the host or the program's transport holds, which the
+/// replacement of the choosing type must not grow (`docs/size/steps/stated-app-transport.md`).
+#[cfg(all(
+    test,
+    target_pointer_width = "64",
+    feature = "app-transport",
+    feature = "time-base",
+    not(feature = "transport-link-quic")
+))]
+mod stated_transport_size_tests {
+    use super::{AppLinks, HostLinks, PicoLinks};
+    use core::mem::size_of;
+    use wz_capi_coop::LinkCount;
+    use wz_runtime_coop::session_drive::SessionLinks;
+
+    /// The bytes of the links' type, the host's, the program's, a listener and the waits. Turned
+    /// red by a word added to a link, a listener or the waits to find the program's behaviour by.
+    #[test]
+    fn the_links_listener_and_waits_hold_no_word_more_than_they_did() {
+        type Listener = <PicoLinks as SessionLinks<LinkCount>>::Listener;
+        type Waits = <PicoLinks as SessionLinks<LinkCount>>::Waits;
+        let measured = [
+            size_of::<PicoLinks>(),
+            size_of::<HostLinks>(),
+            size_of::<AppLinks>(),
+            size_of::<Listener>(),
+            size_of::<Waits>(),
+        ];
+        let stated = match (
+            cfg!(feature = "transport-link-tls"),
+            cfg!(feature = "link-settings"),
+        ) {
+            (false, false) => [200, 144, 192, 168, 48],
+            (false, true) => [360, 160, 192, 168, 64],
+            (true, false) => [328, 320, 192, 1504, 48],
+            (true, true) => [568, 368, 192, 1504, 64],
+        };
+        assert_eq!(measured, stated);
+    }
+
+    /// The bytes of the other values that hold a transport of the program's: a link, the place of
+    /// its socket, a dial, a group and its receiving half. Turned red by a word added to any of them.
+    #[test]
+    fn the_parts_of_a_link_hold_no_word_more_than_they_did() {
+        type Links = PicoLinks;
+        type Body = <Links as SessionLinks<LinkCount>>::Body;
+        type Dial = <Links as SessionLinks<LinkCount>>::Dial;
+        type Group = <Links as SessionLinks<LinkCount>>::Group;
+        type Receive = <Group as wz_runtime_coop::group_transport::SplitGroup>::Receive;
+        let measured = [
+            size_of::<super::BuildPlace>(),
+            size_of::<Body>(),
+            size_of::<Dial>(),
+            size_of::<Group>(),
+            size_of::<Receive>(),
+        ];
+        let stated = match (
+            cfg!(feature = "transport-link-tls"),
+            cfg!(feature = "link-settings"),
+        ) {
+            (false, _) => [112, 472, 248, 48, 224],
+            (true, _) => [1312, 1672, 1416, 48, 224],
+        };
+        assert_eq!(measured, stated);
+    }
+}
+
 /// The place the links of the build hold their sockets in, measured on the target the test runs.
 #[cfg(test)]
 mod socket_place_tests {
