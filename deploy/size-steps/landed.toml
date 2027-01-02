@@ -3594,3 +3594,27 @@ change = "I604a2cd1a939e10696a31b47cb5d1f2ddb05bb1f"
 [[landed]]
 step = "group-node-machine"
 change = "I9774e59554b3d952d601782e84c10ec04e3a01d8"
+
+[[landed]]
+step = "room-wait-row-1"
+change = "I6d2494af54a3510129e91a14ff98a9d0b5926d57"
+
+[[landed]]
+step = "stated-key-set"
+change = "I652c629515ba1512e5225fe3112c303e61b83dd1"
+
+[[landed]]
+step = "stated-planes-1"
+change = "I6133239ccb4db8fa97dee3f88eb808fac20757c5"
+
+[[landed]]
+step = "stated-pre-shared-keys"
+change = "I581dbd4288943511564c4d530ea5ebff91b2a827"
+
+[[landed]]
+step = "stated-secure-datagram"
+change = "I0f2319bada5e4fe2f2cafb6c27e4b5c95bfbe3fa"
+
+[[landed]]
+step = "stated-session-groups"
+change = "Ic316a0c932dc9ea1a82171966ffd6e94cb14da5b"
