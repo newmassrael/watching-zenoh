@@ -3160,6 +3160,11 @@ impl PlaceState {
                 }
                 return Ok(Some(PushOutcome::Lost));
             }
+            // The frame a turn is of left.
+            #[cfg(wz_told_window)]
+            if deadline.made().rides_turn() {
+                return Ok(Some(PushOutcome::Congested));
+            }
             if !self.room(io, deadline) {
                 return Ok(Some(PushOutcome::Congested));
             }
@@ -5645,7 +5650,7 @@ mod tests {
         };
         let say = |place: &mut Place, bytes| {
             let mut deadline = PushDeadline::probe(false, &waits(0));
-            deadline.rides_told();
+            deadline.rides_told(false);
             let body = body(bytes);
             place
                 .push_riding(
@@ -5678,6 +5683,45 @@ mod tests {
         assert_eq!(place.flush_told(&socket), PushOutcome::Pushed);
         assert_eq!(socket.seen()[1], frame(true, 1, &[b"ef", b"gh"]));
         assert_eq!(advertised(&place).0, 2);
+    }
+
+    /// A turn of one frame sends the frame its messages fill and refuses the message that fills it,
+    /// though the link has room for more: nothing of that message leaves or stays open, and its sender
+    /// says it first in its next turn. Turned red by a turn that opens a frame for that message
+    /// (`PushDeadline::rides_turn`).
+    #[cfg(wz_told_window)]
+    #[test]
+    fn a_told_turn_is_of_one_frame() {
+        let socket = Socket::with_room(8);
+        let mut place = place(8, false);
+        let windowed = PlaceRide {
+            in_window: true,
+            reserved: false,
+        };
+        let say = |place: &mut Place, bytes| {
+            let mut deadline = PushDeadline::probe(false, &waits(0));
+            deadline.rides_told(true);
+            let body = body(bytes);
+            place
+                .push_riding(
+                    &socket,
+                    message(true, false),
+                    WireWriter::new(&body),
+                    windowed,
+                    &mut deadline,
+                )
+                .expect("no chain is refused")
+        };
+        assert_eq!(say(&mut place, b"ab"), PushOutcome::Pushed);
+        assert_eq!(say(&mut place, b"cd"), PushOutcome::Pushed);
+        assert_eq!(say(&mut place, b"efgh"), PushOutcome::Congested, "filled");
+        assert_eq!(socket.seen(), [frame(true, 0, &[b"ab", b"cd"])]);
+        assert_eq!(place.flush_told(&socket), PushOutcome::Pushed, "none open");
+        assert_eq!(socket.seen().len(), 1);
+
+        assert_eq!(say(&mut place, b"efgh"), PushOutcome::Pushed);
+        assert_eq!(place.flush_told(&socket), PushOutcome::Pushed);
+        assert_eq!(socket.seen()[1], frame(true, 1, &[b"efgh"]));
     }
 
     /// A message past the whole batch leaves as a chain of fragments, each a datagram of its own,

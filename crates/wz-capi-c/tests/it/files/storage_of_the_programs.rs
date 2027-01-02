@@ -118,8 +118,10 @@ fn a_declared_handle_holds_them_past_its_sessions_drop() {
 #[cfg(feature = "transfer-endpoint")]
 #[test]
 fn a_bound_transfer_endpoint_holds_its_time_base_until_its_drop() {
+    #[cfg(feature = "transfer-endpoint")]
     use std::ffi::CStr;
     use wz_capi_c::session::z_session_loan;
+    #[cfg(feature = "transfer-endpoint")]
     use wz_capi_c::time_base::wz_capi_c_time_base_loan;
     use wz_capi_c::transfer_endpoint::{
         wz_capi_c_owned_transfer_endpoint_t, wz_capi_c_transfer_binding_options_default,

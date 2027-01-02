@@ -29,6 +29,9 @@ pub type WindowsGroupTransport<const RX: usize> = GroupSockets<WindowsUdpSocket,
 /// Winsock's socket as a group's member: IGMP (`IP_ADD_MEMBERSHIP`) and MLD
 /// (`IPV6_ADD_MEMBERSHIP`) for the join.
 impl MulticastSocket for WindowsUdpSocket {
+    #[cfg(all(feature = "host-multicast", feature = "multicast-loopback"))]
+    const LOOPBACK_OFF_KEEPS_SENDS: bool = false;
+
     fn bind_shared(at: SocketAddr) -> Result<Self, WindowsNetError> {
         WindowsUdpSocket::bind_shared(at)
     }

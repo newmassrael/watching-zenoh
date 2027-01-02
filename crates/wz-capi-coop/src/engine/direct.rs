@@ -1565,10 +1565,10 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
 
 /// Say through `tx`, the send part of the group `notes` note, what waited for a JOIN, where one left
 /// since (`group::GroupNotes::take_awaited`): this session's ask of a member met again, and the
-/// answer to each Interest kept for it. Under the group's row's send place and then the session's
-/// lock, as a member's Interest is answered (`DirectSink::answer_member`). `reads`: with the row's
-/// read slot held, which keeps the rest of an answer. The gets of tokens asked of a member that came
-/// anew go behind that JOIN too, in a build that answers no Interest as well (`liveliness-get`).
+/// answer to each Interest kept for it, a datagram a step. Under the group's row's send place and then the
+/// session's lock, as a member's Interest is answered (`DirectSink::answer_member`). The gets of tokens
+/// asked of a member that came anew go behind that JOIN too, in a build that answers no Interest as well
+/// (`liveliness-get`). Whether a datagram of an answer longer than one left.
 // Out of line: a member met is never a record's path.
 #[cfg(all(
     feature = "group",
@@ -1583,8 +1583,7 @@ fn answer_awaited<
     session: &mut EngineState<L, C, Abi>,
     notes: &super::group::GroupNotes<SinkOf<L>, C, GroupOf<L>, Abi>,
     tx: &super::group::GroupTx<SinkOf<L>, C>,
-    reads: bool,
-) {
+) -> bool {
     let awaited = notes.take_awaited(tx);
     #[cfg(wz_read_leaves)]
     if awaited & super::group::AWAITS_OWN_ASK != 0 {
@@ -1597,51 +1596,57 @@ fn answer_awaited<
     #[cfg(feature = "interest-answer")]
     {
         if awaited & super::group::AWAITS_ASKS != 0 {
-            type Say<'s, Abi> = &'s dyn Fn(&super::CoopTables<Abi>, &super::replay::MemberAsk<'_>);
-            let mut answer = |say: Say<'_, Abi>| {
-                // What stands is told once, whichever of them it answers: a member hears an answer to
-                // another's as one to its own, and each ends by its own id.
-                let mut told = 0;
-                session
-                    .hand()
-                    .answer_owed_members(notes.face(), &mut |tables, ask| {
-                        let kinds = if ask.key.is_none() { ask.kinds() } else { 0 };
-                        if kinds != 0 && kinds & !told == 0 {
-                            say(tables, &ask.reaching_nothing());
-                        } else {
-                            told |= kinds;
-                            say(tables, ask);
-                        }
-                    });
-            };
-            let ((), left) = tx.together(|| {
-                answer(&|tables, ask| {
-                    let _ = notes.answer_part(tx, tables, ask);
-                });
-            });
-            // One the socket takes a part of at a time would be begun again without end, so each is
-            // then answered apart, as far as there is room.
-            let part = left == super::group::Left::Part;
-            if part && reads {
-                answer(&|tables, ask| notes.answer_member(tx, tables, ask));
-            }
-            if left == super::group::Left::None || part && !reads {
-                notes.keep_asked();
-            } else {
-                session.hand().let_go_owed_members(notes.face());
-            }
+            session.hand().begin_members_round(notes.face());
+            notes.answers_begin(tx);
         }
+        let long = notes.answers_go_on(tx) && answer_in_turn(session, notes, tx);
+        if awaited & super::group::AWAITS_TELLING != 0 {
+            notes.owe_newcomers();
+            #[cfg(feature = "liveliness")]
+            notes.say_tokens_owed(tx);
+        }
+        long
     }
-    // A member met, where this build answers an Interest, and the tokens owed behind a JOIN.
-    if awaited & super::group::AWAITS_TELLING != 0 {
-        #[cfg(feature = "interest-answer")]
-        notes.owe_newcomers();
-        #[cfg(feature = "liveliness")]
-        notes.say_tokens_owed(tx);
-    }
-    // Such a build keeps no rest of an answer, and reaches the session only where it asks again.
+    // Such a build keeps no Interest, and reaches the session only where it asks again.
     #[cfg(not(feature = "interest-answer"))]
-    let _ = (&*session, awaited, reads);
+    {
+        #[cfg(feature = "liveliness")]
+        if awaited & super::group::AWAITS_TELLING != 0 {
+            notes.say_tokens_owed(tx);
+        }
+        let _ = (&*session, awaited);
+        false
+    }
+}
+
+/// Say through `tx` the next datagram of the round of answers the group `notes` note owes its members
+/// (`Dispatch::begin_members_round`): whether one left and the round is longer than that.
+///
+/// The round goes a datagram at a time, as what hears it may keep no more: an answer written at once to
+/// receivers that drop what they have no room for loses them the same declarations each time they ask
+/// (RFC 8085, 3.1, on what a sender with no answer from its receivers may send at once). How far it went is
+/// kept only once the datagram left, so what a full socket refused is said again by the next step.
+#[cfg(all(feature = "group", feature = "interest-answer"))]
+#[inline(never)]
+fn answer_in_turn<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    session: &mut EngineState<L, C, Abi>,
+    notes: &super::group::GroupNotes<SinkOf<L>, C, GroupOf<L>, Abi>,
+    tx: &super::group::GroupTx<SinkOf<L>, C>,
+) -> bool {
+    let (told, left) = tx.in_turn(|begun| {
+        (session.hand()).answer_members(notes.face(), &mut |tables, ask, progress| {
+            notes.answer_on(tx, tables, ask, progress, begun)
+        })
+    });
+    if left == super::group::Left::None {
+        return false;
+    }
+    let more = session.hand().members_told(notes.face(), told);
+    notes.answers_told(tx, more)
 }
 
 /// Ask the group `notes` note once more, through `tx`, for the tokens of each liveliness get that a member
@@ -3304,6 +3309,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
+    /// What a member's Interest is kept owed beside, as the session's `repeated-current-interest` says
+    /// of two of one id.
+    #[cfg(all(feature = "group", feature = "interest-answer"))]
+    fn owed_beside(&self) -> wz_session_core::pubsub::OwedBeside {
+        use wz_session_core::pubsub::OwedBeside;
+        if super::replay::ANSWER_ONCE_ALLOWED && self.engine.answers_current_once() {
+            OwedBeside::OfOthers
+        } else {
+            OwedBeside::Others
+        }
+    }
+
     /// Leave the answer of `record`, a member's Interest, to the next holder of the group's row's
     /// send place, which another has now, behind the JOIN it is owed where `joins`. Whether the ask
     /// may stand for this session's own is not read, which then makes its own.
@@ -3318,7 +3335,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if joins {
             notes.owe_join();
         }
-        let owed = held.0.hand().owe_member_ask(self.records.face, record);
+        let beside = self.owed_beside();
+        let owed = (held.0.hand()).owe_member_ask(self.records.face, record, beside);
         if owed != wz_session_core::pubsub::OwedAsk::NoRoom {
             notes.keep_asked();
         } else {
@@ -4005,14 +4023,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// A group member's Interest, answered on the group from the session's tables and handed to
-    /// no plane (`Dispatch::member_ask`): under the group row's send place and the session's lock,
-    /// taken as every send on the row takes them (`PlaceTurn`), with the read's slot held, so
-    /// the answer is written under that place whole or up to the reply its socket refused, and
-    /// owed from there (`group::GroupNotes::answer_member`). Where the session answers an id once
-    /// while its answer is owed (`repeated-current-interest`), the answer is put off to the end of
-    /// its frame instead (`group::GroupNotes::put_off_member`), by a closure of its own, and an
-    /// Interest that asks for nothing that stands lets go of the one of its member's id. A closed session
-    /// answers nothing.
+    /// no plane: kept owed in the rows of the group's side (`Dispatch::owe_member_ask`) for the next round
+    /// of answers to all that asked (`answer_awaited`), which begins as its frame ends. Where the session
+    /// answers an id once while its answer is owed (`repeated-current-interest`), an Interest that asks for
+    /// nothing that stands lets go of the one of its member's id. A closed session answers nothing.
+    ///
+    /// A build that answers no link's Interest has no such rows (`Self::answer_member_kept_apart`).
     #[cfg(feature = "group")]
     fn answer_member(&mut self, record: &InPlaceRecord<'_, '_>) -> bool {
         // Answered or not, as the declarations around it are counted.
@@ -4050,8 +4066,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "threads")]
         self.hold();
         let mut joins = false;
-        #[cfg(feature = "interest-answer")]
-        let mut awaits = false;
         if let Some(group) = self.group.as_ref().filter(|_| asks) {
             #[cfg(feature = "interest-answer")]
             if let Some((kinds, true)) = record
@@ -4068,12 +4082,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             }
             joins = group.notes.take_owed_join();
             // A build that keeps no ask sends the JOIN ahead of the answer, however long ago the last left.
-            let waits = !joins && group.notes.awaits_join();
-            joins |= waits;
-            #[cfg(feature = "interest-answer")]
-            {
-                awaits = waits;
-            }
+            joins |= group.notes.awaits_join();
         }
         // One of a member that heard a JOIN waits for those the others make meanwhile.
         #[cfg(feature = "interest-answer")]
@@ -4082,6 +4091,94 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .is_some_and(wz_session_core::interest_build::asks_what_stands);
         #[cfg(feature = "threads")]
         self.let_go();
+        #[cfg(feature = "interest-answer")]
+        {
+            use wz_session_core::pubsub::{OwedAsk, OwedBeside};
+            let Some(group) = &self.group else {
+                return false;
+            };
+            let notes = &group.notes;
+            let face = self.records.face;
+            let beside = self.owed_beside();
+            let once = beside == OwedBeside::OfOthers;
+            // One that asks for nothing that stands has nothing to be answered: the JOIN its member is owed
+            // goes, and the one of its id it takes the place of.
+            if !current && !joins && !once {
+                return false;
+            }
+            let mut kept = false;
+            let mut turn = self.engine.place_turn();
+            let (key, mut session) = turn.split();
+            let _lent = notes.read_row(
+                key,
+                super::group::LendTx::new(&mut |tx| {
+                    if joins {
+                        tx.join_ahead();
+                    }
+                    let Some(mut held) = session.live() else {
+                        return;
+                    };
+                    // Those kept ahead of a JOIN that left are not this one's to wait with.
+                    answer_awaited(&mut held.0, notes, tx);
+                    let Some(asked) = record.interest().filter(|_| current) else {
+                        if let Some(ended) = record.interest().filter(|_| once) {
+                            (held.0.hand()).let_go_member_ask(
+                                face,
+                                record.sender(),
+                                ended.interest_id,
+                            );
+                        }
+                        return;
+                    };
+                    // Another thread's send may have taken that JOIN ahead meanwhile.
+                    let waits = notes.awaits_join();
+                    let mut owed = held.0.hand().owe_member_ask(face, record, beside);
+                    // Asked twice in one frame, it is answered twice (`repeated-current-interest`).
+                    if owed == OwedAsk::Stood && !waits && !once && group.keeps.get() {
+                        owed = (held.0.hand()).owe_member_ask(face, record, OwedBeside::Each);
+                    }
+                    if owed == OwedAsk::NoRoom && !waits {
+                        // Those that took the room are answered ahead of it.
+                        notes.answers_kept(tx, true);
+                        answer_awaited(&mut held.0, notes, tx);
+                        owed = held.0.hand().owe_member_ask(face, record, beside);
+                    }
+                    if owed != OwedAsk::NoRoom {
+                        // With the others of its frame: what answers them all goes as it ends.
+                        notes.keep_ask(tx, asked.interest_id);
+                        kept = !waits;
+                        return;
+                    }
+                    tx.count_reply_drop();
+                    let asked = wz_session_core::interest_build::asked_that_stand(asked);
+                    if let Some((kinds, _)) = asked {
+                        notes.owe_unkept(record.sender(), kinds);
+                    }
+                }),
+            );
+            if kept {
+                group.keeps.set(true);
+            }
+            #[cfg(wz_read_leaves)]
+            if !_lent {
+                self.leave_answer(record, joins);
+            }
+            false
+        }
+        #[cfg(not(feature = "interest-answer"))]
+        self.answer_member_kept_apart(record, joins)
+    }
+
+    /// [`Self::answer_member`] of a build that answers no link's Interest, and so has no row to keep a
+    /// member's in (`Dispatch::member_ask`): under the group row's send place and the session's lock,
+    /// taken as every send on the row takes them (`PlaceTurn`), with the read's slot held, so
+    /// the answer is written under that place whole or up to the reply its socket refused, and
+    /// owed from there (`group::GroupNotes::answer_member`). Where the session answers an id once
+    /// while its answer is owed (`repeated-current-interest`), the answer is put off to the end of
+    /// its frame instead (`group::GroupNotes::put_off_member`), by a closure of its own, and an
+    /// Interest that asks for nothing that stands lets go of the one of its member's id.
+    #[cfg(all(feature = "group", not(feature = "interest-answer")))]
+    fn answer_member_kept_apart(&mut self, record: &InPlaceRecord<'_, '_>, joins: bool) -> bool {
         let Some(group) = &self.group else {
             return false;
         };
@@ -4090,66 +4187,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         // Chosen before either closure is made: neither carries the other's code, and a build
         // without `answer-once` makes the first alone.
         let once = super::replay::ANSWER_ONCE_ALLOWED && self.engine.answers_current_once();
-        #[cfg(feature = "interest-answer")]
-        if awaits || current && !once {
-            let mut turn = self.engine.place_turn();
-            let (key, mut session) = turn.split();
-            let (mut waits, mut kept) = (true, false);
-            let ahead = core::mem::take(&mut joins);
-            let _lent = notes.read_row(
-                key,
-                super::group::LendTx::new(&mut |tx| {
-                    if ahead {
-                        tx.join_ahead();
-                    }
-                    if let Some(mut held) = session.live() {
-                        // Those kept ahead of a JOIN that left are not this one's to wait with.
-                        answer_awaited(&mut held.0, notes, tx, true);
-                        // Another thread's send may have taken it ahead meanwhile.
-                        waits = notes.awaits_join();
-                        if !waits && (once || !current) {
-                            return;
-                        }
-                        use wz_session_core::pubsub::OwedAsk;
-                        let mut owed = held.0.hand().owe_member_ask(face, record);
-                        // Asked twice in one frame, it is answered twice (`repeated-current-interest`).
-                        if owed == OwedAsk::Stood && !waits && group.keeps.get() {
-                            notes.answers_kept(tx, true);
-                            answer_awaited(&mut held.0, notes, tx, true);
-                            owed = held.0.hand().owe_member_ask(face, record);
-                        }
-                        if owed != OwedAsk::NoRoom {
-                            // With the others of its frame: one datagram answers them all.
-                            (waits, kept) = (true, !waits);
-                            notes.keep_asked();
-                        } else if !waits {
-                            // Those that took the room are answered ahead of it.
-                            notes.answers_kept(tx, true);
-                            answer_awaited(&mut held.0, notes, tx, true);
-                        } else {
-                            tx.count_reply_drop();
-                            let asked = record
-                                .interest()
-                                .and_then(wz_session_core::interest_build::asked_that_stand);
-                            if let Some((kinds, _)) = asked {
-                                notes.owe_unkept(record.sender(), kinds);
-                            }
-                        }
-                    }
-                }),
-            );
-            #[cfg(wz_read_leaves)]
-            if !_lent {
-                self.leave_answer(record, ahead);
-                return false;
-            }
-            if kept {
-                group.keeps.set(true);
-            }
-            if waits {
-                return false;
-            }
-        }
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
         if !once {
@@ -4169,10 +4206,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     }
                 }),
             );
-            #[cfg(all(wz_read_leaves, feature = "interest-answer"))]
-            if !_lent {
-                self.leave_answer(record, joins);
-            }
             return false;
         }
         let _lent = notes.answer_row(
@@ -4194,10 +4227,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 }
             }),
         );
-        #[cfg(all(wz_read_leaves, feature = "interest-answer"))]
-        if !_lent {
-            self.leave_answer(record, joins);
-        }
         false
     }
 
@@ -4381,7 +4410,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[inline(always)]
     fn answer_put_off(&mut self) {
         // A group's records owe through its notes, and never through the link's mark.
-        #[cfg(feature = "group")]
+        #[cfg(all(feature = "group", not(feature = "interest-answer")))]
         if self
             .group
             .as_ref()
@@ -21843,7 +21872,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         notes: &super::group::GroupNotes<SinkOf<L>, C, GroupOf<L>, Abi>,
     ) -> bool {
         #[cfg(feature = "interest-answer")]
-        let kept = notes.keeps_asks();
+        let kept = notes.owes_answers();
         #[cfg(not(feature = "interest-answer"))]
         let kept = false;
         // What the read left goes to the holder of the place whether or not it may be sent.
@@ -21860,7 +21889,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             key,
             super::group::LendTx::new(&mut |tx| {
                 if let Some(mut held) = session.live() {
-                    self.pay_group(&mut held.0, notes, tx, true);
+                    self.pay_group(
+                        &mut held.0,
+                        notes,
+                        tx,
+                        #[cfg(not(feature = "interest-answer"))]
+                        true,
+                    );
                 }
             }),
         );
@@ -21874,15 +21909,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Say through `tx`, the send part of the group `notes` note, what the group is owed, with its
     /// row's send place and the session held: the JOIN the read left ahead of it, the asks that wait,
-    /// the rest of an answer where the row's read slot is held too (`reads`), what is untold, and what
-    /// the session's router routed to it meanwhile.
+    /// the rest of an answer, what is untold, and what the session's router routed to it meanwhile.
+    /// `reads`: with the row's read slot held, where a build without `interest-answer` keeps that rest.
     #[cfg(feature = "group")]
     fn pay_group(
         &self,
         session: &mut EngineState<L, C, Abi>,
         notes: &super::group::GroupNotes<SinkOf<L>, C, GroupOf<L>, Abi>,
         tx: &super::group::GroupTx<SinkOf<L>, C>,
-        reads: bool,
+        #[cfg(not(feature = "interest-answer"))] reads: bool,
     ) {
         #[cfg(wz_read_leaves)]
         let left = notes.take_left();
@@ -21912,13 +21947,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "interest-answer")]
         notes.answers_kept(tx, false);
         #[cfg(any(wz_read_leaves, feature = "interest-answer", feature = "liveliness"))]
-        answer_awaited(session, notes, tx, reads);
+        let yields = answer_awaited(session, notes, tx);
+        #[cfg(not(any(wz_read_leaves, feature = "interest-answer", feature = "liveliness")))]
+        let yields = false;
+        #[cfg(not(feature = "interest-answer"))]
         if reads {
             let _ = notes.answer_owed(tx, super::tables(&session.app));
         }
         if self.group_is_written(notes.at()) {
             let leaves = self.is_closing();
-            notes.tell_untold(tx, super::tables_mut(&mut session.app), leaves);
+            notes.tell_untold(tx, super::tables_mut(&mut session.app), leaves, yields);
         }
         #[cfg(all(wz_read_leaves, feature = "router"))]
         tx.relay_kept();
@@ -21936,9 +21974,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(group) = super::group_at(&held.0.faces, at) else {
             return;
         };
-        // SAFETY: `Self::pay_group` reaches the read slot only where it is told it is held.
+        // SAFETY: `Self::pay_group` reaches what lies in the read slot, the rest of an answer that a build
+        // without `interest-answer` keeps there, only where it `reads`.
         let notes = unsafe { group.notes_beside_the_read() };
-        self.pay_group(&mut held.0, &notes, tx, false);
+        self.pay_group(
+            &mut held.0,
+            &notes,
+            tx,
+            #[cfg(not(feature = "interest-answer"))]
+            false,
+        );
     }
 
     /// Whether each telling decided for the group whose row lies at `at` was written it, so what it is
@@ -22374,7 +22419,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_read_leaves)]
         if most.is_none() && left_to_group(face, &pump.notes()) {
             if let Some(tx) = held.as_mut().and_then(|held| held.tx()) {
-                self.pay_group(&mut core.0, &pump.notes(), tx, true);
+                self.pay_group(
+                    &mut core.0,
+                    &pump.notes(),
+                    tx,
+                    #[cfg(not(feature = "interest-answer"))]
+                    true,
+                );
             }
         }
         #[cfg(feature = "connectivity")]

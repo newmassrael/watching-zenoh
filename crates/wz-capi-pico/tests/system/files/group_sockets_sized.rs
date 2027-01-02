@@ -8,7 +8,7 @@
 
 use std::ffi::{c_int, CStr, CString};
 
-use wz_capi_pico::result::{Z_EINVAL, Z_OK};
+use wz_capi_pico::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_OK};
 use wz_capi_pico::session_groups::zext_config_group;
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
@@ -51,8 +51,8 @@ fn sockets_that_hold(name: c_int, bytes: c_int) -> usize {
         .count()
 }
 
-/// The session of a peer in the group `locator` names through `door`.
-unsafe fn open_in(door: Door, locator: &CStr) -> z_owned_session_t {
+/// What `z_open` answers a peer in the group `locator` names through `door`, and its session.
+unsafe fn open_of(door: Door, locator: &CStr) -> (ZResult, z_owned_session_t) {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     let loaned = z_config_loan_mut(&mut cfg);
@@ -68,30 +68,68 @@ unsafe fn open_in(door: Door, locator: &CStr) -> z_owned_session_t {
     };
     assert_eq!(named, Z_OK, "{door:?}");
     let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK,
-        "{door:?}"
-    );
+    let opened = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
+    (opened, session)
+}
+
+/// The session of a peer in the group `locator` names through `door`, which opens.
+unsafe fn open_in(door: Door, locator: &CStr) -> z_owned_session_t {
+    let (opened, session) = open_of(door, locator);
+    assert_eq!(opened, Z_OK, "{door:?}");
     session
 }
 
-/// A session in a group whose locator states the buffers of its sockets holds one socket with the
-/// receive buffer and one with the send buffer, whichever door named the group, and none once it is
-/// closed. The CONTROL is the same group with no buffer stated, no socket of which holds either
-/// size. A size that is no number is refused as the row is added. Turned red by a group whose reader
+/// What the system reports of the receive buffer of a datagram socket it was asked `bytes` of: a
+/// Linux host doubles it, and holds it to its own maximum (`net.core.rmem_max`).
+fn reported_of(bytes: c_int) -> c_int {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    // SAFETY: a socket call that takes no pointer.
+    let made = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    assert!(made >= 0, "a probe socket");
+    // SAFETY: `made` is an open descriptor that nothing else owns.
+    let probe = unsafe { OwnedFd::from_raw_fd(made) };
+    let mut value = bytes;
+    let mut len = size_of::<c_int>() as libc::socklen_t;
+    // SAFETY: `value` and `len` are live and writable, and `len` is `value`'s size.
+    let (set, got) = unsafe {
+        (
+            libc::setsockopt(
+                probe.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_RCVBUF,
+                (&raw const value).cast(),
+                len,
+            ),
+            libc::getsockopt(
+                probe.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_RCVBUF,
+                (&raw mut value).cast(),
+                &raw mut len,
+            ),
+        )
+    };
+    assert_eq!((set, got), (0, 0), "the probe socket");
+    value
+}
+
+/// A session in a group whose locator states the buffers of its sockets holds a socket with the
+/// receive buffer the system gives that size and one with the send buffer, whichever door named the
+/// group, and none once it is closed. The CONTROL is the same group with no buffer stated, no socket
+/// of which holds the send size: its receive buffer may be the same on a host that holds every socket
+/// to its own maximum. A size that is no number is refused as the row is added. Turned red by a group whose reader
 /// passes over the two keys (`group_locator::group_keys`), or whose link is laid without them
 /// (`multicast::lay_link`).
 #[test]
 fn a_groups_sockets_hold_the_buffers_its_locator_states() {
     let _program = crate::programs::admit();
-    const RECEIVES: c_int = 50_000;
+    // The least a group may state for its receive buffer, so that the system is asked for a size of
+    // its own rather than the default of a group.
+    const RECEIVES: c_int = 400_000;
     const SENDS: c_int = 30_000;
+    let received = reported_of(RECEIVES);
     // Linux doubles what it is asked for, for the records it charges, and says the double.
-    let held = || {
-        [(libc::SO_RCVBUF, RECEIVES), (libc::SO_SNDBUF, SENDS)]
-            .map(|(name, asked)| sockets_that_hold(name, 2 * asked))
-    };
+    let sent = || sockets_that_hold(libc::SO_SNDBUF, 2 * SENDS);
     for door in [Door::ListenKey, Door::GroupRow] {
         for (config, each) in [
             (String::new(), 0),
@@ -101,11 +139,15 @@ fn a_groups_sockets_hold_the_buffers_its_locator_states() {
             // SAFETY: a fresh session of this test, closed and dropped once.
             unsafe {
                 let mut session = open_in(door, &locator);
-                assert_eq!(held(), [each; 2], "{door:?}: {locator:?}");
+                assert_eq!(sent(), each, "{door:?}: {locator:?}");
+                assert!(
+                    each == 0 || sockets_that_hold(libc::SO_RCVBUF, received) >= 1,
+                    "{door:?}: {locator:?}"
+                );
                 z_close(z_session_loan_mut(&mut session), std::ptr::null());
                 z_session_drop(z_session_move(&mut session));
             }
-            assert_eq!(held(), [0; 2], "{door:?}: closed");
+            assert_eq!(sent(), 0, "{door:?}: closed");
         }
     }
     // SAFETY: a fresh config, which the refused row leaves as it was.
@@ -119,5 +161,28 @@ fn a_groups_sockets_hold_the_buffers_its_locator_states() {
             Z_EINVAL
         );
         wz_capi_pico::z_config_drop(z_config_move(&mut cfg));
+    }
+}
+
+/// A group whose locator states a receive buffer too small for what its members send in one burst is
+/// refused, whichever door named it, with no socket kept; the CONTROL is the least a group may state,
+/// which opens. Turned red by a size that is taken as stated.
+#[test]
+fn a_group_stating_a_receive_buffer_under_the_least_is_refused() {
+    let _program = crate::programs::admit();
+    for door in [Door::ListenKey, Door::GroupRow] {
+        for (bytes, answered) in [(399_999, Z_ERR_CONFIG_INVALID_VALUE), (400_000, Z_OK)] {
+            let locator =
+                CString::new(format!("udp/239.255.77.74:7474#iface=lo;so_rcvbuf={bytes}")).unwrap();
+            // SAFETY: a fresh session of this test, closed and dropped once where it opened.
+            unsafe {
+                let (opened, mut session) = open_of(door, &locator);
+                assert_eq!(opened, answered, "{door:?}: {locator:?}");
+                if opened == Z_OK {
+                    z_close(z_session_loan_mut(&mut session), std::ptr::null());
+                    z_session_drop(z_session_move(&mut session));
+                }
+            }
+        }
     }
 }

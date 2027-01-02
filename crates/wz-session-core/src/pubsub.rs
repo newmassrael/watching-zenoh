@@ -837,6 +837,46 @@ pub enum OwedAsk {
     NoRoom,
 }
 
+/// What an Interest of a group's member is kept owed beside
+/// (`TableViewMut::owe_member_interest`).
+#[cfg(wz_owes_interest)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwedBeside {
+    /// Those that ask otherwise: one that asks the same under its id stands for both.
+    Others,
+    /// Each, one that asks the same too: its member asked both, and each is answered.
+    Each,
+    /// Those of other ids and members: one of its own that asks otherwise gives way to it.
+    OfOthers,
+}
+
+/// An Interest of a group's member kept owed, as its answer goes on
+/// (`TableViewMut::answer_members`).
+#[cfg(wz_owes_interest)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwedMember<'k> {
+    /// What it asks. One whose answer another of its round tells asks for no kind: its end alone is
+    /// told.
+    pub asked: LinkInterest<'k>,
+    /// Whether it asks for the key expressions.
+    pub keyexprs: bool,
+    /// The entity id from which a declaration was made after the round began, which the declaration tells
+    /// by itself: `None` where the session had none left.
+    pub made_from: Option<crate::wire_id::EntityId>,
+    /// The place its answer goes on from, 0 for one not begun.
+    pub place: u32,
+}
+
+/// How far a round of answers went (`TableViewMut::answer_members`).
+#[cfg(wz_owes_interest)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MembersTold {
+    /// How many of its Interests were answered whole, the first ones.
+    pub whole: usize,
+    /// The place the answer to the one after them stopped at, where there is one.
+    pub place: u32,
+}
+
 /// A linked peer's CURRENT Interest as an answer written from the session's own tables reads it
 /// (`SubscriberPeer::take_link_interest`): its id, the kinds of declaration it asks for, whether
 /// it asks them aggregated, its key and what its aggregated declarations are told by.
@@ -1072,6 +1112,9 @@ struct InboundSubInterest<P: Storage = Profile> {
     /// that only reads the subscription table's epoch still owes an announcement
     /// (`SubscriberPeer::reconcile`); one before it was already part of the
     /// CURRENT dump.
+    ///
+    /// Of a row that keeps a group member's Interest owed, which keeps no FUTURE half: the place its
+    /// answer goes on from and its asker's tag ([`InboundSubInterest::place_of_member`]).
     watermark: u64,
     /// R2292 (open-debt item 627) — whether a `DeclSubscriber` carrying
     /// [`aggregate_decl_id`](Self::aggregate_decl_id) has actually reached the
@@ -1316,6 +1359,27 @@ impl<P: Storage> InboundSubInterest<P> {
         self.numbered()
             && self.asks.has(RowAsks::QUERYABLES)
             && subscription_matches_interest(key, Some(&*self.keyexpr))
+    }
+
+    /// The word a row keeps of an Interest of the member tagged `sender` whose answer goes on from
+    /// `place`.
+    #[cfg(wz_owes_interest)]
+    fn member_word(sender: u64, place: u32) -> u64 {
+        (crate::wire_id::sender_tag(sender) << u32::BITS) | u64::from(place)
+    }
+
+    /// The place the answer to the member's Interest the row keeps owed goes on from.
+    #[cfg(wz_owes_interest)]
+    fn place_of_member(&self) -> u32 {
+        (self.watermark & u64::from(u32::MAX)) as u32
+    }
+
+    /// Whether the row keeps owed the Interest `id` of the member tagged `sender`, its answer not begun.
+    #[cfg(wz_owes_interest)]
+    fn owes_member(&self, sender: u64, id: u64) -> bool {
+        self.interest_id == id
+            && self.owed.asks(OwedCurrent::OWES)
+            && self.watermark == Self::member_word(sender, 0)
     }
 
     /// Whether the row keeps its Interest under `key`: a key past the bound is kept as every key.
@@ -1574,6 +1638,11 @@ impl OwedCurrent {
     /// Its asker ended the Interest: the row stands for the declarations the peer holds by its id
     /// (`InterestSide::end`). With [`Self::OWES`], it is owed their end, which gives the row back.
     const ENDED: u16 = 256;
+    /// It is a member's that is answered whole whatever its round told before it
+    /// ([`OwedBeside::Each`]).
+    const APART: u16 = 512;
+    /// The kinds it asks for.
+    const KINDS: u16 = Self::SUBSCRIBERS | Self::QUERYABLES | Self::TOKENS | Self::KEYEXPRS;
     /// One [`Self::ENDED`].
     const HELD_ON: Self = Self {
         asks: Self::ENDED,
@@ -4182,10 +4251,11 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     }
 
     /// Keep the CURRENT half of a group member's Interest, sent as `sender`, owed in a row of the
-    /// group's side for [`Self::answer_owed_members`] to hand, nothing kept of its FUTURE half: what a
-    /// group owes a member that takes nothing of it yet. One that asks what one kept of its id asks,
-    /// whichever member asked it, is kept as that one, as the group is answered by the id alone; one
-    /// that asks otherwise is kept beside it. An Interest that asks for nothing that stands
+    /// group's side for the next round of answers ([`Self::begin_members_round`]), nothing kept of its
+    /// FUTURE half. One that asks what one kept of its id asks, whichever member asked it, is kept as
+    /// that one, as the group is answered by the id alone, unless `beside` says otherwise; one that
+    /// asks otherwise is kept beside it. One whose answer is under way stands for none asked since: its
+    /// member may have lost what that answer told by then. An Interest that asks for nothing that stands
     /// (`crate::interest_build::asks_what_stands`), or whose key names nothing declared, is owed
     /// nothing.
     #[cfg(wz_owes_interest)]
@@ -4194,6 +4264,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         subs: &L,
         interest: &wz_codecs::interest::InterestView<'_>,
         sender: u64,
+        beside: OwedBeside,
         out: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) -> OwedAsk {
         let (table, keys) = self.parts();
@@ -4227,23 +4298,45 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
             key,
             by: AggregateBy::Current,
         };
-        interests.owe_member(keys, &asked, body.ke())
+        interests.owe_member(keys, &asked, body.ke(), sender, beside)
     }
 
-    /// Hand `each` every Interest of a member kept owed ([`Self::owe_member_interest`]), with whether
-    /// it asks for the key expressions. They stay owed until let go of
-    /// ([`Self::let_go_owed_members`]).
+    /// Begin a round of answers to every Interest of a member kept owed
+    /// ([`Self::owe_member_interest`]), of what stands now, the next entity to be numbered
+    /// `made_from`. What stands is told once, whichever of them it answers: a member hears an answer to
+    /// another's as one to its own, and each ends by its own id. One kept owed from here on is
+    /// of the next round, so its answer tells it all that stands, whatever this one told before it was
+    /// asked.
     #[cfg(wz_owes_interest)]
-    pub fn answer_owed_members(&mut self, each: &mut dyn FnMut(&LinkInterest<'_>, bool)) {
+    pub fn begin_members_round(&mut self, made_from: Option<crate::wire_id::EntityId>) {
         let (table, keys) = self.parts();
-        table.interests.answer_owed_members(keys, each);
+        table.interests.begin_members_round(keys, made_from);
     }
 
-    /// Let go of every Interest of a member kept owed, each answered.
+    /// Hand `each` the Interests of the round under way, the first kept first, until it says where its
+    /// answer to one stopped: how far they went, for [`Self::members_told`] once that is said.
     #[cfg(wz_owes_interest)]
-    pub fn let_go_owed_members(&mut self) {
+    pub fn answer_members(
+        &mut self,
+        each: &mut dyn FnMut(&OwedMember<'_>) -> Option<usize>,
+    ) -> MembersTold {
         let (table, keys) = self.parts();
-        table.interests.let_go_owed_members(keys);
+        table.interests.answer_members(keys, each)
+    }
+
+    /// The round under way went as far as `told` says, which [`Self::answer_members`] answered since
+    /// the last: whether any of it is left. Each Interest answered whole is let go of.
+    #[cfg(wz_owes_interest)]
+    pub fn members_told(&mut self, told: MembersTold) -> bool {
+        let (table, keys) = self.parts();
+        table.interests.members_told(keys, told)
+    }
+
+    /// Let go of the Interest `id` of the member `sender` kept owed, whose answer is not begun.
+    #[cfg(wz_owes_interest)]
+    pub fn let_go_owed_member(&mut self, sender: u64, id: u64) {
+        let (table, keys) = self.parts();
+        table.interests.let_go_owed_member(keys, sender, id);
     }
 
     /// The key of the peer's Interest `id`, whose answer is under way, where a row keeps it for that
@@ -5956,12 +6049,19 @@ impl<P: Storage> InterestSide<P> {
         read: &LinkInterest<'_>,
         made_from: Option<crate::wire_id::EntityId>,
     ) -> bool {
-        self.keep_owed(keys, read, OwedCurrent::of(read, made_from))
+        self.keep_owed(keys, read, OwedCurrent::of(read, made_from), 0)
     }
 
-    /// Keep `read`, a group member's Interest, owed (`TableViewMut::owe_member_interest`), which asks for
-    /// the key expressions where `keyexprs`.
-    fn owe_member(&mut self, keys: &P::Keys, read: &LinkInterest<'_>, keyexprs: bool) -> OwedAsk {
+    /// Keep `read`, an Interest of the group's member `sender`, owed
+    /// (`TableViewMut::owe_member_interest`), which asks for the key expressions where `keyexprs`.
+    fn owe_member(
+        &mut self,
+        keys: &P::Keys,
+        read: &LinkInterest<'_>,
+        keyexprs: bool,
+        sender: u64,
+        beside: OwedBeside,
+    ) -> OwedAsk {
         let mut owed = OwedCurrent::of(read, None);
         if keyexprs {
             owed.asks |= OwedCurrent::KEYEXPRS;
@@ -5969,40 +6069,112 @@ impl<P: Storage> InterestSide<P> {
         let stands = self.rows_ref(keys).into_rows().any(|row| {
             row.interest_id == read.id && row.owed.asks == owed.asks && row.keyed_as(read.key)
         });
-        if stands {
-            OwedAsk::Stood
-        } else if self.keep_owed(keys, read, owed) {
+        if stands && beside != OwedBeside::Each {
+            return OwedAsk::Stood;
+        }
+        match beside {
+            OwedBeside::Others => {}
+            OwedBeside::Each => owed.asks |= OwedCurrent::APART,
+            OwedBeside::OfOthers => self.let_go_owed_member(keys, sender, read.id),
+        }
+        if self.keep_owed(
+            keys,
+            read,
+            owed,
+            InboundSubInterest::<P>::member_word(sender, 0),
+        ) {
             OwedAsk::Kept
         } else {
             OwedAsk::NoRoom
         }
     }
 
-    /// `TableViewMut::answer_owed_members`.
-    fn answer_owed_members(&self, keys: &P::Keys, each: &mut dyn FnMut(&LinkInterest<'_>, bool)) {
-        let owed = |row: &InboundSubInterest<P>| row.owed.asks(OwedCurrent::OWES);
-        for row in self.rows_ref(keys).into_rows().filter(|row| owed(row)) {
-            let read = row.owed.read(row, AggregateBy::Current);
-            each(&read, row.owed.asks(OwedCurrent::KEYEXPRS));
+    /// `TableViewMut::begin_members_round`.
+    fn begin_members_round(&mut self, keys: &P::Keys, made_from: Option<crate::wire_id::EntityId>) {
+        let mut told = 0;
+        for row in Self::rows_mut(&mut self.rows, keys).iter_mut() {
+            if !row.owed.asks(OwedCurrent::OWES) {
+                continue;
+            }
+            row.owed = OwedCurrent {
+                made_from: made_from.and_then(core::num::NonZeroU32::new),
+                ..row.owed.under_way()
+            };
+            if row.keyed || row.owed.asks(OwedCurrent::PAST_BOUND) {
+                continue;
+            }
+            let kinds = row.owed.asks & OwedCurrent::KINDS;
+            if kinds & !told == 0 && !row.owed.asks(OwedCurrent::APART) {
+                row.owed.asks &= !OwedCurrent::KINDS;
+            }
+            told |= kinds;
         }
     }
 
-    /// `TableViewMut::let_go_owed_members`.
-    fn let_go_owed_members(&mut self, keys: &P::Keys) {
-        Self::rows_mut(&mut self.rows, keys).retain(|row| !row.owed.asks(OwedCurrent::OWES));
+    /// `TableViewMut::answer_members`.
+    fn answer_members(
+        &self,
+        keys: &P::Keys,
+        each: &mut dyn FnMut(&OwedMember<'_>) -> Option<usize>,
+    ) -> MembersTold {
+        let mut told = MembersTold::default();
+        let under_way = |row: &&InboundSubInterest<P>| row.owed.asks(OwedCurrent::UNDER_WAY);
+        for row in self.rows_ref(keys).into_rows().filter(under_way) {
+            let stopped = each(&OwedMember {
+                asked: row.owed.read(row, AggregateBy::Current),
+                keyexprs: row.owed.asks(OwedCurrent::KEYEXPRS),
+                made_from: row.owed.made_from.map(core::num::NonZeroU32::get),
+                place: row.place_of_member(),
+            });
+            if let Some(place) = stopped {
+                told.place = u32::try_from(place).unwrap_or(u32::MAX);
+                break;
+            }
+            told.whole = told.whole.saturating_add(1);
+        }
+        told
+    }
+
+    /// `TableViewMut::members_told`.
+    fn members_told(&mut self, keys: &P::Keys, told: MembersTold) -> bool {
+        let mut rows = Self::rows_mut(&mut self.rows, keys);
+        let mut whole = told.whole;
+        rows.retain(|row| {
+            let goes = whole != 0 && row.owed.asks(OwedCurrent::UNDER_WAY);
+            whole = whole.saturating_sub(usize::from(goes));
+            !goes
+        });
+        let next = (rows.iter_mut()).find(|row| row.owed.asks(OwedCurrent::UNDER_WAY));
+        let Some(next) = next else {
+            return false;
+        };
+        let asker = next.watermark & !u64::from(u32::MAX);
+        next.watermark = asker | u64::from(told.place);
+        true
+    }
+
+    /// `TableViewMut::let_go_owed_member`.
+    fn let_go_owed_member(&mut self, keys: &P::Keys, sender: u64, id: u64) {
+        Self::rows_mut(&mut self.rows, keys).retain(|row| !row.owes_member(sender, id));
     }
 
     /// Keep the key of `read`, whose answer is under way, until that ends, and count one no row
     /// could keep, which ends without the rest of its declarations.
     #[cold]
     fn keep_under_way(&mut self, keys: &P::Keys, read: &LinkInterest<'_>) {
-        if !self.keep_owed(keys, read, OwedCurrent::of(read, None).under_way()) {
+        if !self.keep_owed(keys, read, OwedCurrent::of(read, None).under_way(), 0) {
             self.refusals.owed_answers = self.refusals.owed_answers.saturating_add(1);
         }
     }
 
-    /// Keep `owed` of `read` in a row ([`Self::owe`]).
-    fn keep_owed(&mut self, keys: &P::Keys, read: &LinkInterest<'_>, owed: OwedCurrent) -> bool {
+    /// Keep `owed` of `read` in a row ([`Self::owe`]), with `word` of its asker where it is a member's.
+    fn keep_owed(
+        &mut self,
+        keys: &P::Keys,
+        read: &LinkInterest<'_>,
+        owed: OwedCurrent,
+        word: u64,
+    ) -> bool {
         if let Some(row) = Self::rows_mut(&mut self.rows, keys)
             .iter_mut()
             .find(|row| row.keeps_future() && row.interest_id == read.id && row.keyed_as(read.key))
@@ -6032,7 +6204,7 @@ impl<P: Storage> InterestSide<P> {
                     asks: RowAsks::SUBSCRIBERS,
                     aggregate_decl_id: 0,
                     keyed,
-                    watermark: 0,
+                    watermark: word,
                     announced: false,
                     owed,
                 })

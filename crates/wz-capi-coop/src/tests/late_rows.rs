@@ -746,9 +746,6 @@ fn what_a_member_keeps_of_its_group_is_committed_as_it_first_reaches_it() {
         };
         let turns = Turns::new(0x5eed_c0e9);
         let network = Arc::new(Network::default());
-        // The second writes more between two turns than the first's link queues: a stack that dropped
-        // what it has no room for would leave keys declared to nobody.
-        network.keeps.store(true, Ordering::SeqCst);
         let memory = AnyMemory::of(&GUARDED);
         let first = turns
             .open_over(
@@ -843,7 +840,12 @@ fn what_a_member_keeps_of_its_group_is_committed_as_it_first_reaches_it() {
                 turns.for_ms(10);
             }
         }
-        turns.for_ms(500);
+        // The first's stack dropped some of what the second wrote between two turns: it is told that again.
+        let others =
+            usize::from(cfg!(feature = "liveliness")) + usize::from(cfg!(feature = "queryable"));
+        turns.until("the first to keep every declaration", || {
+            held().aliases.used == keys.len() && held().declarations.used == most + others
+        });
         let (grown, fresh) = (committed(), freshly_committed());
         let (stride, _, kept) = slots;
         assert_eq!(
@@ -864,14 +866,6 @@ fn what_a_member_keeps_of_its_group_is_committed_as_it_first_reaches_it() {
             "the bytes counted down are those committed: {grown:?} asked"
         );
         assert!(held().interests.peak > 0, "CONTROL: a filter's Interest");
-        assert_eq!(held().aliases.used, keys.len(), "CONTROL: every key named");
-        let others =
-            usize::from(cfg!(feature = "liveliness")) + usize::from(cfg!(feature = "queryable"));
-        assert_eq!(
-            held().declarations.used,
-            most + others,
-            "CONTROL: every declaration kept"
-        );
         for key in keys {
             key.release(&*second);
         }

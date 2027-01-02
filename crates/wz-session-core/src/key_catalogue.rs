@@ -36,6 +36,7 @@
 
 use core::marker::PhantomData;
 use core::num::NonZeroU32;
+use core::ptr::NonNull;
 
 /// How many [`EntityKind`]s there are: the width of a key's row of the selection table.
 pub const KINDS: usize = 5;
@@ -329,10 +330,45 @@ impl TableError {
 pub struct KeyCatalogue<'a> {
     text: &'a str,
     ends: &'a [u32],
-    offsets: &'a [u32],
+    offsets: Offsets<'a>,
     members: &'a [EntityId],
     entities: &'a [EntityRow],
+    /// What answers the lookups of the table ([`Lookups`]), none for the table of no key, in which
+    /// every lookup finds nothing.
+    lookups: Option<&'static Lookups>,
 }
+
+/// The selection offsets of a table, held by where they start: a table of `keys` keys has
+/// `keys * KINDS + 1` of them, so their number is not kept, and the table of no key holds none.
+#[derive(Debug, Clone, Copy)]
+struct Offsets<'a> {
+    start: Option<NonNull<u32>>,
+    of: PhantomData<&'a [u32]>,
+}
+
+// SAFETY: the offsets are a shared borrow of `u32`s, which is both.
+unsafe impl Send for Offsets<'_> {}
+// SAFETY: as above.
+unsafe impl Sync for Offsets<'_> {}
+
+/// The lookups a closed gate and a router ask of a table, by pointer. [`KeyCatalogue::try_new`]
+/// alone names the searches of a table, so a program that states no key set refers to none of
+/// their bodies, whatever its `key-set` policy.
+#[derive(Debug)]
+struct Lookups {
+    find_exact: fn(&KeyCatalogue<'_>, &str) -> Option<KeyId>,
+    find_entity: fn(&KeyCatalogue<'_>, EntityKind, KeyId) -> Option<EntityId>,
+    key_of_message: fn(&KeyCatalogue<'_>, &str) -> Option<MessageKey>,
+    is_met_by: fn(&KeyCatalogue<'_>, &str) -> bool,
+}
+
+/// The lookups of a table a program states.
+const STATED: &Lookups = &Lookups {
+    find_exact: |table, text| table.search_key(text),
+    find_entity: |table, kind, key| table.search_entity(kind, key),
+    key_of_message: |table, text| table.search_message(text),
+    is_met_by: |table, declared| table.search_met(declared),
+};
 
 impl<'a> KeyCatalogue<'a> {
     /// The table over the generated arrays, or why they are not one.
@@ -343,15 +379,25 @@ impl<'a> KeyCatalogue<'a> {
         members: &'a [EntityId],
         entities: &'a [EntityRow],
     ) -> Result<Self, TableError> {
-        let table = Self {
+        let mut table = Self {
             text,
             ends,
-            offsets,
+            offsets: Offsets {
+                start: None,
+                of: PhantomData,
+            },
             members,
             entities,
+            lookups: Some(STATED),
         };
-        match table.check() {
-            Ok(()) => Ok(table),
+        match table.check(offsets) {
+            Ok(()) => {
+                // SAFETY: a slice's pointer is not null. The check above took as many offsets as
+                // [`Self::offsets`] reads back of the start.
+                table.offsets.start =
+                    Some(unsafe { NonNull::new_unchecked(offsets.as_ptr().cast_mut()) });
+                Ok(table)
+            }
             Err(error) => Err(error),
         }
     }
@@ -369,11 +415,27 @@ impl<'a> KeyCatalogue<'a> {
         let Self {
             text,
             ends,
-            offsets,
+            offsets: _,
             members,
             entities,
+            lookups: _,
         } = *self;
-        (text, ends, offsets, members, entities)
+        (text, ends, self.offsets(), members, entities)
+    }
+
+    /// The selection offsets, none for the table of no key.
+    const fn offsets(&self) -> &'a [u32] {
+        match self.offsets.start {
+            // SAFETY: [`Self::try_new`] set the start of offsets it took for this number of keys,
+            // borrowed for `'a`, and neither has changed since.
+            Some(start) => unsafe {
+                core::slice::from_raw_parts(
+                    start.as_ptr(),
+                    self.ends.len().saturating_mul(KINDS).saturating_add(1),
+                )
+            },
+            None => &[],
+        }
     }
 
     /// The table of no key, in which nothing is found. It holds no row of offsets either, which a
@@ -382,9 +444,13 @@ impl<'a> KeyCatalogue<'a> {
     pub const EMPTY: KeyCatalogue<'static> = KeyCatalogue {
         text: "",
         ends: &[],
-        offsets: &[],
+        offsets: Offsets {
+            start: None,
+            of: PhantomData,
+        },
         members: &[],
         entities: &[],
+        lookups: None,
     };
 
     /// How many keys the set has.
@@ -413,6 +479,11 @@ impl<'a> KeyCatalogue<'a> {
     /// The id of the key spelled exactly `text`: `None` when `text` is not a key of the set, which
     /// is the answer a closed image refuses on. Text is compared as it lies; nothing is split.
     pub fn find_exact(&self, text: &str) -> Option<KeyId> {
+        self.lookups.and_then(|by| (by.find_exact)(self, text))
+    }
+
+    /// [`Self::find_exact`] of a stated table.
+    fn search_key(&self, text: &str) -> Option<KeyId> {
         let target = text.as_bytes();
         let mut low = 0usize;
         let mut high = self.ends.len();
@@ -436,11 +507,16 @@ impl<'a> KeyCatalogue<'a> {
     /// `None` for a key the set does not admit. Every reader of a peer's message on a closed key set
     /// asks this one rule.
     pub fn key_of_message(&self, text: &str) -> Option<MessageKey> {
-        if let Some(key) = self.find_exact(text) {
+        self.lookups.and_then(|by| (by.key_of_message)(self, text))
+    }
+
+    /// [`Self::key_of_message`] of a stated table.
+    fn search_message(&self, text: &str) -> Option<MessageKey> {
+        if let Some(key) = self.search_key(text) {
             return Some(MessageKey::Stated(key));
         }
         let base = crate::advanced_key::base_of_derived_key(text)?;
-        self.find_exact(base).map(MessageKey::DerivedOf)
+        self.search_key(base).map(MessageKey::DerivedOf)
     }
 
     /// Whether an entity a peer declares on `declared` may reach this image: `declared` is a key a
@@ -449,8 +525,14 @@ impl<'a> KeyCatalogue<'a> {
     /// ([`crate::advanced_key::base_of_derived_pattern`]). Every reader of a peer's declaration on a
     /// closed key set asks this one rule.
     pub fn is_met_by(&self, declared: &str) -> bool {
+        self.lookups
+            .is_some_and(|by| (by.is_met_by)(self, declared))
+    }
+
+    /// [`Self::is_met_by`] of a stated table.
+    fn search_met(&self, declared: &str) -> bool {
         use crate::keyexpr_match::keyexpr_intersects_text;
-        if self.key_of_message(declared).is_some() {
+        if self.search_message(declared).is_some() {
             return true;
         }
         let part_of = crate::advanced_key::base_of_derived_pattern(declared);
@@ -479,6 +561,12 @@ impl<'a> KeyCatalogue<'a> {
     /// local declaration asks, where [`Self::selection`] answers the one a message asks. A binary
     /// search, since entities are ascending by kind and then key.
     pub fn find_entity(&self, kind: EntityKind, key: KeyId) -> Option<EntityId> {
+        self.lookups
+            .and_then(|by| (by.find_entity)(self, kind, key))
+    }
+
+    /// [`Self::find_entity`] of a stated table.
+    fn search_entity(&self, kind: EntityKind, key: KeyId) -> Option<EntityId> {
         let wanted = (kind.index(), key.index());
         let row = self
             .entities
@@ -498,7 +586,7 @@ impl<'a> KeyCatalogue<'a> {
     pub fn selection(&self, key: KeyId, kind: EntityKind) -> Selection<'a> {
         let members = self
             .cell(key, kind)
-            .and_then(|cell| match self.offsets.get(cell..) {
+            .and_then(|cell| match self.offsets().get(cell..) {
                 Some(&[from, to, ..]) => self.members.get(from as usize..to as usize),
                 _ => None,
             })
@@ -525,7 +613,7 @@ impl<'a> KeyCatalogue<'a> {
     }
 
     /// Every property of the module note, in the order [`TableError`] lists them.
-    const fn check(&self) -> Result<(), TableError> {
+    const fn check(&self, offsets: &[u32]) -> Result<(), TableError> {
         let keys = self.ends.len();
         if !numbers(keys) || !numbers(self.entities.len()) || !numbers(self.text.len()) {
             return Err(TableError::TooLarge);
@@ -536,7 +624,7 @@ impl<'a> KeyCatalogue<'a> {
         if let Err(error) = self.check_entities() {
             return Err(error);
         }
-        self.check_selections()
+        self.check_selections(offsets)
     }
 
     const fn check_keys(&self) -> Result<(), TableError> {
@@ -593,14 +681,14 @@ impl<'a> KeyCatalogue<'a> {
         Ok(())
     }
 
-    const fn check_selections(&self) -> Result<(), TableError> {
+    const fn check_selections(&self, offsets: &[u32]) -> Result<(), TableError> {
         let Some(cells) = self.ends.len().checked_mul(KINDS) else {
             return Err(TableError::Offsets);
         };
-        let [first, cell_ends @ ..] = self.offsets else {
+        let [first, cell_ends @ ..] = offsets else {
             return Err(TableError::Offsets);
         };
-        let [.., last] = self.offsets else {
+        let [.., last] = offsets else {
             return Err(TableError::Offsets);
         };
         if cell_ends.len() != cells || *first != 0 || *last as usize != self.members.len() {
@@ -1048,6 +1136,18 @@ pub(crate) mod tests {
         );
     }
 
+    /// The function table is paid for by the offsets' length, so a session that holds a table
+    /// by value holds what five slices take and no more. Turned red by a member added to it.
+    #[test]
+    fn a_table_takes_no_more_than_its_arrays_did() {
+        use core::mem::size_of;
+        assert_eq!(size_of::<KeyCatalogue<'static>>(), 5 * size_of::<&[u8]>());
+        assert_eq!(
+            size_of::<Option<KeyCatalogue<'static>>>(),
+            size_of::<KeyCatalogue<'static>>()
+        );
+    }
+
     #[test]
     fn an_empty_set_is_a_table() {
         let table = KeyCatalogue::try_new("", &[], &[0], &[], &[]).expect("empty table");
@@ -1057,9 +1157,12 @@ pub(crate) mod tests {
 
     /// The table of no key answers each question as the empty table over a row of offsets does:
     /// nothing found, no text, no entity and no selection of any kind. Turned red by a read of a
-    /// selection's offsets for a key the table does not hold.
+    /// selection's offsets for a key the table does not hold, or by an address in the constant,
+    /// which a library would have to relocate.
     #[test]
     fn nothing_is_found_in_the_table_of_no_key() {
+        assert!(KeyCatalogue::EMPTY.lookups.is_none());
+        assert!(KeyCatalogue::EMPTY.offsets.start.is_none());
         let key = KeyId::new(0);
         for table in [
             KeyCatalogue::EMPTY,
@@ -1069,6 +1172,10 @@ pub(crate) mod tests {
             assert_eq!(table.text(key), "");
             assert_eq!(table.find_exact(""), None);
             assert_eq!(table.entity(EntityId::new(0)), None);
+            for text in ["", "a", "**", "a/@adv/pub/2e/7/_"] {
+                assert_eq!(table.key_of_message(text), None, "{text}");
+                assert!(!table.is_met_by(text), "{text}");
+            }
             for kind in EntityKind::ALL {
                 assert_eq!(table.find_entity(kind, key), None);
                 assert_eq!(table.selection(key, kind).iter().count(), 0);

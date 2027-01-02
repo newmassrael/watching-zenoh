@@ -930,6 +930,9 @@ impl Group {
         let mut said: Vec<_> = read
             .rows
             .iter()
+            // One of no address holds no node: how many there are is the table's own affair, which makes
+            // them ahead or as a node takes one.
+            .filter(|row| row.src.is_some())
             .map(|row| {
                 let (at, whose) = at_and_node(row);
                 let node = whose.map(|node| &self.nodes[node]);
@@ -1058,6 +1061,38 @@ fn every() -> Vec<Does> {
     every
 }
 
+/// What `does` is whichever node, address and key it is of.
+fn sort_of(does: Does) -> Does {
+    match does {
+        Does::Opens { again, .. } => Does::Opens {
+            node: 0,
+            at: 0,
+            again,
+        },
+        Does::Joins(_) => Does::Joins(0),
+        Does::JoinsLate(_, ago) => Does::JoinsLate(0, ago),
+        Does::Answers(_) => Does::Answers(0),
+        Does::Ignores(_) => Does::Ignores(0),
+        Does::Says(..) => Does::Says(0, 0),
+        Does::Unsays(..) => Does::Unsays(0, 0),
+        Does::Goes(_) => Does::Goes(0),
+        Does::Loses(_) => Does::Loses(0),
+        Does::Lapse(node) => Does::Lapse(node.map(|_| 0)),
+        Does::Waits | Does::Mute | Does::CutTwice => does,
+    }
+}
+
+/// The states of what is known of a node that a way can come to. In `None` no row is of it, and
+/// `Awaited` is that of one met before the session's subscriber asked, which is there first here.
+const KNOWN: [State; 6] = [
+    State::Here,
+    State::Doubt,
+    State::Right,
+    State::ToAsk,
+    State::Waiting,
+    State::NoWay,
+];
+
 /// Walk every way of two nodes of `kind`. A way that goes wrong is walked again, and all of it told.
 fn walks_every_way(kind: Kind) {
     let every = every();
@@ -1070,8 +1105,11 @@ fn walks_every_way(kind: Kind) {
     };
     let mut seen: HashSet<u64> = HashSet::new();
     let mut ways: Vec<Vec<Does>> = vec![Vec::new()];
-    let mut walks = 0;
+    let mut known: HashSet<State> = HashSet::new();
+    // What led where no way was before, of the last event of the longest ways.
+    let mut leads = Vec::new();
     for _ in 0..DEPTH {
+        leads.clear();
         let mut longer = Vec::new();
         for way in &ways {
             let group = walked(way);
@@ -1079,11 +1117,16 @@ fn walks_every_way(kind: Kind) {
             let can: Vec<Does> = can.collect();
             SessionDrive::close(&*group.session);
             for does in can {
-                walks += 1;
                 let mut group = walked(way);
                 let way: Vec<Does> = way.iter().copied().chain([does]).collect();
                 let went = group.does(does).and_then(|()| {
+                    let rows = group.session.group_read().rows;
+                    let rows = rows.iter().filter(|row| row.src.is_some());
+                    known.extend(
+                        rows.flat_map(|row| KNOWN.into_iter().filter(|known| row.is_in(*known))),
+                    );
                     if seen.insert(group.print()) {
+                        leads.push(sort_of(does));
                         longer.push(way.clone());
                         group.settles()
                     } else {
@@ -1102,7 +1145,15 @@ fn walks_every_way(kind: Kind) {
         }
         ways = longer;
     }
-    assert!(walks > 10_000, "the ways fork: {walks}");
+    // How many ways there are is for the form to say, as by the rows its table keeps of who left. That
+    // the scene does what it says is that each event leads on to the end, and what is known of a node
+    // comes to be all it can.
+    for does in every {
+        assert!(leads.contains(&sort_of(does)), "{does:?} leads nowhere");
+    }
+    for state in KNOWN {
+        assert!(known.contains(&state), "no node is ever in {state:?}");
+    }
 }
 
 /// Of two nodes that say all they hold as they open again, and as they are asked for what a lost

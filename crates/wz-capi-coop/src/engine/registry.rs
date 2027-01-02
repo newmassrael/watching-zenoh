@@ -4302,7 +4302,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// declaration of neither is answered with nothing, as the session core's planes drop one, and
     /// a key past the bound with the `DeclareFinal` alone, as no row's key is longer. A face the
     /// face table no longer holds answers nothing, and `answer` is not called.
-    #[cfg(feature = "group")]
+    #[cfg(all(feature = "group", not(feature = "interest-answer")))]
     pub(super) fn member_ask(
         &mut self,
         face: HeldFace,
@@ -4360,15 +4360,28 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         answer(tables, &asked);
     }
 
+    /// The row of the group whose face is `face`, whose side keeps owed what its members asked, and the
+    /// session's tables an answer reads: `None` where the face table holds the face no longer.
+    #[cfg(all(feature = "group", feature = "interest-answer"))]
+    fn member_asks(&mut self, face: HeldFace) -> Option<(&super::CoopTables<Abi>, &mut FaceRow)> {
+        let looked = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut self.state.delivery.counts,
+            &mut self.state.faces,
+            face,
+        );
+        Some((&self.state.app.tables, looked?))
+    }
+
     /// Keep what the Interest `record` asks for of what stands, a member's of the group whose face is `face`,
-    /// owed in the rows of the group's side (`TableViewMut::owe_member_interest`): what
-    /// [`Self::member_ask`] would answer, for [`Self::answer_owed_members`] to answer once the member
-    /// heard a JOIN.
+    /// owed `beside` the others in the rows of the group's side (`TableViewMut::owe_member_interest`), for
+    /// the next round of answers ([`Self::begin_members_round`]).
     #[cfg(all(feature = "group", feature = "interest-answer"))]
     pub(super) fn owe_member_ask(
         &mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+        beside: wz_session_core::pubsub::OwedBeside,
     ) -> wz_session_core::pubsub::OwedAsk {
         use wz_session_core::wireexpr_resolve::ComposeRoom;
         let looked = face_set(
@@ -4385,66 +4398,82 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             &app.tables,
             interest,
             record.sender(),
+            beside,
             app.room.buffer(&mut Default::default()),
         )
     }
 
-    /// Let go of the Interests [`Self::answer_owed_members`] answered.
+    /// Let go of the Interest `id` of the member `sender` of the group whose face is `face`, where it is
+    /// kept owed and its answer is not begun.
     #[cfg(all(feature = "group", feature = "interest-answer"))]
-    pub(super) fn let_go_owed_members(&mut self, face: HeldFace) {
-        let looked = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut self.state.delivery.counts,
-            &mut self.state.faces,
-            face,
-        );
-        if let Some(set) = looked {
-            set.peer.subscribers_mut().let_go_owed_members();
+    pub(super) fn let_go_member_ask(&mut self, face: HeldFace, sender: u64, id: u64) {
+        if let Some((_, set)) = self.member_asks(face) {
+            set.peer.subscribers_mut().let_go_owed_member(sender, id);
         }
     }
 
-    /// Answer through `answer`, as [`Self::member_ask`] does, every Interest kept owed to a member of
-    /// the group whose face is `face` ([`Self::owe_member_ask`]), which stays kept
-    /// ([`Self::let_go_owed_members`]).
+    /// Begin a round of answers to all the members of the group whose face is `face` are owed an answer
+    /// to by now (`TableViewMut::begin_members_round`).
     #[cfg(all(feature = "group", feature = "interest-answer"))]
-    pub(super) fn answer_owed_members(
+    pub(super) fn begin_members_round(&mut self, face: HeldFace) {
+        if let Some((tables, set)) = self.member_asks(face) {
+            set.peer
+                .subscribers_mut()
+                .begin_members_round(tables.next_entity_id());
+        }
+    }
+
+    /// Answer the round under way of the group whose face is `face` through `answer`, which goes on with
+    /// each ask from where it stopped and says where it stops again: how far it went, which is
+    /// [`Self::members_told`]'s to keep once what was said left.
+    #[cfg(all(feature = "group", feature = "interest-answer"))]
+    pub(super) fn answer_members(
         &mut self,
         face: HeldFace,
-        answer: &mut dyn FnMut(&super::CoopTables<Abi>, &super::replay::MemberAsk<'_>),
-    ) {
+        answer: &mut dyn FnMut(
+            &super::CoopTables<Abi>,
+            &super::replay::MemberAsk<'_>,
+            &mut super::replay::AnswerProgress,
+        ) -> bool,
+    ) -> wz_session_core::pubsub::MembersTold {
         use wz_session_core::pubsub::LinkKey;
-        let looked = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut self.state.delivery.counts,
-            &mut self.state.faces,
-            face,
-        );
-        let Some(set) = looked else {
-            return;
+        let Some((tables, set)) = self.member_asks(face) else {
+            return Default::default();
         };
-        let tables = &self.state.app.tables;
-        set.peer
-            .subscribers_mut()
-            .answer_owed_members(&mut |read, keyexprs| {
-                let asked = super::replay::MemberAsk {
-                    id: read.id,
-                    keyexprs,
-                    subscribers: read.subscribers,
-                    queryables: read.queryables,
-                    tokens: read.tokens,
-                    key: match read.key {
-                        LinkKey::Key(key) => Some(key),
-                        LinkKey::Every | LinkKey::PastBound => None,
-                    },
-                };
-                let past = matches!(read.key, LinkKey::PastBound);
-                let asked = if past {
-                    asked.reaching_nothing()
-                } else {
-                    asked
-                };
-                answer(tables, &asked);
-            });
+        set.peer.subscribers_mut().answer_members(&mut |owed| {
+            let read = &owed.asked;
+            let asked = super::replay::MemberAsk {
+                id: read.id,
+                keyexprs: owed.keyexprs,
+                subscribers: read.subscribers,
+                queryables: read.queryables,
+                tokens: read.tokens,
+                key: match read.key {
+                    LinkKey::Key(key) => Some(key),
+                    LinkKey::Every | LinkKey::PastBound => None,
+                },
+            };
+            let past = matches!(read.key, LinkKey::PastBound);
+            let asked = if past {
+                asked.reaching_nothing()
+            } else {
+                asked
+            };
+            let mut progress = super::replay::AnswerProgress::stopped(owed.made_from, owed.place);
+            (!answer(tables, &asked, &mut progress)).then(|| progress.stopped_at())
+        })
+    }
+
+    /// What [`Self::answer_members`] answered last went as far as `told` says: whether any of the round is
+    /// left.
+    #[cfg(all(feature = "group", feature = "interest-answer"))]
+    pub(super) fn members_told(
+        &mut self,
+        face: HeldFace,
+        told: wz_session_core::pubsub::MembersTold,
+    ) -> bool {
+        self.member_asks(face)
+            .is_some_and(|(_, set)| set.peer.subscribers_mut().members_told(told))
     }
 
     /// Admit `reply`, a token alive, to the row of the snapshot `get` names on its leg at the place of
