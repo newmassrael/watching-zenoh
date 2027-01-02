@@ -2049,11 +2049,22 @@ pub unsafe extern "C" fn zext_replay_publisher_put(
             return Z_EINVAL;
         }
         let frame = bytes_arg(frame, len);
-        let sent = match locked(&shared.cache).as_mut() {
-            Some(cache) => cache.send(instance, time_ms, frame, kind, |as_of| {
-                shared.reaches(as_of)
-            }),
-            None => return Z_ERR_NULL,
+        // To how many links a frame held for every link would go is the session's to say, which is asked
+        // with the cache let go of, and again where an answer began meanwhile.
+        let mut asked: Option<(u32, u32)> = None;
+        let sent = loop {
+            let as_of = match locked(&shared.cache).as_mut() {
+                Some(cache) => {
+                    let as_of = cache.numbered();
+                    if !cache.holds_for_all() || asked.is_some_and(|(of, _)| of == as_of) {
+                        let links = asked.map_or(0, |(_, links)| links);
+                        break cache.send(instance, time_ms, frame, kind, |_| links);
+                    }
+                    as_of
+                }
+                None => return Z_ERR_NULL,
+            };
+            asked = Some((as_of, shared.reaches(as_of)));
         };
         let sent = match sent {
             Ok(sent) => sent,
