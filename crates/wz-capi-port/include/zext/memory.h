@@ -1120,7 +1120,9 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * sequenced source is waited for as long as its samples come, each new one
  * beginning that time anew; where none comes for ten times query_timeout_ms
  * while the query goes on, for the answers of other publishers say, its live
- * samples are delivered first too. The time is looked at as an answer comes, and
+ * samples are delivered first too. Either ten times is no less than that, and at
+ * the most a quarter of query_timeout_ms more, as the library tells the time in
+ * parts of it. The time is looked at as an answer comes, and
  * what is held of the publisher is then delivered in order, a hole told. What is
  * late of the history is not delivered: a sequenced source's is told to the miss
  * listeners, any other is counted (zext_advanced_subscriber_get_losses), and a
