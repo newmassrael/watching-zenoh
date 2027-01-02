@@ -9428,7 +9428,8 @@ impl LinkSources<'_> {
         // is let go of where it lies.
         #[cfg(feature = "link-dtls")]
         {
-            let dtls = crate::coop_host::dtls(self.tls, clock).map_err(|refused| {
+            let calls = self.carried.dtls;
+            let dtls = crate::coop_host::dtls(self.tls, clock, calls).map_err(|refused| {
                 // SAFETY: written whole above, reached by nothing else, and read by nothing after.
                 unsafe { (*core::ptr::addr_of_mut!((*at).tls)).assume_init_drop() };
                 material_refused(refused.is_out_of_memory(), refused)

@@ -194,6 +194,8 @@ pub struct zext_behaviour_t {
 const fn carry_of(number: usize) -> Carry {
     match number {
         PRE_SHARED_KEYS => carried::pre_shared_keys,
+        DIAL_DTLS => carried::dial_dtls,
+        LISTEN_DTLS => carried::listen_dtls,
         _ => carried::nothing,
     }
 }
@@ -1184,11 +1186,29 @@ mod tests {
         // SAFETY: arrays of behaviours this test made, each of its own length.
         let stated = |without| unsafe {
             let named_by = all_but(without);
-            named(named_by.as_ptr(), named_by.len())
-                .map(|(_, carried)| carried.pre_shared_keys.is_some())
+            named(named_by.as_ptr(), named_by.len()).map(|(_, carried)| {
+                (
+                    carried.pre_shared_keys.is_some(),
+                    #[cfg(feature = "link-dtls")]
+                    carried.dtls.stated(),
+                )
+            })
         };
-        assert_eq!(stated(None), Ok(true));
-        assert_eq!(stated(Some(PRE_SHARED_KEYS)), Ok(false));
+        #[cfg(not(feature = "link-dtls"))]
+        {
+            assert_eq!(stated(None), Ok((true,)));
+            assert_eq!(stated(Some(PRE_SHARED_KEYS)), Ok((false,)));
+        }
+        #[cfg(feature = "link-dtls")]
+        {
+            assert_eq!(stated(None), Ok((true, (true, true))));
+            assert_eq!(stated(Some(PRE_SHARED_KEYS)), Ok((false, (true, true))));
+            assert_eq!(stated(Some(DIAL_DTLS)), Ok((true, (false, true))));
+            #[cfg(feature = "peer")]
+            assert_eq!(stated(Some(LISTEN_DTLS)), Ok((true, (true, false))));
+            assert_eq!(Carried::every().dtls.stated(), (true, true));
+            assert_eq!(Carried::default().dtls.stated(), (false, false));
+        }
         assert!(Carried::every().pre_shared_keys.is_some());
         assert!(Carried::default().pre_shared_keys.is_none());
     }

@@ -26,7 +26,7 @@ use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, SeededEntropy, SetClock, Sim, SimTcpDial, SimUdpSocket, SESSION_HOST};
 use super::{client_config, config_zid};
-use crate::tls::dtls::{with_dtls, DtlsSockets, HostDtls, WithDtls};
+use crate::tls::dtls::{with_dtls, DtlsCalls, DtlsSockets, HostDtls, WithDtls};
 use crate::tls::{own_keys, HostTls, HostTlsError, MbedTls};
 use crate::{ComposedLinks, CoopConfig, EngineHold, OpenError, Session};
 
@@ -109,7 +109,7 @@ fn open_under(
     };
     let streams = HostTls::from_session(SimTcpDial::on(host), &tls, 10_000, &sim.clock())
         .unwrap_or_else(|_| panic!("the session's tls/ keys"));
-    let datagrams = HostDtls::from_session((), host, &tls, sim.clock())
+    let datagrams = HostDtls::from_session((), host, &tls, sim.clock(), DtlsCalls::every())
         .unwrap_or_else(|_| panic!("the session's dtls/ keys"));
     let links = IpLinks::new(host, SimTcpDial::on(host))
         .counted_by::<crate::LinkCount>()
@@ -658,8 +658,14 @@ fn flight_sent_again_after(seed: u64, linked: bool) -> u64 {
         }],
         ..SessionTls::default()
     };
-    let dialler = HostDtls::<SimUdpSocket, SetClock>::from_session((), SILENT, &tls, sim.clock())
-        .unwrap_or_else(|_| panic!("the silent peer's key"));
+    let dialler = HostDtls::<SimUdpSocket, SetClock>::from_session(
+        (),
+        SILENT,
+        &tls,
+        sim.clock(),
+        DtlsCalls::every(),
+    )
+    .unwrap_or_else(|_| panic!("the silent peer's key"));
     // The entries of the listener's wait lie as reads at rest leave them.
     for _ in 0..4 {
         let _ = SessionDrive::read(&*listener, false);

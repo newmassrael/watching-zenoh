@@ -17,6 +17,25 @@ pub(crate) struct Carried {
     /// no key exchange hands none whatever states it.
     #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
     pub(crate) pre_shared_keys: wz_capi_coop::tls::PreSharedKeys<wz_capi_coop::tls::DefaultChannel>,
+    /// What makes a `dtls/` link's sessions and ports (`dial-dtls`, `listen-dtls`).
+    #[cfg(feature = "link-dtls")]
+    pub(crate) dtls: crate::coop_host::DtlsCalls<crate::session::SessionClockOf>,
+}
+
+/// State the dial of a `dtls/` endpoint.
+pub(crate) fn dial_dtls(carried: &mut Carried) {
+    #[cfg(feature = "link-dtls")]
+    carried.dtls.state_dial();
+    #[cfg(not(feature = "link-dtls"))]
+    let _ = carried;
+}
+
+/// State the listener of a `dtls/` endpoint.
+pub(crate) fn listen_dtls(carried: &mut Carried) {
+    #[cfg(feature = "link-dtls")]
+    carried.dtls.state_listen();
+    #[cfg(not(feature = "link-dtls"))]
+    let _ = carried;
 }
 
 /// The statement of one behaviour: its pointer written into a [`Carried`].
@@ -43,6 +62,8 @@ impl Carried {
     pub(crate) fn every() -> Self {
         let mut carried = Self::default();
         pre_shared_keys(&mut carried);
+        dial_dtls(&mut carried);
+        listen_dtls(&mut carried);
         carried
     }
 }
