@@ -1368,7 +1368,8 @@ struct PeerSlot<W: MemberRow> {
     /// before the JOIN-advertised `next_sn` (§3.2 `init_rx_seq`) and moved by each admitted
     /// frame, the patch level its chains are read under, and when it was last heard against the
     /// lease its JOIN advertised (zenoh-pico `entry->_lease = msg->_lease`,
-    /// `vendor/zenoh-pico/src/transport/multicast/rx.c`:393, 456). Holds a peer iff `src.is_some()`, and all of this as it was heard last
+    /// `vendor/zenoh-pico/src/transport/multicast/rx.c` @
+    /// `_z_conduit_sn_list_decrement(entry->_sn_res, &entry->_sn_rx_sns);`). Holds a peer iff `src.is_some()`, and all of this as it was heard last
     /// where the member stands there no more.
     ///
     /// Beside them lies what the table notes of the member ([`MemberNotes`]).
@@ -1511,7 +1512,8 @@ impl<W: MemberRow> PeerSlot<W> {
     /// The gates seeded from `baseline` and the pairs its JOIN states, going back as `begins` has it: each
     /// at one before the number stated, so the frame of exactly that number passes the half-window gate
     /// (§3.2 `init_rx_seq`), as zenoh-pico does at a member's admission and at each JOIN of its
-    /// (`vendor/zenoh-pico/src/transport/multicast/rx.c`:388-394, 453-456).
+    /// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+    /// `_z_conduit_sn_list_decrement(entry->_sn_res, &entry->_sn_rx_sns);`).
     fn reseed(
         &self,
         mask: sn::Sn,
