@@ -11680,6 +11680,19 @@ mod woken {
             SessionDrive::read(&*member, false).expect("the session is open");
             stack.sent.lock().unwrap().len() >= opening
         });
+        // CONTROL: no due ends the read this test times, so only the datagram can.
+        #[cfg(any(
+            feature = "multicast-send-hold",
+            all(feature = "app-transport", feature = "liveliness")
+        ))]
+        {
+            let due_us = member.group_row_due_us().expect("the group's row");
+            let left_us = due_us.saturating_sub(host::Clock.now_us());
+            assert!(
+                left_us > 60_000_000,
+                "CONTROL: nothing is due within a minute, but something is {left_us} us on"
+            );
+        }
         let waits_before = member.takes.polls.load(Ordering::SeqCst);
         let reading = {
             let member = member.clone();
