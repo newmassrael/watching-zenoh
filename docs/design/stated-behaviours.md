@@ -39,6 +39,8 @@ with a port's reads the accepting handshake and the C setup of a key; the placin
 link; the port the host's stack listens with over a `dtls/` socket, and the listener that
 dispatches to it by name. A session holds every socket behind a rank its place dispatches on
 (`erased_socket`), so a socket type the place names is linked whether or not one is ever made.
-Unlinking them takes the calls moved up to the link stack, the listener behind its trait object,
-and one socket type for the `dtls/` rows that calls through a table of its own: one indirect
-call a datagram on a `dtls/` link, whose cost is to be measured. Not built.
+Unlinking them is not built, and this replacement closes without it. A socket type would have to
+call through a table: every program that names nothing would grow by that table, and every
+datagram on a `dtls/` link would pay an indirect call it does not pay now. No image of the gate
+takes the named open, so nothing measured would get smaller in return. It is to be taken up only
+in a form that adds no byte to those programs and no cost to a datagram.
