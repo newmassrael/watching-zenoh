@@ -1553,6 +1553,9 @@ pub(crate) struct ConfigState {
     /// (`crate::behaviours`): none unless an open that names its behaviours judged the config.
     #[cfg(feature = "open-named")]
     pub(crate) unnamed: u32,
+    /// What carries out the behaviours of the open this config is handed to (`crate::carried`):
+    /// none until a door states it.
+    pub(crate) carried: crate::carried::Carried,
     pub(crate) entries: ConfigEntries,
 }
 
@@ -1567,6 +1570,33 @@ const WZ_KEYS: [(u8, &str, bool); 1] = [(
 )];
 
 impl ConfigState {
+    /// The config the moved `config` holds; none for a null one or one that holds nothing.
+    ///
+    /// # Safety
+    /// `config` is null or a live moved config nothing else reaches while the answer is held.
+    pub(crate) unsafe fn moved_mut<'a>(
+        config: *mut crate::abi::z_moved_config_t,
+    ) -> Option<&'a mut ConfigState> {
+        // SAFETY: the caller's; a config's handle is a `ConfigState` or null.
+        unsafe {
+            config
+                .as_ref()
+                .and_then(|config| (config._this.handle as *mut ConfigState).as_mut())
+        }
+    }
+
+    /// State every behaviour into `config`, as an open that does not name them does. A null
+    /// config, or one that holds nothing, is the open's to refuse.
+    ///
+    /// # Safety
+    /// `config` is null or a live moved config.
+    pub(crate) unsafe fn state_every(config: *mut crate::abi::z_moved_config_t) {
+        // SAFETY: the caller's.
+        if let Some(cfg) = unsafe { Self::moved_mut(config) } {
+            cfg.carried = crate::carried::Carried::every();
+        }
+    }
+
     /// The name of the first of wz's own keys ([`WZ_KEYS`]) the config holds and this library does
     /// not read.
     pub(crate) fn unread_key(&self) -> Option<&'static str> {
@@ -1613,6 +1643,7 @@ impl ConfigState {
             made_of_null: _,
             #[cfg(feature = "open-named")]
                 unnamed: _,
+            carried: _,
             entries: _,
         } = self;
         let asks = policies.document_asks_at_open(transport.is_some());
@@ -1791,6 +1822,7 @@ impl ConfigState {
             made_of_null,
             #[cfg(feature = "open-named")]
             unnamed,
+            carried,
         } = from;
         // The heap's refusals are answered before a slot is taken.
         let policies = policies.try_copy()?;
@@ -1810,6 +1842,7 @@ impl ConfigState {
                 addr_of_mut!((*at).made_of_null).write(*made_of_null);
                 #[cfg(feature = "open-named")]
                 addr_of_mut!((*at).unnamed).write(*unnamed);
+                addr_of_mut!((*at).carried).write(*carried);
                 entries.write_copy(addr_of_mut!((*at).entries));
                 addr_of_mut!((*at).policies).write(policies);
                 #[cfg(feature = "app-transport")]
@@ -1876,6 +1909,7 @@ impl ConfigState {
         addr_of_mut!((*at).made_of_null).write(false);
         #[cfg(feature = "open-named")]
         addr_of_mut!((*at).unnamed).write(0);
+        addr_of_mut!((*at).carried).write(Default::default());
     }
 }
 

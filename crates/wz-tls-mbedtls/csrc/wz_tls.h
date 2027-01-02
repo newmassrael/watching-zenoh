@@ -183,6 +183,8 @@ struct wz_tls_server_name {
 
 #if defined(WZ_TLS_PSK)
 /** A pre-shared key and the identity a client names it by, `key_len` and `identity_len` bytes. */
+struct wz_tls_opening;
+
 struct wz_tls_psk {
 	const unsigned char *key;
 	size_t key_len;
@@ -194,7 +196,13 @@ struct wz_tls_psk {
 	 * it whatever either states here (RFC 8446 section 4.1.3). 0 runs TLS 1.3 alone. */
 	int tls12;
 #endif
+	/** What configures a session of this key, `wz_tls_conf_psk`, stated by what makes the key:
+	 * a program that makes no key refers to none of it. */
+	int (*configure)(struct wz_tls_session *s, const struct wz_tls_opening *how, int endpoint);
 };
+
+/** The configuration of a session that proves the key `how` names (`struct wz_tls_psk`). */
+int wz_tls_conf_psk(struct wz_tls_session *s, const struct wz_tls_opening *how, int endpoint);
 #endif
 
 #if defined(WZ_TLS_DTLS)

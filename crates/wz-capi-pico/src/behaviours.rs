@@ -9,9 +9,10 @@
 //! for by what the open would run, judged here, or by a call on the session, which that call
 //! refuses ([`withheld`]).
 //!
-//! This is the refusal alone. Each behaviour is answered by a function of its own and holds nothing
-//! but its number, so no table here refers to code; the code of a behaviour left unnamed is linked
-//! all the same, as the open behind this door is `zext_open`.
+//! Each behaviour is answered by a function of its own, which holds its number and the statement
+//! of what carries it out (`crate::carried`). The open behind this door states the named ones
+//! alone, so a program that never names a behaviour whose bodies lie behind a pointer links none
+//! of them; the bodies of a behaviour with no pointer are linked all the same.
 
 use core::ffi::CStr;
 
@@ -20,10 +21,11 @@ use wz_session_core::group_locator::UdpLink;
 use wz_session_core::policy::{GroupKeyForm, KeySet, KeyWireForm, SessionPolicy};
 
 use crate::abi::z_moved_config_t;
+use crate::carried::{self, Carried, Carry};
 use crate::config::{
     ConfigState, MULTICAST_SCOUTING_KEY, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
 };
-use crate::open_declared::{forgo_open, zext_open, zext_open_options_t};
+use crate::open_declared::{forgo_open, zext_open_options_t, zext_open_stated};
 #[cfg(any(
     feature = "transfer-sender",
     feature = "segment-sender",
@@ -183,6 +185,17 @@ const BUILT: u32 = {
 #[repr(C)]
 pub struct zext_behaviour_t {
     number: usize,
+    /// What naming it states into the open's config.
+    carry: Carry,
+}
+
+/// What naming the behaviour `number` states into the open's config: the pointer to what carries
+/// it out, or nothing for one with no body behind a pointer.
+const fn carry_of(number: usize) -> Carry {
+    match number {
+        PRE_SHARED_KEYS => carried::pre_shared_keys,
+        _ => carried::nothing,
+    }
 }
 
 /// One function for each behaviour, declared where the build carries it.
@@ -192,7 +205,10 @@ macro_rules! behaviour {
         $(#[$gate])*
         #[no_mangle]
         pub extern "C" fn $function() -> *const zext_behaviour_t {
-            static NAMED: zext_behaviour_t = zext_behaviour_t { number: $number };
+            static NAMED: zext_behaviour_t = zext_behaviour_t {
+                number: $number,
+                carry: carry_of($number),
+            };
             &NAMED
         }
     };
@@ -592,21 +608,25 @@ fn asked_by(cfg: &ConfigState, options: Option<&z_open_options_t>) -> Asked {
     asked
 }
 
-/// The set of the `count` behaviours at `behaviours`.
+/// The set of the `count` behaviours at `behaviours`, and what they state.
 ///
 /// # Safety
 /// `behaviours` is null or `count` pointers, each null or one a function of this library answered.
-unsafe fn named(behaviours: *const *const zext_behaviour_t, count: usize) -> Result<u32, ZResult> {
+unsafe fn named(
+    behaviours: *const *const zext_behaviour_t,
+    count: usize,
+) -> Result<(u32, Carried), ZResult> {
+    let mut named = (0, Carried::default());
     if count == 0 {
-        return Ok(0);
+        return Ok(named);
     }
     if behaviours.is_null() {
         return Err(Z_ERR_NULL);
     }
-    let mut named = 0;
     for at in 0..count {
         let behaviour = behaviours.add(at).read().as_ref().ok_or(Z_EINVAL)?;
-        named |= 1 << behaviour.number;
+        named.0 |= 1 << behaviour.number;
+        (behaviour.carry)(&mut named.1);
     }
     Ok(named)
 }
@@ -631,16 +651,14 @@ unsafe fn judged(
     if let Some(refused) = &refused {
         refused.put(&zext_open_refused_t::of(None));
     }
-    let named = named(behaviours, count)?;
+    let (named, carried) = named(behaviours, count)?;
     // A null config, or one that holds nothing, is the open's to refuse.
-    let Some(cfg) = config
-        .as_ref()
-        .and_then(|config| (config._this.handle as *mut ConfigState).as_mut())
-    else {
+    let Some(cfg) = ConfigState::moved_mut(config) else {
         return Ok(());
     };
     let Some((name, by)) = asked_by(cfg, options.as_ref()).unnamed(named) else {
         cfg.unnamed = !named;
+        cfg.carried = carried;
         return Ok(());
     };
     if let Some(refused) = &refused {
@@ -688,7 +706,7 @@ pub unsafe extern "C" fn zext_open_named(
     if judgment != Z_OK {
         return judgment;
     }
-    zext_open(session, config, options, ext)
+    zext_open_stated(session, config, options, ext)
 }
 
 /// `zext_open_from` with the behaviours of [`zext_open_named`]: the table is stated into a config,
@@ -728,7 +746,7 @@ pub unsafe extern "C" fn zext_open_from_named(
             .and(Err(code)),
         };
         match judged {
-            Ok(()) => crate::ffi::step(|| zext_open(session, config, options, ext)),
+            Ok(()) => crate::ffi::step(|| zext_open_stated(session, config, options, ext)),
             Err(code) => {
                 forgo_open(session, config, ext);
                 code
@@ -744,6 +762,7 @@ mod tests {
     use crate::config::{
         z_config_default, z_config_loan_mut, z_config_move, zp_config_insert, Z_CONFIG_MODE_KEY,
     };
+    use crate::open_declared::zext_open;
     use std::ffi::CString;
 
     fn config(entries: &[(u8, &str)]) -> z_owned_config_t {
@@ -1134,7 +1153,10 @@ mod tests {
         EVERY
             .get_or_init(|| {
                 (0..COUNT)
-                    .map(|number| zext_behaviour_t { number })
+                    .map(|number| zext_behaviour_t {
+                        number,
+                        carry: carry_of(number),
+                    })
                     .collect()
             })
             .iter()
@@ -1153,6 +1175,24 @@ mod tests {
         asked
     }
 
+    /// Naming the pre-shared keys states what makes them and leaving them out states none, while an
+    /// open that names nothing states what naming every behaviour does. Turned red by a behaviour
+    /// whose statement is missing from [`carry_of`] or from [`Carried::every`].
+    #[cfg(feature = "link-tls-psk")]
+    #[test]
+    fn what_a_named_behaviour_states_is_what_an_open_without_names_states() {
+        // SAFETY: arrays of behaviours this test made, each of its own length.
+        let stated = |without| unsafe {
+            let named_by = all_but(without);
+            named(named_by.as_ptr(), named_by.len())
+                .map(|(_, carried)| carried.pre_shared_keys.is_some())
+        };
+        assert_eq!(stated(None), Ok(true));
+        assert_eq!(stated(Some(PRE_SHARED_KEYS)), Ok(false));
+        assert!(Carried::every().pre_shared_keys.is_some());
+        assert!(Carried::default().pre_shared_keys.is_none());
+    }
+
     /// A config field added to the state is read for what it asks, or left out on purpose here:
     /// this names every field, so one more does not compile. The endpoints and the role lie in
     /// `entries`, the policies and a document's tables in `policies`.
@@ -1161,6 +1201,8 @@ mod tests {
         let ConfigState {
             // Asked for: endpoints, the mode and the scouting flags.
             entries: _,
+            // Stated by the door, not asked for: what carries out the named behaviours.
+            carried: _,
             // Asked for: the policies in force and what a document states.
             policies: _,
             // Asked for: "program-transport".
