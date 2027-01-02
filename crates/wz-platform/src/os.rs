@@ -962,7 +962,7 @@ mod sys {
 mod tests {
     use super::*;
     #[cfg(not(feature = "one-thread"))]
-    use wz_host_sync::model::check;
+    use wz_host_sync::model::{check, scope};
     use wz_host_sync::model::{now_ns, simulate};
 
     /// A build with `std` names a thread as one without it does, by the system's number of it,
@@ -1079,37 +1079,37 @@ mod tests {
         unsafe { place.assume_init_drop() };
     }
 
-    /// A held mutex is not given within a time that runs out first, and is once its holder lets it go
-    /// inside one: turned red by a take that tries once, where the kernel names none with a time.
+    /// A held mutex is not given within a time that runs out first, all of which is waited, and is once
+    /// its holder lets it go inside one: under every schedule of the two threads, on the checker's clock.
+    /// Turned red by a take that tries once, or that waits for another time than it was handed.
+    // A build of one thread has no holder to wait for.
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_held_mutex_is_taken_within_a_time_once_it_is_let_go() {
-        let mut place = core::mem::MaybeUninit::<Mutex<u32>>::uninit();
-        // SAFETY: the place is this frame's, unmoved until it is dropped below.
-        unsafe {
-            mutex_in(
-                core::ptr::NonNull::from(&mut place).cast::<Mutex<u32>>(),
-                |value| value.write(7),
-            );
-        }
-        // SAFETY: made above.
-        let mutex = unsafe { place.assume_init_ref() };
-        let held = mutex.lock();
-        assert!(mutex.try_lock_for(0).is_none(), "no time");
-        assert!(mutex.try_lock_for(1_000_000).is_none(), "the time ran out");
-        drop(held);
-        let (taken, begun) = std::sync::mpsc::channel();
-        std::thread::scope(|threads| {
-            threads.spawn(move || {
-                let held = mutex.lock();
-                taken.send(()).expect("the other thread waits");
-                sleep_ms(2);
-                drop(held);
-            });
-            begun.recv().expect("the holder runs");
-            assert!(mutex.try_lock_for(u64::from(u32::MAX) * 1_000).is_some());
+        simulate(|| {
+            let mutex = Mutex::new(7);
+            let held = mutex.lock();
+            let asked = now_ns();
+            assert!(mutex.try_lock_for(0).is_none(), "no time");
+            assert_eq!(now_ns(), asked, "nothing waited for");
+            assert!(mutex.try_lock_for(2_000_000).is_none(), "the time ran out");
+            assert_eq!(now_ns() - asked, 2_000_000);
+            drop(held);
+            assert_eq!(mutex.try_lock_for(0).map(|value| *value), Some(7), "free");
         });
-        // SAFETY: `mutex_in` wrote the whole mutex into `place`, and it is dropped once.
-        unsafe { place.assume_init_drop() };
+        check(|| {
+            let mutex = Mutex::new(0);
+            scope(|threads| {
+                threads.spawn(|| {
+                    let mut held = mutex.lock();
+                    sleep_ms(2);
+                    *held += 1;
+                });
+                let taken = mutex.try_lock_for(10_000_000);
+                assert!(taken.is_some(), "let go within the time");
+            });
+            assert_eq!(*mutex.lock(), 1);
+        });
     }
 
     /// A mutex made in two steps (`mutex_place_in`), its value written after at the place handed
