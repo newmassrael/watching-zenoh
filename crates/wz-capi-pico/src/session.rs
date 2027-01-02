@@ -13915,7 +13915,7 @@ mod static_dispatch_tests {
 }
 
 /// The sizes of the links a session of the host or the program's transport holds, which the
-/// replacement of the choosing type must not grow (`docs/size/steps/stated-app-transport.md`).
+/// replacement of the choosing type must not grow (`docs/design/stated-app-transport.md`).
 #[cfg(all(
     test,
     target_pointer_width = "64",

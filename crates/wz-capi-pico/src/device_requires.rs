@@ -111,6 +111,10 @@ fn refused(why: OpenRefused) -> Refused {
             "what it states for one link names no endpoint of it, \
              does not fit the session's width, or is what this build does not open"
         }
+        #[cfg(all(feature = "os-host", feature = "multicast-transport"))]
+        OpenRefused::GroupSockets(_) => {
+            "the host's sockets of the group it names cannot carry out what it states"
+        }
         OpenRefused::NoLocator => "it names no locator and does not scout",
         OpenRefused::Flags(_) => {
             "whether it scouts or stamps what it puts is neither true nor false"
