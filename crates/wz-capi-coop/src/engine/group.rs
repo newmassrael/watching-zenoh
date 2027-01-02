@@ -1487,8 +1487,10 @@ mod row_guard {
     }
 
     /// What the row's read slot guards.
+    #[cfg(any(wz_group_senders, not(feature = "interest-answer")))]
     pub(super) struct InReadSlot<T>(T);
 
+    #[cfg(any(wz_group_senders, not(feature = "interest-answer")))]
     impl<T> InReadSlot<T> {
         pub(super) const fn new(value: T) -> Self {
             Self(value)
@@ -1624,7 +1626,9 @@ mod row_guard {
         }
     }
 }
-use row_guard::{InReadSlot, JoinEnd, ReadSlot, UnderLock};
+#[cfg(any(wz_group_senders, not(feature = "interest-answer")))]
+use row_guard::InReadSlot;
+use row_guard::{JoinEnd, ReadSlot, UnderLock};
 
 /// That the session's lock is held for as long as `_core` is lent: the session's state is reached
 /// through a hold of the lock, or with the session owned whole.
