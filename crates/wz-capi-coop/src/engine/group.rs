@@ -4843,12 +4843,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         self.answered(0, AnswerWait::Drawn);
     }
 
-    /// Something other than such an ask is to be answered: a program waits for that, so what waits a turn
-    /// drawn for it goes with it at once.
+    /// Something other than such an ask is to be answered: a program may wait for that, so what waits a turn
+    /// drawn for it goes with it, as soon as the others that may ask have.
     #[cfg(feature = "interest-answer")]
     fn asked_besides(&self) {
-        if self.steps.answers_wait.get() == AnswerWait::Drawn {
-            self.answered(ANSWERS_APART_MS.into(), AnswerWait::Members);
+        let wait = &self.steps.answers_wait;
+        if wait.get() == AnswerWait::Drawn {
+            wait.set(AnswerWait::Members);
         }
     }
 
