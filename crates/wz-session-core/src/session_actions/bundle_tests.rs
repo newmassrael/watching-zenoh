@@ -2749,7 +2749,7 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
                     });
                     let dispatched = actions.dispatch_network_message_of(
                         super::DispatchStage::FRESH,
-                        crate::transport_tx::OutboundMessage::response_final(
+                        &crate::transport_tx::OutboundMessage::response_final(
                             blocking,
                             true,
                             len,
