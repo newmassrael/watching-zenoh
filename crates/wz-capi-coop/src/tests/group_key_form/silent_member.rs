@@ -687,3 +687,70 @@ fn a_token_by_a_number_on_a_key_no_wildcard_meets_is_read_as_it_is_first_said() 
         close(&[&member.session]);
     });
 }
+
+/// A member that ends a current ask for tokens that asks for more beside them, on a key or for the
+/// keys too, and answers no other, is heard by the numbers of the list where its first value is
+/// numbered past what its JOIN said, beside a session that declares no token listener.
+#[test]
+fn a_member_that_ends_only_asks_for_tokens_and_more_is_heard_by_the_list() {
+    let red = Mutex::new(Vec::new());
+    each_seed(|seed| {
+        for (early, skip) in [0, 10]
+            .into_iter()
+            .flat_map(|early| [0u64, 1, 5].map(|skip| (early, skip)))
+        {
+            let world = World::new(seed);
+            let whole = GroupKeyForm::Whole;
+            let mut member = Silent::beside(&world, whole, false, Kind::Listed, 5_000);
+            let mut asked = Vec::new();
+            for _ in 0..early {
+                member.puts(0, Channel::Reliable, true);
+                world.turns.for_ms(90);
+            }
+            let mut params = params(NODE);
+            params.lease_ms = 3_600_000;
+            let mut tx = MulticastTxConduits::new(mask_from_res(params.seq_num_res));
+            for (sent, reliable) in member.sent.into_iter().zip([true, false]) {
+                for _ in 0..sent {
+                    tx.mint(wz_session_core::qos::Priority::DEFAULT, reliable);
+                }
+            }
+            let mut out = [0; JOIN_MAX_BYTES];
+            let len = encode_join_saying(&params, &tx, &JoinSays::default(), &mut out)
+                .expect("the JOIN fits");
+            world.forget();
+            hand_in(&world.network, 1, NODE, &out[..len]);
+            member.met = true;
+            member.sent[0] += skip;
+            for turn in 1..=250 {
+                member.puts(0, Channel::Reliable, true);
+                for ask in asked_for(&world) {
+                    asked.push(format!(
+                        "{turn}:{}{}{}{}",
+                        if ask.keys { "k" } else { "" },
+                        if ask.entities { "s" } else { "" },
+                        if ask.tokens { "t" } else { "" },
+                        if ask.every { "*" } else { "" }
+                    ));
+                    if ask.tokens && (ask.keys || !ask.every) {
+                        let end = fx::declare(fx::decl_final());
+                        member.declares(true, fx::answering(end, ask.id));
+                    }
+                }
+                world.turns.for_ms(90);
+            }
+            if member.heard() < 200 {
+                let counts =
+                    SessionApi::session_counts(&*member.session).expect("the session is open");
+                red.lock().unwrap().push(format!(
+                    "early {early}, skip {skip}: {} heard, {} unread, asks {asked:?} (seed {seed:#x})",
+                    member.heard(),
+                    counts.unread_key_dropped
+                ));
+            }
+            close(&[&member.session]);
+        }
+    });
+    let red = red.into_inner().unwrap();
+    assert!(red.is_empty(), "{}", red.join("\n"));
+}
