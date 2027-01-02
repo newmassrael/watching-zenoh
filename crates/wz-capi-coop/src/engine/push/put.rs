@@ -7708,7 +7708,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut held = Some(core);
         let mut outcome = Ok(0);
         #[cfg(wz_counts_refused)]
-        let mut refused = DroppedOn::none(0);
+        let mut refused = room_wait::Unsettled::none(0);
         let sender = self.chain_sender();
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let Some(mut core) = held.take().or_else(|| self.live_to_send()) else {
@@ -7781,7 +7781,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         );
         #[cfg(wz_counts_refused)]
-        self.lost_on(wait, &refused);
+        self.lost_on(wait, refused.faces());
         sent
     }
 

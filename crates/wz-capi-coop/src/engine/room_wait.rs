@@ -124,6 +124,70 @@ pub(super) fn waits_itself(sender: u64) -> bool {
     sender != 0 && sender < PROGRAM_SENDER
 }
 
+/// The faces a wait found with no room and is yet to settle: those whose links refused a put past its
+/// wait, for its passes to count once they are over (`Fan::refused`), and those whose batch window a
+/// close still waits to send (`direct::last_writes::LinksWait`).
+#[cfg(any(
+    wz_windows_wait,
+    all(
+        feature = "push",
+        wz_send_waits,
+        wz_counts_refused,
+        not(wz_face_places)
+    )
+))]
+pub(super) struct Unsettled(DroppedOn);
+
+#[cfg(any(
+    wz_windows_wait,
+    all(
+        feature = "push",
+        wz_send_waits,
+        wz_counts_refused,
+        not(wz_face_places)
+    )
+))]
+impl Unsettled {
+    /// None yet, of a table whose mark stands at `as_of`.
+    pub(super) const fn none(as_of: u64) -> Self {
+        Self(DroppedOn::none(as_of))
+    }
+
+    /// The faces a look found.
+    #[cfg(wz_windows_wait)]
+    pub(super) fn found(faces: DroppedOn) -> Self {
+        Self(faces)
+    }
+
+    /// Whether the face at place `at` is one of them.
+    #[cfg(all(wz_windows_wait, any(feature = "group", wz_window_waits)))]
+    pub(super) fn contains(&self, at: usize) -> bool {
+        self.0.contains(at)
+    }
+
+    /// Add the face at place `at`.
+    #[cfg(all(
+        feature = "push",
+        wz_send_waits,
+        wz_counts_refused,
+        not(wz_face_places)
+    ))]
+    pub(super) fn insert(&mut self, at: usize) {
+        self.0.insert(at);
+    }
+
+    /// The faces, to count what each of them lost.
+    #[cfg(all(
+        feature = "push",
+        wz_send_waits,
+        wz_counts_refused,
+        not(wz_face_places)
+    ))]
+    pub(super) fn faces(&self) -> &DroppedOn {
+        &self.0
+    }
+}
+
 /// How the passes of a send that waits for its links' room ended (`Session::passes_until_room`):
 /// with the last pass's outcome as it is, or with it handed to the answer of a sender that waits
 /// for no room and found none, with what its caller is told: a drop (`FanoutError::HeldConduit`)
