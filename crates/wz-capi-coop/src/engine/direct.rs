@@ -30943,7 +30943,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             OwnMsg::Reply(reply) => reply.sender(),
             _ => None,
         };
-        let sender = answers.unwrap_or_else(|| self.chain_sender_rarely());
+        let sender = answers.unwrap_or_else(|| self.chain_sender());
         self.write_plan(PlanWrite::Answer { leg, sender }, Some(own));
     }
 

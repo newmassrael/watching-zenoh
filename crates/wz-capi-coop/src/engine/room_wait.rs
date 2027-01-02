@@ -3958,19 +3958,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         next_sender(&self.chain_senders, wz_host_sync::ONE_THREAD)
     }
 
-    /// [`Self::chain_sender`] named off a put's way, by a get, an answer or a put that asks for a
-    /// promise: one body out of line, as [`Self::waits_for_no_room_rarely`] is.
-    #[cfg(all(
-        any(wz_send_legs, all(wz_plans, feature = "queryable")),
-        wz_send_waits,
-        not(wz_one_link)
-    ))]
-    #[allow(dead_code, reason = "each form asks from its own of these places")]
-    #[inline(never)]
-    pub(super) fn chain_sender_rarely(&self) -> u64 {
-        self.chain_sender()
-    }
-
     /// The name of the sends of the answer to the query of `rid` on its link by a sender that waits for
     /// no room (`Self::waits_for_no_room`), and of a reply held for the link whoever sends it: its
     /// reply cut at a fragment its link had no room for goes on from there as it is made again, by the
@@ -4044,8 +4031,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.program_drives() || self.reads_here() || self.comes_back()
     }
 
-    /// [`Self::waits_for_no_room`] asked off a put's way, by a wait, a get, a reply or a close: one
-    /// body out of line, where each of them would carry the inlined one.
+    /// [`Self::waits_for_no_room`] asked where a send already lacks room or a link already owes, by
+    /// a wait, a close and a window's flush: one body out of line, where each of them would carry the
+    /// inlined one. A put, a get and a reply ask the inlined one on their way.
     #[cfg(wz_room_asks)]
     #[allow(dead_code, reason = "each form asks from its own of these places")]
     #[inline(never)]

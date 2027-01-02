@@ -467,7 +467,7 @@ where
             let once = wz_session_core::session_actions::RoomAsk::Tries;
             // Where its writer waits for no room the read sends it, in the turn of what the link is owed.
             #[cfg(wz_replies_in_line)]
-            let yields = !cfg!(wz_plans) || self.session.waits_for_no_room_rarely();
+            let yields = !cfg!(wz_plans) || self.session.waits_for_no_room();
             let of_link = |of: &wz_session_core::query_plane::UnsentFinal| {
                 #[cfg(wz_replies_in_line)]
                 if yields && self.session.rooms.line_goes_first(at) {

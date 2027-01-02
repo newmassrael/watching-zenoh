@@ -6456,7 +6456,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.waits_for_no_room() {
             0
         } else {
-            self.chain_sender_rarely()
+            self.chain_sender()
         }
     }
 

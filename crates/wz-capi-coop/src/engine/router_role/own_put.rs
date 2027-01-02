@@ -287,7 +287,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.0.note_reached(report, &Self::rows_of(&legs));
             }
         }
-        let sender = self.chain_sender_rarely();
+        let sender = self.chain_sender();
         let mut kept = None;
         // The faces whose link refused the put past its wait.
         #[cfg(wz_counts_refused)]
