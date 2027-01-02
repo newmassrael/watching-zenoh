@@ -2055,6 +2055,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 states: states.fold(0, |held, state| held | 1 << state as u8),
                 former: node.is_some_and(MemberNode::doubts_former),
                 stated: slot.rx.noted().stated().into(),
+                life: node.map_or((0, 0, 0), |node| node.life.get().read()),
                 next: (0..=u8::MAX.into()).find(admits).filter(|_| slot.stands()),
             }
         })
@@ -2106,8 +2107,8 @@ mod tests {
     }
 
     /// The JOIN of `zid` at `src` that states `next` and says `life`, heard at `now_ms`.
-    fn joins<const N: usize>(
-        d: &mut Table<N>,
+    fn joins<const N: usize, W: MemberRow>(
+        d: &mut MulticastDispatcher<N, FixedTable, W>,
         (zid, src): (SessionZid, SocketAddr),
         life: Option<(u32, u32)>,
         next: u64,
@@ -2125,7 +2126,12 @@ mod tests {
         d.meet_join(join, |_, _| {})
     }
 
-    fn says<const N: usize>(d: &mut Table<N>, src: SocketAddr, sn: u64, now_ms: u64) -> HeadMet {
+    fn says<const N: usize, W: MemberRow>(
+        d: &mut MulticastDispatcher<N, FixedTable, W>,
+        src: SocketAddr,
+        sn: u64,
+        now_ms: u64,
+    ) -> HeadMet {
         d.admit_member_head(src, frame_head(true, sn), now_ms)
     }
 
@@ -2134,7 +2140,10 @@ mod tests {
     }
 
     /// What the walks up to `now_ms` found.
-    fn walks<const N: usize>(d: &mut Table<N>, now_ms: u64) -> Vec<(bool, Vec<Duty>)> {
+    fn walks<const N: usize, W: MemberRow>(
+        d: &mut MulticastDispatcher<N, FixedTable, W>,
+        now_ms: u64,
+    ) -> Vec<(bool, Vec<Duty>)> {
         let mut found = Vec::new();
         d.sweep_with(
             now_ms,
@@ -3364,6 +3373,159 @@ mod tests {
         assert_eq!(
             says(&mut d, SRC_A, 1, 10_000).judged,
             HeadIngest::UnknownPeer
+        );
+    }
+
+    /// What a node of the stories below does.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Does {
+        /// Its JOIN states the next number of its life.
+        Joins(usize),
+        /// It starts again, by a JOIN that states the first number.
+        Restarts(usize),
+        Says(usize),
+        /// The next thing it says is lost.
+        Loses(usize),
+        /// Nothing is heard of any for longer than a lease.
+        Silence,
+    }
+
+    impl Does {
+        fn node(self) -> usize {
+            match self {
+                Does::Joins(node) | Does::Restarts(node) | Does::Says(node) | Does::Loses(node) => {
+                    node
+                }
+                Does::Silence => 0,
+            }
+        }
+    }
+
+    const NODES: [(SessionZid, SocketAddr); 3] = [(ZID_A, SRC_A), (ZID_B, SRC_B), (ZID_C, SRC_C)];
+
+    /// The states of a node's machine, what it waits for, and whether a life of its is doubted.
+    type KnownOf = (Vec<u8>, (Due, u8), bool);
+
+    /// What `d` holds of each node: none of one it does not know.
+    fn known<const N: usize, W: MemberRow>(
+        d: &MulticastDispatcher<N, FixedTable, W>,
+    ) -> [Option<KnownOf>; 3] {
+        NODES.map(|(zid, _)| {
+            let node = &d.seat(d.home_of(&zid)?)?.node;
+            let states = node.states().into_iter().map(|state| state as u8).collect();
+            Some((states, node.due(), node.doubts_former()))
+        })
+    }
+
+    /// Tell `way` to a table of `N` rows and to one with a row for each node, which forgets a node as the
+    /// narrow one gives its row to another, and gives that row to none: each answers alike and holds the same of each node, and how many
+    /// were forgotten and met again.
+    fn told_alike<const N: usize>(way: &[Does]) -> usize {
+        let (mut narrow, mut wide) = (table::<N>(), kept::<8>());
+        narrow.note_joined(1_000, true);
+        wide.note_joined(1_000, true);
+        let mut next = [0u64; 3];
+        let mut forgotten = [false; 3];
+        let mut met_again = 0;
+        let mut now_ms = 1_000;
+        for does in way {
+            now_ms += 10;
+            let node = does.node();
+            let (zid, src) = NODES[node];
+            match does {
+                Does::Joins(_) | Does::Restarts(_) => {
+                    if matches!(does, Does::Restarts(_)) {
+                        next[node] = 0;
+                    }
+                    let knew = NODES.map(|(zid, _)| narrow.home_of(&zid).is_some());
+                    let met = joins(&mut narrow, (zid, src), None, next[node], now_ms);
+                    if met.outcome == JoinOutcome::Refused(JoinRefuse::PeerTableFull) {
+                        assert!(!knew[node], "{way:?}: one it knows");
+                        continue;
+                    }
+                    let mut taken = Vec::new();
+                    for (other, (zid, src)) in NODES.into_iter().enumerate() {
+                        if knew[other] && narrow.home_of(&zid).is_none() {
+                            let row = wide.peers.iter().position(|slot| slot.src == Some(src));
+                            let row = row.expect("the wide one knows it");
+                            let duties = wide.takes_row(row, None, now_ms);
+                            taken.extend(told(duties.expect("its only row")));
+                            wide.told_at(row).expect("its row").0.set(true);
+                            forgotten[other] = true;
+                        }
+                    }
+                    met_again += usize::from(core::mem::take(&mut forgotten[node]));
+                    assert_eq!(told(met.taken), taken, "{way:?}");
+                    let of_wide = joins(&mut wide, (zid, src), None, next[node], now_ms);
+                    assert_eq!(met.outcome, of_wide.outcome, "{way:?}");
+                    assert_eq!(told(met.duties), told(of_wide.duties), "{way:?}");
+                }
+                Does::Says(_) => {
+                    let met = says(&mut narrow, src, next[node], now_ms);
+                    let of_wide = says(&mut wide, src, next[node], now_ms);
+                    assert_eq!(met.judged.verdict(), of_wide.judged.verdict(), "{way:?}");
+                    assert_eq!(told(met.duties), told(of_wide.duties), "{way:?}");
+                    next[node] += 1;
+                }
+                Does::Loses(_) => next[node] += 1,
+                Does::Silence => {
+                    now_ms += LEASE_MS + 1;
+                    let sorted = |mut found: Vec<(bool, Vec<Duty>)>| {
+                        found.sort_by_key(|found| std::format!("{found:?}"));
+                        found
+                    };
+                    let fell = sorted(walks(&mut narrow, now_ms));
+                    assert_eq!(fell, sorted(walks(&mut wide, now_ms)), "{way:?}");
+                }
+            }
+            assert_eq!(known(&narrow), known(&wide), "{way:?}");
+            assert_eq!(narrow.ask_due(now_ms), wide.ask_due(now_ms), "{way:?}");
+        }
+        met_again
+    }
+
+    /// How many rows a table has says nothing of a node but when it is forgotten: whatever three nodes do, one
+    /// of fewer rows than they are answers each word as one with a row for each that forgets them at the
+    /// same times, and holds the same of each. So what is known of one node is known of any number of them.
+    /// Turned red by a row given to another with its last node's machine told nothing and kept
+    /// (`MulticastDispatcher::takes_row`, `MulticastDispatcher::seats`).
+    #[test]
+    fn a_narrow_table_is_a_wide_one_that_forgets() {
+        const DEPTH: usize = 6;
+        fn walk(way: &mut Vec<Does>, met_again: &mut [usize; 2]) {
+            // The nodes are told apart by nothing, so each is the first that did nothing yet.
+            let met = way.iter().filter(|does| **does != Does::Silence);
+            let fresh = met.map(|does| does.node() + 1).max().unwrap_or(0);
+            if way.len() == DEPTH {
+                met_again[0] += told_alike::<1>(way);
+                met_again[1] += told_alike::<2>(way);
+                return;
+            }
+            // One never heard joins, as it begins or after something no one heard of it, and a second loss
+            // or silence on end is as good as one.
+            let nodes = (0..NODES.len()).take_while(|node| *node <= fresh);
+            let each = nodes.flat_map(|node| {
+                let of = [Does::Joins, Does::Loses, Does::Restarts, Does::Says];
+                let of = of.map(|does| does(node)).into_iter();
+                of.take(if node == fresh { 2 } else { 4 })
+            });
+            let last = way.last().copied();
+            let again = |does: &Does| {
+                let once = matches!(does, Does::Loses(_) | Does::Silence);
+                once && last.unwrap_or(Does::Silence) == *does
+            };
+            let each = each.chain([Does::Silence]).filter(|does| !again(does));
+            for does in each.collect::<Vec<_>>() {
+                way.push(does);
+                walk(way, met_again);
+                way.pop();
+            }
+        }
+        let mut met_again = [0; 2];
+        walk(&mut Vec::new(), &mut met_again);
+        assert!(
+            met_again.iter().all(|times| *times != 0),
+            "CONTROL: a node forgotten is met again: {met_again:?}"
         );
     }
 

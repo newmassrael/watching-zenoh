@@ -255,13 +255,13 @@ impl MemberNode {
     }
 
     /// The states the machine is in.
-    #[cfg(feature = "test-doors")]
+    #[cfg(any(test, feature = "test-doors"))]
     pub fn states(&self) -> crate::group_member::GroupMemberConfiguration {
         GroupMemberCompiled::from_held(self.held(), Recorded::default()).get_active_states()
     }
 
     /// Whether lines are held that end with a life that may be over ([`Self::former_ends`]).
-    #[cfg(feature = "test-doors")]
+    #[cfg(any(test, feature = "test-doors"))]
     pub fn doubts_former(&self) -> bool {
         self.former.get()
     }
