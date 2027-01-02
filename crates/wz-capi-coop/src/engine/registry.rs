@@ -1633,8 +1633,8 @@ mod sets;
 
 /// The faces a session whose shape the build fixes holds: the dial role's alone where it takes no
 /// face beside it, and every face the build admits where faces come and go (`wz_face_spans`).
-/// What its region keeps a place and a set's header of each face's for, and a place of its room
-/// (`RegistryRegion`, `StatePlaces`).
+/// What its region keeps a place and a set's header of each face's for (`RegistryRegion`), and the
+/// dial role's face alone a place of its room (`StatePlaces`).
 #[cfg(not(wz_face_spans))]
 pub(in crate::engine) const FACE_SETS: usize = 1;
 /// See the form of a session of its dial role's face alone.

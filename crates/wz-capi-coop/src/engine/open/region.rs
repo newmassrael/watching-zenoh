@@ -409,10 +409,14 @@ pub(in crate::engine) fn reserve_session<
             }));
         }
     }
-    // The rooms of the faces lie in the region, in a field of it the lend reaches no more.
-    // SAFETY: the state was placed above, and nothing reaches the rooms' field but this open, which
+    // The places of the faces' rooms lie ahead of the faces' rows, where the plan laid one for each set.
+    #[cfg(wz_face_spans)]
+    let room_places = laid.table(plan.session().room_places_at(), plan.face_sets());
+    // The one face's lies in the region, in a field of it the lend reaches no more.
+    // SAFETY: the state was placed above, and nothing reaches the room's field but this open, which
     // writes it once; the table is held by the rooms, which the session's state drops before the
     // block.
+    #[cfg(not(wz_face_spans))]
     let room_places =
         unsafe { StatePlaces::rooms(StateLayout::places_at(state.as_ptr()), plan.face_sets()) };
     // The program's transport, the one stack that keeps a table of rows, is lent them first, where
