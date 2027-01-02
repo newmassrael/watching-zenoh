@@ -967,7 +967,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ends(&of);
             self.answers_owed.pop_refused(mark);
         }
-        let owed_end = || self.plane.with_holds(|holds| holds.row_final_at(at));
+        let owed_end = || self.plane.row_final(at, None);
         while let Some(row) = closes.then(owed_end).flatten() {
             // The replies their maker was refused, which it makes no more.
             if row.unsaid != 0 {

@@ -3152,7 +3152,6 @@ where
         let holds = socket.holds;
         let over = Opening::shared_datagram(socket, Some(UNNAMED))?;
         let over = over.of_group(holds);
-        let over = if holds { over.holding() } else { over };
         self.place.link(over, RxRegion::absent(), tx, place)
     }
 }
@@ -3995,7 +3994,7 @@ mod tests {
     /// it is writable; told the time then, it sends the same bytes, once. Meanwhile it says it owes
     /// its stack a write, so its reader waits for its room, and asks for no time. Turned red by a
     /// link that loses what the program refuses (`Opening::holding`), that asks for the tick
-    /// (`paced_due_us`), or that says nothing of what it keeps (`TxHold::note_for_room`).
+    /// (`paced_due_us`), or that says nothing of what it keeps (`StreamFlow::owes_refused`).
     #[test]
     fn a_datagram_link_sends_the_same_bytes_once_the_program_has_room() {
         use wz_session_core::link::{BoxedLinkDriver, LinkRoom, LinkSendOutcome, RoomWait};

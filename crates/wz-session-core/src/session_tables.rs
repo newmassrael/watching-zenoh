@@ -4970,15 +4970,18 @@ pub enum LegEnded {
 }
 
 /// What the standing gets of one owner have of what a face was asked by them
-/// ([`SessionTables::heard_of_face`]).
+/// ([`SessionTables::heard_of_face`]), the worse of two after the other.
 #[cfg(feature = "reply-loss-marks")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FaceHeard {
     /// All of it, and each reply was handed.
     Whole,
     /// The face sent all of it, but a call of one of the gets runs or is waited for, and a reply of
     /// the face may be in it or behind it.
     BehindACall,
+    /// The face owes none of them anything, but one that ended is still to be told so, with what it is
+    /// short of.
+    Untold,
     /// The face sent its end, but a reply of some face one of the gets asked was lost or may have been, or
     /// a face was not asked: nothing says whose that was.
     Holed,
@@ -10573,7 +10576,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// ([`FaceHeard`]). Where a call holds it up, that call's end answers
     /// [`Finish::Again`](crate::row_callback::Finish::Again), so its maker walks what waited
     /// ([`Self::take_waiting`]) and the owner may ask again after. A get that ended but was not taken
-    /// yet has its end to come, which its owner is told.
+    /// yet has its end to come, which its owner is told: a face that owed it when it ended owes it still.
     #[cfg(feature = "reply-loss-marks")]
     #[cold]
     #[inline(never)]
@@ -10584,13 +10587,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             if row.owner != Some(owner) || !row.is_query() {
                 continue;
             }
-            if row.fate() != GetFate::Standing || row.owes_from(at, node) {
+            // One that ended keeps who owed it until its end is told.
+            if row.owes_from(at, node) {
                 return FaceHeard::InPart;
+            }
+            if row.fate() != GetFate::Standing {
+                heard = heard.max(FaceHeard::Untold);
+                continue;
             }
             if row.lacks_some() {
                 heard = FaceHeard::Holed;
             }
-            if <F::Latch as RowLatch>::OTHER_THREADS && heard != FaceHeard::Holed {
+            if <F::Latch as RowLatch>::OTHER_THREADS && heard < FaceHeard::BehindACall {
                 let (runs, chain) = (row.callback.leave(), row.held.get());
                 if runs || self.held.lend(lend, &self.keys).waits(&chain) {
                     heard = FaceHeard::BehindACall;
@@ -12662,11 +12670,12 @@ impl<'k> PinnedFanOut<'k> {
     /// The walk of the subscribers a peer's message on `key` reaches, as [`Self::new`], over what
     /// the key's delivery plan named as the message was read, `planned`, where the peer named a key
     /// it declared by its id alone ([`SessionTables::read_plan`]). `None` is [`Self::new`]'s walk.
+    // Written where it lies, as [`Self::through`]: one made from another stands twice in the frame every
+    // callback of the walk runs over.
     pub fn of_peer(key: &'k str, class: Option<ClassId>, planned: Option<Planned>) -> Self {
-        Self {
-            planned,
-            ..Self::new(key, class)
-        }
+        let mut walk = Self::new(key, class);
+        walk.planned = planned;
+        walk
     }
 
     /// Make this the walk of the second copy of a peer's message its node sent two ways, the first told
@@ -12732,8 +12741,9 @@ impl<'k> PinnedFanOut<'k> {
     /// This walk, of a message or a token that came over the face of `face`: a row whose links
     /// do not admit that face is not reached. A message of the session's own is heard by no
     /// face, and is reached whatever this says.
-    pub fn through(self, face: FaceLink) -> Self {
-        Self { face, ..self }
+    pub fn through(mut self, face: FaceLink) -> Self {
+        self.face = face;
+        self
     }
 
     /// [`SessionTables::pin_subscribers`] of a message's fan over the rows the tables told a

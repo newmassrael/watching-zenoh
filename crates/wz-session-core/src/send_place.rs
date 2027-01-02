@@ -130,6 +130,9 @@ pub struct BatchWait {
     spent_us: u64,
     /// Whether a batch with none of its wait left is given up, by the same two.
     gives_up: (bool, bool),
+    /// Whether its caller comes back for a batch left open, and gives it up itself.
+    #[cfg(wz_place_keeps)]
+    comes_back: bool,
 }
 
 impl BatchWait {
@@ -156,6 +159,8 @@ impl BatchWait {
             blocks_us: wait_us,
             spent_us: 0,
             gives_up: (true, true),
+            #[cfg(wz_place_keeps)]
+            comes_back: false,
         }
     }
 
@@ -169,6 +174,8 @@ impl BatchWait {
             blocks_us: conf.wait_before_close_us,
             spent_us,
             gives_up: (true, true),
+            #[cfg(wz_place_keeps)]
+            comes_back: true,
         }
     }
 
@@ -220,6 +227,8 @@ impl BatchWait {
                 deadline.gives_up_batch(waits, false),
                 deadline.gives_up_batch(waits, true),
             ),
+            #[cfg(wz_place_keeps)]
+            comes_back: true,
             ..Self::up_to(if waits { deadline.ask().wait_us() } else { 0 })
         }
     }
@@ -237,6 +246,8 @@ impl BatchWait {
         BatchUntil {
             wait_us: if waits { left_us } else { 0 },
             gives_up: gives_up && (waits || left_us == 0),
+            #[cfg(wz_place_keeps)]
+            comes_back: self.comes_back && !waits,
         }
     }
 }
@@ -313,6 +324,11 @@ struct BatchUntil {
     /// Whether what the batch holds beside the message of the push that sends it goes once none of
     /// the wait is left, or stays open.
     gives_up: bool,
+    /// Whether the batch is its sender's to come back for, over a link that waits for nothing: a
+    /// place that keeps what its link refused says so of one it holds and lets that sender give it up,
+    /// as a batch no one waits for is lost with no one told where its link ends first.
+    #[cfg(wz_place_keeps)]
+    comes_back: bool,
 }
 
 impl BatchUntil {
@@ -321,7 +337,24 @@ impl BatchUntil {
         Self {
             wait_us: 0,
             gives_up: true,
+            #[cfg(wz_place_keeps)]
+            comes_back: false,
         }
+    }
+
+    /// The last offer of a batch its sender came back for, whose wait is over.
+    #[cfg(all(wz_place_keeps, feature = "transport-batching"))]
+    const fn given_up() -> Self {
+        Self {
+            comes_back: true,
+            ..Self::now()
+        }
+    }
+
+    /// Whether the batch's sender came back for it and gives it up now.
+    #[cfg(wz_place_keeps)]
+    const fn ends(self) -> bool {
+        self.comes_back && self.gives_up
     }
 
     /// Whether a batch that finds no room stays open past the offer made of it, over a link whose offers
@@ -625,6 +658,24 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
         reliable: bool,
     ) -> PlaceOffer {
         self.offer(wire, len, priority, reliable)
+    }
+
+    /// [`Self::offer_kept`] of a batch the place `keeps` where the link has no room for it, and
+    /// [`Self::offer`] of any other.
+    #[cfg(any(feature = "transport-batching", wz_place_keeps))]
+    #[inline(always)]
+    fn offer_as(
+        &mut self,
+        wire: &W,
+        len: usize,
+        (priority, reliable): (Priority, bool),
+        keeps: bool,
+    ) -> PlaceOffer {
+        if keeps {
+            self.offer_kept(wire, len, priority, reliable)
+        } else {
+            self.offer(wire, len, priority, reliable)
+        }
     }
 
     /// [`Self::offer_kept`] of a batch a window filled, which the link may leave in its ring for the
@@ -1188,6 +1239,9 @@ struct PlaceState {
     /// Whether the batch is a datagram the socket refused, kept for the next write.
     #[cfg(wz_place_keeps)]
     held: bool,
+    /// Whether the datagram kept is one a sender comes back for and may give up.
+    #[cfg(wz_place_keeps)]
+    awaited: bool,
     /// Whether the batch window is open.
     #[cfg(feature = "transport-batching")]
     window: bool,
@@ -1611,6 +1665,8 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
                 lost: false,
                 #[cfg(wz_place_keeps)]
                 held: false,
+                #[cfg(wz_place_keeps)]
+                awaited: false,
                 #[cfg(feature = "transport-batching")]
                 window: false,
                 #[cfg(feature = "transport-batching")]
@@ -2080,14 +2136,21 @@ impl PlaceState {
         io: &mut IoOf<'_, L, W, S>,
         wait: &mut BatchWait,
     ) -> bool {
+        let mut until = wait.until(self.blocks(), io.wire.waits_for_room());
         #[cfg(wz_place_keeps)]
-        if self.held() {
+        if self.held() && !until.comes_back {
             let _ = self.offer_held(io);
             return false;
         }
-        let mut until = wait.until(self.blocks(), io.wire.waits_for_room());
+        // Its caller's to wait for and give up from here on.
+        #[cfg(wz_place_keeps)]
+        let held = core::mem::take(&mut self.held);
         let may_us = until.wait_us;
         let sent = self.send_answered(io, &mut until);
+        #[cfg(wz_place_keeps)]
+        if held && !self.held {
+            self.pay_stop(io);
+        }
         wait.spent_us = wait
             .spent_us
             .saturating_add(may_us.saturating_sub(until.wait_us));
@@ -2215,13 +2278,14 @@ impl PlaceState {
             return offered;
         }
         #[cfg(any(feature = "transport-batching", wz_place_keeps))]
-        if keeps {
-            return io
-                .lend
-                .offer_kept(io.wire, self.len, lane.priority, lane.reliable);
-        }
-        io.lend
-            .offer(io.wire, self.len, lane.priority, lane.reliable)
+        let offered = io
+            .lend
+            .offer_as(io.wire, self.len, (lane.priority, lane.reliable), keeps);
+        #[cfg(not(any(feature = "transport-batching", wz_place_keeps)))]
+        let offered = io
+            .lend
+            .offer(io.wire, self.len, lane.priority, lane.reliable);
+        offered
     }
 
     /// Send the batch (@ `static z_result_t _z_transport_tx_flush_buffer(`): a socket with no
@@ -2260,7 +2324,7 @@ impl PlaceState {
             }
             let keeps = ahead && wait.keeps(io.wire.offers_wait());
             #[cfg(wz_place_keeps)]
-            let keeps = keeps || self.keeps_refused;
+            let keeps = keeps || (self.keeps_refused && !(ahead && wait.ends()));
             let offered = self.offer_batch(io, keeps);
             // A build that counts no loss settles a frame that went out in as few steps.
             if cfg!(wz_place_loss)
@@ -2300,9 +2364,13 @@ impl PlaceState {
         }
         if offered == PlaceOffer::Full {
             #[cfg(wz_place_keeps)]
-            if self.keeps_refused {
+            if self.keeps_refused && !(ahead && until.ends()) {
                 self.held = true;
-                return Some(Batched::Done);
+                self.awaited = ahead && until.comes_back;
+                return Some(match self.awaited {
+                    true => Batched::Kept,
+                    false => Batched::Done,
+                });
             }
             // A kept batch may find no room whatever a plain offer of the lender answers.
             let full = L::OFFERS_FULL || may_keep;
@@ -2903,6 +2971,8 @@ impl PlaceState {
         let mut until = BatchUntil {
             wait_us: may_us,
             gives_up,
+            #[cfg(wz_place_keeps)]
+            comes_back: !waits,
         };
         #[cfg(any(wz_link_parks, test))]
         if parks {
@@ -3575,6 +3645,16 @@ impl PlaceState {
             }
         }
         deadline.spend(wait_us);
+        // One its senders wait for goes with the one whose wait is spent, as an open one does.
+        #[cfg(feature = "transport-batching")]
+        if self.awaited
+            && !io.wire.waits_for_room()
+            && deadline.gives_up_batch(false, self.blocks())
+        {
+            self.held = false;
+            let _ = self.send_batch(io, Some(&mut BatchUntil::given_up()), 0);
+            self.pay_stop(io);
+        }
         false
     }
 
@@ -3795,6 +3875,8 @@ impl PlaceState {
             let mut until = BatchUntil {
                 wait_us,
                 gives_up: true,
+                #[cfg(wz_place_keeps)]
+                comes_back: false,
             };
             let given_up = !self.send_batch(io, Some(&mut until), 1).is_done();
             // Kept from there for a sender that comes back, as one with no room before it is written.
@@ -5216,7 +5298,8 @@ mod tests {
     /// A window's batch whose link has no room for it stays open until the wait of what it holds is
     /// over: the drop's where all of it may be dropped, the blocking one's where a message of it may
     /// not, and neither past what its caller allows it. It is then lost, each message counted once,
-    /// and says whether one of them may not be dropped.
+    /// and says whether one of them may not be dropped. So in a place that keeps what its link refused
+    /// too, which holds none of it. Turned red by a window answered whole whose batch the place keeps.
     #[cfg(all(wz_room_let_go, feature = "transport-batching"))]
     #[test]
     fn a_windows_batch_waits_for_its_room_as_its_messages_do() {
@@ -5224,23 +5307,35 @@ mod tests {
 
         const DROP: u64 = 5;
         const BLOCK: u64 = 1_000_000;
-        for (blocks, at_most, wait) in [
+        let ways = [
             (false, u64::MAX, DROP),
             (true, u64::MAX, BLOCK),
             (true, 100, 100),
             (false, 1, 1),
-        ] {
+        ];
+        // Held first by a flush no caller comes back for, or refused to the window's own.
+        for ((blocks, at_most, wait), (keeps, held)) in ways.iter().flat_map(|way| {
+            [(false, false), (true, false), (true, true)].map(|keeps| (*way, keeps))
+        }) {
             let socket = Socket::with_room(8);
             socket.lets_go.set(true);
             socket.waits_apart.set(true);
             socket.loses_let_go.set(true);
-            let mut place = place(64, false);
+            let mut place = place(64, keeps);
             place.batch_start();
             for droppable in [true, !blocks, true] {
                 let pushed = push(&mut place, &socket, message(true, droppable), b"told");
                 assert_eq!(pushed, PushOutcome::Pushed, "CONTROL: the window holds it");
             }
             let queue = waits(DROP);
+            #[cfg(wz_place_keeps)]
+            if held {
+                let sent = place.flush_within(&socket, &mut BatchWait::keep());
+                assert_eq!(sent, WindowSent::WHOLE, "CONTROL: the place has it");
+                assert!(place.state.held, "CONTROL");
+            }
+            #[cfg(not(wz_place_keeps))]
+            let _ = held;
             let mut flush = |spent| {
                 let mut wait = BatchWait::of_queue(&queue, spent).within(at_most);
                 place.flush_within(&socket, &mut wait)
@@ -5261,16 +5356,21 @@ mod tests {
     #[cfg(all(wz_room_let_go, feature = "transport-batching"))]
     #[test]
     fn a_droppable_message_gives_up_no_batch_that_may_not_be_dropped() {
-        for (held_droppable, own_droppable, leaves) in [
+        let ways = [
             (false, true, true),
             (true, true, false),
             (false, false, false),
-        ] {
+        ];
+        // In a place that keeps what its link refused as in one that does not.
+        for ((held_droppable, own_droppable, leaves), keeps) in ways
+            .iter()
+            .flat_map(|way| [false, true].map(|keeps| (*way, keeps)))
+        {
             let socket = Socket::with_room(8);
             socket.lets_go.set(true);
             socket.waits_apart.set(true);
             socket.loses_let_go.set(true);
-            let mut place = place(16, false);
+            let mut place = place(16, keeps);
             place.batch_start();
             let pushed = push(&mut place, &socket, message(true, held_droppable), b"told");
             assert_eq!(pushed, PushOutcome::Pushed, "CONTROL: the window holds it");

@@ -547,7 +547,7 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
                 answered: Cell::new(false),
                 answered_ms: Cell::new(0),
                 let_go: LetGo(Cell::new(LetGo::NEVER)),
-                #[cfg(feature = "interest-answer")]
+                #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
                 turn_ms: Cell::new(0),
                 #[cfg(feature = "interest-answer")]
                 answers_ms: Cell::new(0),
@@ -1217,6 +1217,12 @@ const JOIN_GOES_ALONG: u8 = 0;
 /// A JOIN asked of the session (`RowCells::ask_join`) that has not left: the next message or the
 /// session's next step sends it, whichever comes first.
 const JOIN_ASKED: u8 = 128;
+/// What is sent waits for the session's tokens (`GroupTx::hold_sends`): beside the marks of a JOIN, so that
+/// each message asks of both at once.
+#[cfg(wz_group_tokens_first)]
+const SENDS_HELD: u8 = 64;
+#[cfg(not(wz_group_tokens_first))]
+const SENDS_HELD: u8 = 0;
 /// What the group owes waits for its socket's room (`RowCells::for_room`).
 const NO_ROOM: u8 = 1;
 /// The host was asked for the group's interface for the JOIN that is yet to leave.
@@ -1242,6 +1248,7 @@ const _: () = {
         JOIN_AWAITED,
         JOIN_GOES_ALONG,
         JOIN_ASKED,
+        SENDS_HELD,
     ]));
     assert!(are_apart(&[
         NO_ROOM,
@@ -1250,6 +1257,18 @@ const _: () = {
         BEACONS_NEAR,
         JOIN_UNTOLD,
         BEACON_UNSET,
+    ]));
+    #[cfg(wz_group_tokens_first)]
+    assert!(are_apart(&[
+        HEEDS,
+        HEEDS_HELD,
+        #[cfg(feature = "liveliness-get")]
+        GETS_AGAIN,
+        #[cfg(feature = "liveliness-get")]
+        GETS_DUE,
+        TOKENS_FIRST,
+        TOKENS_OWED,
+        GIVES_UP,
     ]));
 };
 
@@ -1272,6 +1291,16 @@ const GETS_AGAIN: u8 = 1 << 2;
 /// That JOIN left.
 #[cfg(feature = "liveliness-get")]
 const GETS_DUE: u8 = 1 << 3;
+/// The members know this node anew by its next JOIN, and the session holds tokens: what is sent behind
+/// that JOIN waits for them (`GroupTx::tokens_go_first`).
+#[cfg(wz_group_tokens_first)]
+const TOKENS_FIRST: u8 = 1 << 4;
+/// That JOIN left, and the walk that says them is yet to begin (`GroupTx::say_tokens_first`).
+#[cfg(wz_group_tokens_first)]
+const TOKENS_OWED: u8 = 1 << 5;
+/// The put sent now comes back no more (`GroupTx::gives_up`).
+#[cfg(wz_group_tokens_first)]
+const GIVES_UP: u8 = 1 << 6;
 /// A liveliness subscriber hears the group's tokens from here on.
 #[cfg(feature = "liveliness")]
 const HEEDS: u8 = 1;
@@ -1644,7 +1673,8 @@ pub(super) struct RowCells {
     changes: crate::atomic::AtomicU32,
     /// What the session's liveliness subscribers heed of the group since its last step, which tells its
     /// member table (`GroupHost::heeds_tokens`): [`HEEDS`] and [`HEEDS_HELD`]. Beside them, whether a liveliness
-    /// get is asked once more behind the next JOIN ([`GETS_AGAIN`], [`GETS_DUE`]).
+    /// get is asked once more behind the next JOIN ([`GETS_AGAIN`], [`GETS_DUE`]), and whether that JOIN has the
+    /// tokens said ahead of what is sent ([`TOKENS_FIRST`], [`TOKENS_OWED`]).
     #[cfg(feature = "liveliness")]
     heeds: AtomicU8,
     /// Whether the group is named keys by the numbers of the session's list: every member that
@@ -1993,7 +2023,7 @@ impl RowCells {
 
     /// Owe the group the tokens the session holds behind each of its next `joins` JOINs
     /// (`GroupNotes::say_tokens_owed`). Under the session's lock.
-    #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+    #[cfg(feature = "liveliness")]
     fn owe_tokens_behind(&self, joins: u32) {
         let owed = self.untold.load(Ordering::Relaxed) & !TOKENS_BEHIND;
         let behind = (joins << TOKENS_BEHIND_AT) & TOKENS_BEHIND;
@@ -2009,7 +2039,7 @@ impl RowCells {
     /// what it declared again over a transport it opened anew (`vendor/zenoh-pico/src/net/session.c` @
     /// `_z_network_message_slist_t *iter = s->_declaration_cache;`). One that holds a token hears nothing
     /// new. Under the session's lock.
-    #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+    #[cfg(feature = "liveliness")]
     fn say_tokens(&self, joins: u32) {
         let owed = self.untold.load(Ordering::Relaxed);
         let left_out = (u32::from(!InterestKinds::TOKENS.bits()) << LEAVES_OUT_AT) & LEAVES_OUT;
@@ -2023,6 +2053,23 @@ impl RowCells {
         let owes = walk_place_past(0) | marks | behind;
         self.untold.store(owes, Ordering::Release);
         self.owe_tokens_behind(joins);
+    }
+
+    /// Whether `mark` stands in `Self::heeds`.
+    #[cfg(wz_group_tokens_first)]
+    fn has_tokens_mark(&self, mark: u8) -> bool {
+        self.heeds.load(Ordering::SeqCst) & mark != 0
+    }
+
+    /// Have `mark` stand there or not: whether it did.
+    #[cfg(wz_group_tokens_first)]
+    fn set_tokens_mark(&self, mark: u8, stands: bool) -> bool {
+        let before = if stands {
+            self.heeds.fetch_or(mark, Ordering::SeqCst)
+        } else {
+            self.heeds.fetch_and(!mark, Ordering::SeqCst)
+        };
+        before & mark != 0
     }
 
     /// Name the group keys by the numbers of the session's list from here on, or in full.
@@ -4426,7 +4473,7 @@ struct RowSteps {
     let_go: LetGo,
     /// When the last turn of what the group is told again was taken ([`Self::turn_begins`]), in
     /// milliseconds of the session's clock cut to the word: under the row's send place.
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
     turn_ms: Cell<u32>,
     /// When the members' Interests were answered last ([`GroupTx::answered`]), on the same clock cut to
     /// this word: under the row's send place.
@@ -4494,7 +4541,7 @@ fn is_near(at: u32, now_ms: u64) -> bool {
     u64::from((now_ms as u32).wrapping_sub(at)) < JOIN_APART_MS
 }
 
-#[cfg(feature = "interest-answer")]
+#[cfg(any(feature = "interest-answer", feature = "liveliness"))]
 impl RowSteps {
     /// Whether the group is due its next turn of what stands at `now_ms`, `apart_ms` after the last,
     /// which it is then the last of.
@@ -4867,6 +4914,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                     hand.note_offered();
                     continue;
                 }
+                // Behind the session's tokens it is not offered (`Self::settle_join`).
+                #[cfg(wz_group_tokens_first)]
+                PushOutcome::Congested if self.cells().awaits(SENDS_HELD) => {
+                    past.add(put.written.send.priority);
+                    continue;
+                }
                 _ => self.cells().count_told_drop(),
             }
             hand.sent();
@@ -5021,7 +5074,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         if self.let_go_by() {
             self.ask_join_ahead();
         }
-        let near_a_join = JOIN_AWAITED | JOIN_ASKED | JOIN_GOES_ALONG;
+        let near_a_join = JOIN_AWAITED | JOIN_ASKED | JOIN_GOES_ALONG | SENDS_HELD;
         let settled = if !self.cells().awaits(near_a_join) {
             Ok((ask, false))
         } else {
@@ -5069,6 +5122,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         message: &OutboundMessage<'_>,
         ask: RoomAsk,
     ) -> Result<(RoomAsk, bool), PushOutcome> {
+        // Neither sent nor counted: a put whose wait is spent is offered once more, and one laid stays so.
+        #[cfg(wz_group_tokens_first)]
+        if ask == RoomAsk::Spent
+            && message.told == wz_session_core::transport_tx::LossAnswer::ByPolicy
+            && (self.comes_back() || self.sends_one_laid())
+        {
+            return Err(self.actions.refuse_message(message, RoomAsk::Tries));
+        }
         let goes = self.join_if_awaited() || self.keeps_a_chain();
         let offered = goes.then_some(ask);
         #[cfg(any(wz_told_at_once, wz_one_send_place, wz_send_lock))]
@@ -5374,7 +5435,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 
     /// Whether the last turn of what is told again (`GroupNotes::tell_untold`) is less than an interval
     /// of the group's JOINs ago, a quarter of one short, as its beacon may have left just ahead of it.
-    #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+    #[cfg(feature = "liveliness")]
     fn told_lately(&self) -> bool {
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock) as u32;
         let since_ms = now_ms.wrapping_sub(self.steps.turn_ms.get());
@@ -5675,6 +5736,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         if dropped && ask == RoomAsk::Tries {
             return None;
         }
+        #[cfg(wz_group_tokens_first)]
+        if dropped && ask == RoomAsk::Spent && self.comes_back() {
+            return None;
+        }
         let tells = dropped && self.actions.params.tx_queue.held_drop.tells();
         let refused = cfg!(all(wz_face_places, wz_send_waits))
             && tells
@@ -5936,6 +6001,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// open takes nothing, and one with no room drops it as a congested put is dropped.
     #[cfg(feature = "router")]
     pub(super) fn relay(&self, send: &OwnedSend) -> bool {
+        // The router says the tokens itself, in the order of what it routes.
+        #[cfg(wz_group_tokens_first)]
+        self.let_sends_go();
         self.is_live()
             && matches!(
                 with_send(send, self.actions.declare_form(), |message| self
@@ -5993,6 +6061,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// Behind the first, whatever its address, the next few go sooner than the group's interval
     /// ([`JOIN_BEGUN_MS`]): a member that lost the first knows nothing of this node until another. So do
     /// those behind one that ends a silence by which the members may have let go of this node.
+    ///
+    /// What is sent behind one the members know this node anew by waits for the tokens the session holds
+    /// ([`Self::tokens_go_first`]).
     fn join_at_once(&self) -> bool {
         let marks = self.cells().for_room.load(Ordering::Relaxed);
         let ends_former = marks & BEGUN == 0 && !self.facts().new_port;
@@ -6037,8 +6108,18 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             self.steps.answered.set(true);
             self.steps.answered_ms.set(now_ms as u32);
         }
+        #[cfg(wz_group_tokens_first)]
+        let tokens_first = self.cells().has_tokens_mark(TOKENS_FIRST)
+            && self.cells().set_tokens_mark(TOKENS_FIRST, false);
         if ends_former {
             let _ = self.join_or_owe();
+        }
+        #[cfg(wz_group_tokens_first)]
+        if tokens_first {
+            self.cells().set_tokens_mark(TOKENS_OWED, true);
+            self.hold_sends(true);
+            // Whoever sent the JOIN may leave them to the row's next turn.
+            self.arm_row();
         }
         true
     }
@@ -6563,8 +6644,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// (`GroupNotes::say_tokens_owed`). A session that began with a Close says those it holds by then
     /// behind its next beacon as well, for a member that read it behind the first. Under the row's send
     /// place and the session's lock.
-    #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+    #[cfg(feature = "liveliness")]
     pub(super) fn say_tokens(&self, holds: bool) {
+        // Said ahead of this, or being said (`Self::say_tokens_first`).
+        #[cfg(wz_group_tokens_first)]
+        if self.cells().untold.load(Ordering::Relaxed) & TOKENS_BEHIND != 0 {
+            return;
+        }
         let begun = self.cells().beacons_near() > JOINS_ANSWERED + 1 && !self.facts().new_port;
         if holds {
             self.cells().say_tokens(if begun { 2 } else { 1 });
@@ -6572,6 +6658,147 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         } else if begun {
             self.cells().owe_tokens_behind(2);
         }
+    }
+
+    /// Ahead of a JOIN: where the members know this node anew by it, the group's first or one from
+    /// another address, what is sent behind it waits for the tokens if the session `holds` some
+    /// (`Self::say_tokens_first`). A member that hears a value before the token of its publisher holds
+    /// that publisher for one it knows nothing of, and asks it for no history. Asked of no JOIN
+    /// besides. Under the row's send place and the session's lock.
+    #[cfg(wz_group_tokens_first)]
+    pub(super) fn tokens_go_first(&self, holds: impl FnOnce() -> bool) {
+        let marked = self.cells().has_tokens_mark(TOKENS_FIRST);
+        if marked || self.awaits_first_join() {
+            let holds = holds();
+            if holds != marked {
+                self.cells().set_tokens_mark(TOKENS_FIRST, holds);
+            }
+        }
+    }
+
+    /// Whether what is sent on the group waits for the session's tokens.
+    #[cfg(wz_group_tokens_first)]
+    pub(super) fn holds_sends(&self) -> bool {
+        self.cells().awaits(SENDS_HELD)
+    }
+
+    /// Have what is sent on the group wait for the session's tokens, or wait no more.
+    #[cfg(wz_group_tokens_first)]
+    fn hold_sends(&self, held: bool) {
+        self.actions.hold_sends(held);
+        if held {
+            self.cells().awaits.fetch_or(SENDS_HELD, Ordering::AcqRel);
+        } else {
+            self.cells().take_awaits(SENDS_HELD);
+        }
+    }
+
+    /// Whether a put refused now, its wait spent, is offered once more: the sends wait for the tokens,
+    /// which its sender says then (`Session::groups_until_room`), and no chain goes on ahead of them.
+    #[cfg(wz_group_tokens_first)]
+    fn comes_back(&self) -> bool {
+        self.holds_sends() && !self.cells().has_tokens_mark(GIVES_UP) && !self.keeps_a_chain()
+    }
+
+    /// Whether the message sent now is a put laid for the group (`Self::send_laid`).
+    #[cfg(wz_group_tokens_first)]
+    fn sends_one_laid(&self) -> bool {
+        #[cfg(wz_lays_on_groups)]
+        {
+            let sender = self.actions.set_chain_sender(0);
+            self.actions.set_chain_sender(sender);
+            self.holds_sends() && sender == super::room_wait::KEPT_PUTS
+        }
+        #[cfg(not(wz_lays_on_groups))]
+        false
+    }
+
+    /// `send`, a put's last offer: one the tokens hold back still is dropped and counted as any that found
+    /// no room.
+    #[cfg(wz_group_tokens_first)]
+    pub(super) fn gives_up<T>(&self, send: impl FnOnce() -> T) -> T {
+        self.cells().set_tokens_mark(GIVES_UP, true);
+        let sent = send();
+        self.cells().set_tokens_mark(GIVES_UP, false);
+        sent
+    }
+
+    /// Nothing sent on the group waits for the session's tokens from here on.
+    #[cfg(all(wz_group_tokens_first, feature = "router"))]
+    fn let_sends_go(&self) {
+        if self.cells().has_tokens_mark(TOKENS_FIRST | TOKENS_OWED) {
+            self.cells()
+                .set_tokens_mark(TOKENS_FIRST | TOKENS_OWED, false);
+        }
+        self.hold_sends(false);
+    }
+
+    /// Say the tokens of `tables` the group's sends wait for, all of them at once whatever pace its
+    /// other declarations are told at, and let the sends go: whether they go. Those the socket had no
+    /// room for are said from there on the next time, and the sends wait on. A session that `holds` none
+    /// lets them go at once. The tokens are owed behind the JOINs to come as ever
+    /// (`GroupNotes::say_tokens_owed`). Under the row's send place and the session's lock.
+    #[cfg(wz_group_tokens_first)]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn say_tokens_first<Abi: EngineCallbacks>(
+        &self,
+        tables: &super::CoopTables<Abi>,
+        holds: bool,
+    ) -> bool {
+        let cells = self.cells();
+        if cells.set_tokens_mark(TOKENS_OWED, false) {
+            if !holds {
+                self.hold_sends(false);
+                return true;
+            }
+            let behind = (cells.untold.load(Ordering::Relaxed) & TOKENS_BEHIND) >> TOKENS_BEHIND_AT;
+            let begun = cells.beacons_near() > JOINS_ANSWERED + 1 && !self.facts().new_port;
+            cells.say_tokens(behind.checked_sub(1).unwrap_or(if begun { 2 } else { 1 }));
+        }
+        let owed = cells.untold.load(Ordering::Relaxed);
+        let from = (owed & WALK_PLACE).saturating_sub(1) as usize;
+        let Answering { group, told, .. } = self.facts().answering;
+        let again = super::replay::ToldAgain {
+            asks: false,
+            kinds: InterestKinds::TOKENS.bits(),
+            most: usize::MAX,
+        };
+        self.hold_sends(false);
+        let say = || {
+            super::replay::tell_group_again(tables, group, again, from, &mut |change| {
+                tell_group(told, self, change, &|said| self.tells(said, Telling::Again))
+            })
+        };
+        // A put laid meanwhile goes behind them.
+        #[cfg(wz_lays_on_groups)]
+        let stopped = self.steps.wake.laid.with_none_among(say);
+        #[cfg(not(wz_lays_on_groups))]
+        let stopped = say();
+        let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
+        self.steps.turn_ms.set(now_ms as u32);
+        if let Some(at) = stopped {
+            self.hold_sends(true);
+            let owes = walk_place_past(at) | (owed & !WALK_PLACE);
+            cells.untold.store(owes, Ordering::Release);
+            return false;
+        }
+        // The walk of the other kinds they were said in the midst of begins again, without them.
+        let left_out = owed & LEAVES_OUT
+            | (u32::from(InterestKinds::TOKENS.bits()) << LEAVES_OUT_AT) & LEAVES_OUT;
+        let all = (u32::from(u8::MAX) << LEAVES_OUT_AT) & LEAVES_OUT;
+        let walk = if left_out == all {
+            0
+        } else {
+            walk_place_past(0) | (owed & DECLARATIONS_ALONE) | left_out
+        };
+        let beside = owed & (NEWCOMERS | HELD | ANSWERED | TOKENS_BEHIND);
+        cells.untold.store(walk | beside, Ordering::Release);
+        #[cfg(wz_lays_on_groups)]
+        if self.steps.wake.laid.any() {
+            let _ = self.send_laid(RoomAsk::Tries);
+        }
+        true
     }
 
     /// `send`, a send of a message of the session, whose frame is left open for the messages after
@@ -7932,7 +8159,7 @@ impl<
     }
 
     /// Owe `what` behind that JOIN ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`], [`AWAITS_TELLING`]).
-    #[cfg(any(feature = "interest-answer", feature = "liveliness-get"))]
+    #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
     pub(super) fn await_join(&self, what: u8) {
         self.cells().await_join(what);
     }
@@ -7971,7 +8198,7 @@ impl<
 
     /// What waited for a JOIN that left, taken, but for Interests that wait for others yet
     /// ([`Self::keep_asked`]): 0 where none left. Under the row's send place.
-    #[cfg(any(feature = "interest-answer", feature = "liveliness-get"))]
+    #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
     pub(super) fn take_awaited(&self, tx: &GroupTx<K, C>) -> u8 {
         if !self.joined() {
             return 0;
@@ -8085,9 +8312,9 @@ impl<
 
     /// The members heard nothing of this session for a while, and may hear it from another address
     /// from its next JOIN on: its tokens are said behind that one and the one after
-    /// (`RowCells::say_tokens`). Nothing on a group no Interest is answered on. Under the session's
+    /// (`RowCells::say_tokens`). Nothing on a group whose dialect answers no Interest. Under the session's
     /// lock.
-    #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+    #[cfg(feature = "liveliness")]
     pub(super) fn owe_tokens(&self) {
         if self.answers_interests() {
             self.cells().owe_tokens_behind(2);
@@ -8098,7 +8325,7 @@ impl<
     /// ([`TOKENS_BEHIND`]). The last time waits for one some time after the time before: one that
     /// answers a member leaves within a moment of the last, and one stretch of lost datagrams would
     /// take both. Under the row's send place and the session's lock.
-    #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+    #[cfg(feature = "liveliness")]
     pub(super) fn say_tokens_owed(&self, tx: &GroupTx<K, C>) {
         let owed = self.cells().untold.load(Ordering::Relaxed);
         let walks = owed & WALK_PLACE != 0;
@@ -8590,6 +8817,9 @@ impl<
     pub(super) fn owes_members(&self) -> bool {
         // SAFETY: as `Self::owed`'s: no body of the notes that reaches it runs meanwhile.
         let owes_answer = KEEPS_ANSWERS && unsafe { &*self.owed_place() }.is_some();
+        // So are the tokens its sends wait for.
+        #[cfg(wz_group_tokens_first)]
+        let owes_answer = owes_answer || self.cells().has_tokens_mark(TOKENS_OWED);
         owes_answer || self.cells().untold.load(Ordering::Acquire) & !TOKENS_BEHIND != 0
     }
 
@@ -8660,10 +8890,15 @@ impl<
         let from = (owed & WALK_PLACE).saturating_sub(1) as usize;
         #[cfg(feature = "interest-answer")]
         let pace = self.slot.row().pace();
-        #[cfg(feature = "interest-answer")]
+        // Each turn is marked where the tokens are said again too (`GroupTx::told_lately`), paced
+        // where the build paces what it tells.
+        #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
         {
             let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&tx.actions.clock);
+            #[cfg(feature = "interest-answer")]
             let apart_ms = pace.as_ref().map_or(0, ReplayPacing::interval_ms);
+            #[cfg(not(feature = "interest-answer"))]
+            let apart_ms = 0;
             if !tx.steps.turn_begins(now_ms, apart_ms) {
                 untold.store(owed | later, Ordering::Release);
                 return;
@@ -8671,7 +8906,7 @@ impl<
         }
         let again = super::replay::ToldAgain {
             asks: cfg!(wz_told_at_once) && owed & DECLARATIONS_ALONE == 0,
-            #[cfg(feature = "interest-answer")]
+            #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
             kinds: !(((owed & LEAVES_OUT) >> LEAVES_OUT_AT) as u8),
             #[cfg(feature = "interest-answer")]
             most: pace.map_or(usize::MAX, |pace| pace.burst()),
@@ -8793,7 +9028,7 @@ impl<C: ClockSource + 'static> GroupClock<'_, C> {
 pub(super) enum KeptDue {
     /// The link keeps none.
     Nothing,
-    /// On the session's clock in microseconds, `NO_DUE` for one that waits for the program's room.
+    /// On the session's clock in microseconds, `NO_DUE` for one that waits for its link's room.
     At(u64),
     /// Another holder has the place: a send that leaves a frame kept has the row due itself
     /// (`GroupTx::arm_row`), and one that leaves it as it was, the lease's thread among them, does
@@ -9195,6 +9430,9 @@ impl<
         }
         let met_again = back || laid.is_some();
         if met_again {
+            // Ahead of the ask, which a send beside this step may answer with the JOIN at once.
+            #[cfg(wz_group_tokens_first)]
+            row.row().cells().set_tokens_mark(TOKENS_FIRST, true);
             row.row().cells().ask_join();
         }
         (met_again, laid)
@@ -9373,11 +9611,12 @@ impl<
     /// frame a message left open is owed a step whose try of the row's place found it held
     /// (`RowCells::owes_drive`), or while another holder of that place keeps the due of what the link keeps
     /// from being read ([`KeptDue::Held`]), or while a JOIN the socket refused is asked of its next step.
-    /// A link that keeps its frame for its program's room asks for no time, nor does what waits behind
-    /// that frame, nor what is owed while the link has no room, as `has_room` answers of the program's
+    /// A frame the link keeps for its room asks for no time, nor does what waits behind that frame, nor
+    /// what is owed, while the link has no room, as `has_room` answers of the program's
     /// link it is handed or else of the group's, asked as that begins and not again: a wait ends at the
     /// room (`RowCells::for_room`), so no look of the row's before it finds any. A stack that names no room
-    /// to wait for, or answers that it has some as it refuses, is offered what is owed on the tick.
+    /// to wait for, or answers that it has some as it refuses, is offered what is owed on the tick, and
+    /// the frame its link keeps at the next look.
     pub(super) fn due_us(
         &self,
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))] kept: KeptDue,
@@ -9413,11 +9652,11 @@ impl<
             let owes = owes || laid;
             (owes, keeps_asks)
         };
-        // What the group had no room for goes behind what its link keeps, so the program's room is
-        // what both wait for.
-        #[cfg(feature = "multicast-send-hold")]
+        // What the group had no room for goes behind what its link keeps, so one room is what both
+        // wait for.
+        #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
         let keeps = matches!(kept, KeptDue::At(wz_session_core::due_word::NO_DUE));
-        #[cfg(not(feature = "multicast-send-hold"))]
+        #[cfg(not(any(feature = "fragment-pacing", feature = "multicast-send-hold")))]
         let keeps = false;
         let (mut owes, mut keeps_asks) = owed();
         // What waits for the room already waits for the notice of it, and asks for none.
@@ -9426,7 +9665,7 @@ impl<
             // Ahead of the reads of what is owed (`RowCells::for_room`).
             cells.mark_waits_for_room(false);
             (owes, keeps_asks) = owed();
-            for_room = keeps || (owes || keeps_asks) && !has_room(row.facts().program_link());
+            for_room = (keeps || owes || keeps_asks) && !has_room(row.facts().program_link());
             if for_room {
                 cells.mark_waits_for_room(true);
             }
@@ -9443,6 +9682,13 @@ impl<
         };
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
         let drive_owed = drive_owed || matches!(kept, KeptDue::Held);
+        let due_us = if keeps && !for_room {
+            due_us.min(
+                (self.clock().now_us()).saturating_add(wz_runtime_coop::session_drive::LOOK_US),
+            )
+        } else {
+            due_us
+        };
         if !(owes && !for_room || drive_owed) {
             return due_us;
         }
@@ -9900,11 +10146,11 @@ const NEWCOMERS: u32 = 0;
 
 /// Beside those: the kinds that walk leaves out, the bits of `InterestKinds`, as each member it is
 /// for asked for them itself.
-#[cfg(feature = "interest-answer")]
+#[cfg(any(feature = "interest-answer", feature = "liveliness"))]
 const LEAVES_OUT: u32 = 0xf << LEAVES_OUT_AT;
-#[cfg(not(feature = "interest-answer"))]
+#[cfg(not(any(feature = "interest-answer", feature = "liveliness")))]
 const LEAVES_OUT: u32 = 0;
-#[cfg(feature = "interest-answer")]
+#[cfg(any(feature = "interest-answer", feature = "liveliness"))]
 const LEAVES_OUT_AT: u32 = u32::BITS - 6;
 
 /// The bit of those that says the key expressions are none of what the walk tells, so the members
@@ -9914,11 +10160,11 @@ const KEYS_KNOWN: u32 = (InterestKinds::KEYEXPRS.bits() as u32) << LEAVES_OUT_AT
 
 /// Beside them: how many of the group's next JOINs its tokens are said behind
 /// (`GroupNotes::say_tokens_owed`). No walk goes on for it, so it makes no row due.
-#[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+#[cfg(feature = "liveliness")]
 const TOKENS_BEHIND: u32 = 0b11 << TOKENS_BEHIND_AT;
-#[cfg(not(all(feature = "interest-answer", feature = "liveliness")))]
+#[cfg(not(feature = "liveliness"))]
 const TOKENS_BEHIND: u32 = 0;
-#[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+#[cfg(feature = "liveliness")]
 const TOKENS_BEHIND_AT: u32 = u32::BITS - 10;
 
 /// The bits of the place such a walk goes on from, past one.

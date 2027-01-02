@@ -245,6 +245,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_send_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_close_waits_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_close_bounds_sends)");
+    println!("cargo:rustc-check-cfg=cfg(wz_closes_by_turns)");
     println!("cargo:rustc-check-cfg=cfg(wz_close_hands_on)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
@@ -547,6 +548,12 @@ fn main() {
     let face_joins = set("CARGO_FEATURE_TRANSPORT_MULTILINK") && set("CARGO_FEATURE_LISTEN");
     if face_joins {
         println!("cargo:rustc-cfg=wz_face_joins");
+    }
+    // The session's close drains its links by turns, waiting between them with nothing held, and in
+    // one time with all else it waits for (`Session::drain_links`): where it has several, and where
+    // another thread may need the session meanwhile. One thread's one link is ended in one call.
+    if threads || takes_faces {
+        println!("cargo:rustc-cfg=wz_closes_by_turns");
     }
     let one_lock = threads && !face_locks;
     if one_lock {
@@ -1453,6 +1460,12 @@ fn main() {
     let tokens_first = set("CARGO_FEATURE_LIVELINESS") && send_waits && !one_link && !told_at_once;
     if tokens_first {
         println!("cargo:rustc-cfg=wz_tokens_first");
+    }
+    // So do a group's sends behind each JOIN its members know this node anew by
+    // (`GroupTx::say_tokens_first`), where that JOIN leaves under the row's own place.
+    println!("cargo:rustc-check-cfg=cfg(wz_group_tokens_first)");
+    if tokens_first && face_places && set("CARGO_FEATURE_GROUP") {
+        println!("cargo:rustc-cfg=wz_group_tokens_first");
     }
     if state_turns || (set("CARGO_FEATURE_GOSSIP") && !told_at_once) {
         println!("cargo:rustc-cfg=wz_state_turns");

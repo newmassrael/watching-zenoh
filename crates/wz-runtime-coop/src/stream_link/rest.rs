@@ -290,6 +290,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let kept = self.tx.keeps_for_room() || self.tx.keeps_for_step();
         #[cfg(not(feature = "app-link"))]
         let kept = self.tx.keeps_for_room();
+        #[cfg(feature = "fragment-pacing")]
+        let kept = kept || self.owes_refused();
         if kept {
             return true;
         }
@@ -351,9 +353,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if self.framing().opening() {
             return Some(false);
         }
-        self.tx
-            .owed_if_free()
-            .map(|owed| owed || self.framing().owes_control())
+        let owed = self.tx.owed_if_free()?;
+        #[cfg(feature = "fragment-pacing")]
+        let owed = owed || self.owes_refused();
+        Some(owed || self.framing().owes_control())
     }
 
     // The question of room now (`Self::room_for` waits on it): the link writes what its ring has

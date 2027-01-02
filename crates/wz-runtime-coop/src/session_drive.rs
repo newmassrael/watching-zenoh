@@ -313,15 +313,15 @@ pub trait LinkReadiness {
     /// [`SessionDatagramLink::close_turn`], taken by the drain of a session's links side by side
     /// alone: a build whose every table holds one face has no drain
     /// (`crate::faces::FacePlaces::closes_side_by_side`), and no entry here for it.
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     fn fact_close_turn(&self, now_us: u64) -> CloseTurn;
 
     /// [`SessionDatagramLink::read_out_turn`], beside that drain.
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     fn fact_read_out_turn(&self, now_us: u64) -> CloseTurn;
 
     /// [`SessionDatagramLink::asking_turn`], beside that drain.
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     fn fact_asking_turn(&self, asks: CloseAsks<'_>, now_us: u64) -> CloseTurn;
 
     /// [`SessionDatagramLink::step_due_ms`].
@@ -369,17 +369,17 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
         self.wake_on_input(waker);
     }
 
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     fn fact_close_turn(&self, now_us: u64) -> CloseTurn {
         self.close_turn(now_us)
     }
 
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     fn fact_read_out_turn(&self, now_us: u64) -> CloseTurn {
         self.read_out_turn(now_us)
     }
 
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     fn fact_asking_turn(&self, asks: CloseAsks<'_>, now_us: u64) -> CloseTurn {
         self.asking_turn(asks, now_us)
     }

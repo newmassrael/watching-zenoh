@@ -2682,6 +2682,11 @@
 "wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
 "wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf model" = ""
 
+# What a close counts of the puts its links owed (`session-counts`), refused puts left out.
+"wz-capi-coop:tests::close_drain:::42082914" = "wz-capi-coop|hook|tests::close_drain::|"
+"wz-capi-coop:tests::close_drain:::42082914 push" = ""
+"wz-capi-coop:tests::close_drain:::42082914 session-counts" = ""
+
 # What the close of a session does with what its links owe, in a build whose every send ends in the
 # call that makes it (without `reader-never-waits`): beside a read task, and where one thread steps
 # the faces a listener takes.
@@ -3047,6 +3052,27 @@
 "wz-capi-coop:tests::congestion::the_sessions_message_reading_counts_what_its_link_received:6ad5a2e4 group" = ""
 "wz-capi-coop:tests::congestion::the_sessions_message_reading_counts_what_its_link_received:6ad5a2e4 resource-snapshot" = ""
 "wz-capi-coop:tests::congestion::the_sessions_message_reading_counts_what_its_link_received:6ad5a2e4 transport-stats" = ""
+
+# A put its caller was refused for room is no loss of its link's (`session-counts`): the dial role's
+# face the only one, and the faces under the session's send lock.
+"wz-capi-coop:tests::datagram_congested:::42082914" = "wz-capi-coop|hook|tests::datagram_congested::|"
+"wz-capi-coop:tests::datagram_congested:::42082914 push" = ""
+"wz-capi-coop:tests::datagram_congested:::42082914 session-counts" = ""
+"wz-capi-coop:tests::datagram_congested:::6d1d391a" = "wz-capi-coop|hook|tests::datagram_congested::|"
+"wz-capi-coop:tests::datagram_congested:::6d1d391a -default" = ""
+"wz-capi-coop:tests::datagram_congested:::6d1d391a app-transport" = ""
+"wz-capi-coop:tests::datagram_congested:::6d1d391a link-facts" = ""
+"wz-capi-coop:tests::datagram_congested:::6d1d391a listen" = ""
+"wz-capi-coop:tests::datagram_congested:::6d1d391a liveliness" = ""
+"wz-capi-coop:tests::datagram_congested:::6d1d391a liveliness-get" = ""
+"wz-capi-coop:tests::datagram_congested:::6d1d391a push" = ""
+"wz-capi-coop:tests::datagram_congested:::6d1d391a query" = ""
+"wz-capi-coop:tests::datagram_congested:::6d1d391a queryable" = ""
+"wz-capi-coop:tests::datagram_congested:::6d1d391a routing-namespace" = ""
+"wz-capi-coop:tests::datagram_congested:::6d1d391a session-counts" = ""
+"wz-capi-coop:tests::datagram_congested:::6d1d391a std" = ""
+"wz-capi-coop:tests::datagram_congested:::6d1d391a threads" = ""
+"wz-capi-coop:tests::datagram_congested:::6d1d391a transport-stats" = ""
 "wz-capi-coop:tests::datagram_congested::a_declaration_its_host_refuses_beside_a_read_is_never_heard:6ddc4c8c" = "wz-capi-coop|hook|tests::datagram_congested::a_declaration_its_host_refuses_beside_a_read_is_never_heard|"
 "wz-capi-coop:tests::datagram_congested::a_declaration_its_host_refuses_beside_a_read_is_never_heard:6ddc4c8c declare" = ""
 "wz-capi-coop:tests::datagram_congested::a_declaration_its_host_refuses_beside_a_read_is_never_heard:6ddc4c8c interest-answer" = ""
@@ -5335,6 +5361,11 @@
 "wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 model" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 publish-targets" = ""
 
+# A put whose link goes in its wait where the dial role's face is the only one (`session-counts`).
+"wz-capi-coop:tests::lost_in_a_wait:::42082914" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
+"wz-capi-coop:tests::lost_in_a_wait:::42082914 push" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::42082914 session-counts" = ""
+
 # The same calls where the faces share the send lock and a call waits for room with nothing held
 # (`reader-never-waits` without `face-send-places`).
 "wz-capi-coop:tests::lost_in_a_wait:::4eb0a282" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
@@ -7186,6 +7217,23 @@
 "wz-capi-coop:tests::unasked:::4137ee12 reader-never-waits" = ""
 "wz-capi-coop:tests::unasked:::4137ee12 std" = ""
 
+# The same under the session's send lock, with what each link counts of what it refused.
+"wz-capi-coop:tests::unasked:::6d1d391a" = "wz-capi-coop|hook|tests::unasked::|"
+"wz-capi-coop:tests::unasked:::6d1d391a -default" = ""
+"wz-capi-coop:tests::unasked:::6d1d391a app-transport" = ""
+"wz-capi-coop:tests::unasked:::6d1d391a link-facts" = ""
+"wz-capi-coop:tests::unasked:::6d1d391a listen" = ""
+"wz-capi-coop:tests::unasked:::6d1d391a liveliness" = ""
+"wz-capi-coop:tests::unasked:::6d1d391a liveliness-get" = ""
+"wz-capi-coop:tests::unasked:::6d1d391a push" = ""
+"wz-capi-coop:tests::unasked:::6d1d391a query" = ""
+"wz-capi-coop:tests::unasked:::6d1d391a queryable" = ""
+"wz-capi-coop:tests::unasked:::6d1d391a routing-namespace" = ""
+"wz-capi-coop:tests::unasked:::6d1d391a session-counts" = ""
+"wz-capi-coop:tests::unasked:::6d1d391a std" = ""
+"wz-capi-coop:tests::unasked:::6d1d391a threads" = ""
+"wz-capi-coop:tests::unasked:::6d1d391a transport-stats" = ""
+
 # The same beside a read task, the faces under the session's send lock.
 "wz-capi-coop:tests::unasked:::954c16eb" = "wz-capi-coop|hook|tests::unasked::|"
 "wz-capi-coop:tests::unasked:::954c16eb -default" = ""
@@ -7199,6 +7247,21 @@
 "wz-capi-coop:tests::unasked:::954c16eb queryable" = ""
 "wz-capi-coop:tests::unasked:::954c16eb std" = ""
 "wz-capi-coop:tests::unasked:::954c16eb threads" = ""
+
+# The same in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`).
+"wz-capi-coop:tests::unasked:::e0b64c53" = "wz-capi-coop|hook|tests::unasked::|"
+"wz-capi-coop:tests::unasked:::e0b64c53 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::unasked:::e0b64c53 app-transport" = ""
+"wz-capi-coop:tests::unasked:::e0b64c53 link-facts" = ""
+"wz-capi-coop:tests::unasked:::e0b64c53 listen" = ""
+"wz-capi-coop:tests::unasked:::e0b64c53 liveliness" = ""
+"wz-capi-coop:tests::unasked:::e0b64c53 liveliness-get" = ""
+"wz-capi-coop:tests::unasked:::e0b64c53 push" = ""
+"wz-capi-coop:tests::unasked:::e0b64c53 query" = ""
+"wz-capi-coop:tests::unasked:::e0b64c53 queryable" = ""
+"wz-capi-coop:tests::unasked:::e0b64c53 routing-namespace" = ""
+"wz-capi-coop:tests::unasked:::e0b64c53 session-counts" = ""
+"wz-capi-coop:tests::unasked:::e0b64c53 transport-stats" = ""
 
 # The same where each face has a send place of its own, with what each link counts of the puts it
 # dropped (`transport-stats`).
@@ -11998,6 +12061,12 @@
 "wz-runtime-coop:faces::tests::searches:::0d49f674 group" = ""
 "wz-runtime-coop:faces::tests::searches:::0d49f674 model" = ""
 "wz-runtime-coop:faces::tests::searches:::0d49f674 session-unicast" = ""
+
+# A session's one face, its close drained by turns beside other threads (`closes-by-turns`).
+"wz-runtime-coop:faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns:7ae252a4" = "wz-runtime-coop|hook|faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns|"
+"wz-runtime-coop:faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns:7ae252a4 alloc" = ""
+"wz-runtime-coop:faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns:7ae252a4 closes-by-turns" = ""
+"wz-runtime-coop:faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns:7ae252a4 session-unicast" = ""
 
 # The totals of the supervisor's links, kept past each link it let go of (`lifetime-counts`).
 "wz-runtime-coop:faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted:031064eb" = "wz-runtime-coop|hook|faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted|"

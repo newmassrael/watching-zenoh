@@ -7707,6 +7707,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait.goes_first(put.body.block_first());
         let mut held = Some(core);
         let mut outcome = Ok(0);
+        #[cfg(wz_counts_refused)]
+        let mut refused = DroppedOn::none(0);
         let sender = self.chain_sender();
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let Some(mut core) = held.take().or_else(|| self.live_to_send()) else {
@@ -7747,6 +7749,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         to,
                         again,
                         no_room: Some(no_room),
+                        #[cfg(wz_counts_refused)]
+                        refused: Some(&mut refused),
                         sender,
                         wait: Some(wait),
                     };
@@ -7766,7 +7770,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         let made = pass(false, None, &mut no_room);
-        self.until_room(
+        let sent = self.until_room(
             0,
             wait,
             (made, no_room),
@@ -7775,7 +7779,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.count_unsent_drop();
                 Err(why)
             },
-        )
+        );
+        #[cfg(wz_counts_refused)]
+        self.lost_on(wait, &refused);
+        sent
     }
 
     /// Send `put` under the hold `core` its caller took, where every send ends in its call: one
@@ -8330,6 +8337,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     no_room.insert(at);
                     #[cfg(feature = "gossip")]
                     short.set(true);
+                }
+            }
+            #[cfg(all(wz_send_waits, wz_counts_refused))]
+            if sent.fate == LegFate::Refused {
+                if let Some(refused) = fan.refused.as_deref_mut() {
+                    refused.insert(at);
                 }
             }
             // The send's wait reads what the link made of it, a link that is down taking nothing.
@@ -9305,7 +9318,7 @@ fn push_ask(how: FaceSend) -> PushAsk {
 /// Whether a put sent as `how` says counts itself, once its passes are done, the links that refused it
 /// past its wait (`LegFate::Refused`): its passes alone know whether another link took it.
 const fn counts_refused_itself(how: FaceSend) -> bool {
-    cfg!(all(wz_face_places, wz_send_waits, wz_counts_refused)) && matches!(how, FaceSend::Spent)
+    cfg!(all(wz_send_waits, wz_counts_refused)) && matches!(how, FaceSend::Spent)
 }
 
 /// What an offer of a retried put that the link of `actions` answered `sent` came to: whether the
