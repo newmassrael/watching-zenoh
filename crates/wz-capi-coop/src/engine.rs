@@ -27249,6 +27249,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// waits for wakes it. The one end of every kind's call, as zenoh-pico's last drop of a
     /// subscription's record frees it (`vendor/zenoh-pico/src/session/subscription.c` @
     /// `_z_subscription_rc_drop(sub);`).
+    // In line: each call of an entity ends here, and all but the last of a retired row do nothing. The
+    // rest is a body of its own (`Self::let_go_over`), which a call of this one would carry to them.
+    #[inline(always)]
     fn entity_call_ended(&self, end: CallEnd) {
         self.call_ended(end, |tables, at| tables.release_entity_over(at));
     }

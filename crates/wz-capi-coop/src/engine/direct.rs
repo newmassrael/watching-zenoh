@@ -30522,36 +30522,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if legs.slot().is_some() {
             self.takes.plans_written.fetch_add(1, Ordering::Relaxed);
         }
-        let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
-            let pass = PlanPass { spent, again };
-            match legs {
-                PlanWrite::Plan(slot) => self.write_legs(slot, own, pass, no_room),
-                #[cfg(feature = "queryable")]
-                PlanWrite::Answer { leg, .. } => {
-                    self.write_answer_leg(legs, leg.at, own, pass, no_room)
-                }
-            }
+        let first = PlanPass {
+            spent: false,
+            again: None,
         };
         let mut no_room = DroppedOn::none(0);
-        pass(false, None, &mut no_room);
-        #[cfg(wz_request_planned)]
-        if let Some(own) = own.filter(|_| !no_room.is_empty()) {
-            super::replay::SendTo::on_wait(own, &no_room);
+        self.write_plan_pass(legs, own, first, &mut no_room);
+        // Most writes end with their first pass, and ask for no wait.
+        if !no_room.is_empty() {
+            #[cfg(wz_request_planned)]
+            if let Some(own) = own {
+                super::replay::SendTo::on_wait(own, &no_room);
+            }
+            let wait = SendWait::of(false).says_no_leg();
+            #[cfg(all(wz_behind_waiters, wz_replies_wait))]
+            let wait = {
+                // One made in a callback waits for no room (`Self::waits_for_no_room`).
+                let answer = matches!(legs, PlanWrite::Answer { .. });
+                wait.of_an_answer(answer).of_a_late_answer(answer)
+            };
+            self.until_room(
+                0,
+                &wait,
+                ((), no_room),
+                super::room_wait::EachPass::new(&mut |spent, again, no_room| {
+                    self.write_plan_pass(legs, own, PlanPass { spent, again }, no_room);
+                }),
+                |(), _| (),
+            );
         }
-        let wait = SendWait::of(false).says_no_leg();
-        #[cfg(all(wz_behind_waiters, wz_replies_wait))]
-        let wait = {
-            // One made in a callback waits for no room (`Self::waits_for_no_room`).
-            let answer = matches!(legs, PlanWrite::Answer { .. });
-            wait.of_an_answer(answer).of_a_late_answer(answer)
-        };
-        self.until_room(
-            0,
-            &wait,
-            ((), no_room),
-            super::room_wait::EachPass::new(&mut pass),
-            |(), _| (),
-        );
         #[cfg(test)]
         if let Some(slot) = legs.slot() {
             let left = (self.direct.iter()).any(|face| face.words.legs.leg(slot.at()).is_some());
@@ -30559,6 +30558,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 !left || self.live().is_none(),
                 "a leg left in a slot given back"
             );
+        }
+    }
+
+    /// The pass `pass` of `Self::write_plan` over the legs `legs`, the faces whose links had no room put
+    /// in `no_room`.
+    // In line at the first pass, which every write makes: a closure called there and handed to the
+    // wait besides is a body its address is taken of, whose call each write then pays.
+    #[cfg(wz_plans)]
+    #[inline(always)]
+    fn write_plan_pass(
+        &self,
+        legs: PlanWrite<'_, '_>,
+        own: Option<&OwnMsg<'_, L, C, Abi>>,
+        pass: PlanPass<'_>,
+        no_room: &mut DroppedOn,
+    ) {
+        match legs {
+            PlanWrite::Plan(slot) => self.write_legs(slot, own, pass, no_room),
+            #[cfg(feature = "queryable")]
+            PlanWrite::Answer { leg, .. } => {
+                self.write_answer_leg(legs, leg.at, own, pass, no_room);
+            }
         }
     }
 
