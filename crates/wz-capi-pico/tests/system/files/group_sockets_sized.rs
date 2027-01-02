@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! The buffers a group's locator states (`#so_rcvbuf=`, `#so_sndbuf=`), read back from the sockets the
-//! system gave the session: whichever door of the C surface named the group. What one member sends in
+//! What a group states of its sockets: the buffers of its locator (`#so_rcvbuf=`, `#so_sndbuf=`), read
+//! back from the sockets the system gave the session, and the loopback of its options, whichever door of the C surface named the group. What one member sends in
 //! a burst waits in the one joined socket of each other member, so a buffer that is not given is
 //! datagrams lost with nothing said.
 
 use std::ffi::{c_int, CStr, CString};
 
 use wz_capi_pico::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_OK};
-use wz_capi_pico::session_groups::zext_config_group;
+use wz_capi_pico::session_groups::{
+    zext_config_group, zext_group_options_default, zext_group_options_t, ZEXT_GROUP_LOOPBACK_OFF,
+};
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
     z_owned_session_t, z_session_drop, z_session_loan_mut, z_session_move, zp_config_insert,
@@ -184,5 +186,40 @@ fn a_group_stating_a_receive_buffer_under_the_least_is_refused() {
                 }
             }
         }
+    }
+}
+
+/// A group whose options state loopback off opens. This file's tests run on a Linux host, where off
+/// is the sender's choice; a host where it is the receiver's is stood in for by the link's own test
+/// (`wz-runtime-posix`'s `a_link_under_loopback_off_is_laid_where_the_option_is_the_receivers`).
+/// Turned red by a row's off refused on every host.
+#[test]
+fn a_group_stating_loopback_off_opens() {
+    let _program = crate::programs::admit();
+    // SAFETY: a fresh config and session of this test, each moved or dropped once.
+    unsafe {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        let loaned = z_config_loan_mut(&mut cfg);
+        assert_eq!(
+            zp_config_insert(loaned, Z_CONFIG_MODE_KEY, c"peer".as_ptr()),
+            Z_OK
+        );
+        let mut options: zext_group_options_t = std::mem::zeroed();
+        options.struct_size = size_of::<zext_group_options_t>();
+        zext_group_options_default(&mut options);
+        options.loopback = ZEXT_GROUP_LOOPBACK_OFF;
+        let locator = c"udp/239.255.77.75:7476#iface=lo";
+        assert_eq!(
+            zext_config_group(loaned, std::ptr::null(), locator.as_ptr(), &options),
+            Z_OK
+        );
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        assert_eq!(
+            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+            Z_OK
+        );
+        z_close(z_session_loan_mut(&mut session), std::ptr::null());
+        z_session_drop(z_session_move(&mut session));
     }
 }

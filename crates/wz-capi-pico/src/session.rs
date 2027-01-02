@@ -90,8 +90,6 @@ use wz_session_core::group_locator::{parse_group_locator, LEAST_STATED_RECEIVE_B
 use wz_session_core::group_locator::{udp_link_of, OpenSide, PairRule, UdpLink};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::placed::{place_within, ValuePlace, ValueWritten};
-#[cfg(all(feature = "os-host", feature = "multicast-transport"))]
-use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::policy::{
     AggregateFilterMatch, HandshakeCookie, Original, SessionPolicy, SnResolution,
     TxExpiryKeepsSession,
@@ -1752,12 +1750,11 @@ fn is_programs(cfg: &ConfigState, locator: &str) -> bool {
 
 /// The code `z_open` refuses the group `endpoint` with where its link is opened on the host's own
 /// sockets, for what those sockets could not carry out: a receive buffer stated too small for a
-/// burst of the group's members, and `loopback` off where the socket option is the receiver's
-/// (Windows). `loopback` is the group's own, its row's or the session's. `None` where the open goes
-/// on, and for a text that names no group, which the open's reading of it refuses. A group that
-/// rides the program's transport is not asked: its sockets are the program's.
+/// burst of the group's members. `None` where the open goes on, and for a text that names no group,
+/// which the open's reading of it refuses. A group that rides the program's transport is not asked:
+/// its sockets are the program's.
 #[cfg(all(feature = "os-host", feature = "multicast-transport"))]
-fn host_group_refused(endpoint: &str, loopback: MulticastLoopback) -> Option<ZResult> {
+fn host_group_refused(endpoint: &str) -> Option<ZResult> {
     let group = parse_group_locator(endpoint, PairRule::OF_THE_BUILD).ok()?;
     let udp = group.udp()?;
     let shown = wz_session_core::endpoint::ShownEndpoint(endpoint);
@@ -1769,16 +1766,6 @@ fn host_group_refused(endpoint: &str, loopback: MulticastLoopback) -> Option<ZRe
         );
         return Some(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
     }
-    #[cfg(all(windows, feature = "multicast-loopback"))]
-    if loopback == MulticastLoopback::Off {
-        wz_session_core::diag_warn!(
-            "z_open: the endpoint {shown} is refused: multicast-loopback is off, and this system's \
-             socket option is the receiver's, so it cannot keep what this node sends from the \
-             members on its host"
-        );
-        return Some(crate::result::ZEXT_ERR_UNSUPPORTED);
-    }
-    let _ = loopback;
     None
 }
 
@@ -2635,7 +2622,7 @@ fn read_asked<'cfg>(
     if let Some(code) = reading
         .group
         .filter(|group| !is_programs(cfg, group))
-        .and_then(|group| host_group_refused(group, policy.multicast_loopback()))
+        .and_then(host_group_refused)
     {
         cold_path();
         return Err(OpenRefused::GroupSockets(code));
@@ -2665,13 +2652,7 @@ fn read_asked<'cfg>(
             .groups
             .iter()
             .filter(|row| !is_programs(cfg, &row.endpoint))
-            .find_map(|row| {
-                let loopback = row.options.loopback;
-                host_group_refused(
-                    &row.endpoint,
-                    loopback.unwrap_or_else(|| policy.multicast_loopback()),
-                )
-            })
+            .find_map(|row| host_group_refused(&row.endpoint))
         {
             cold_path();
             return Err(OpenRefused::GroupSockets(code));

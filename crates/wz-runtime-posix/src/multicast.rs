@@ -267,10 +267,6 @@ pub enum PlanError {
     /// `#so_rcvbuf=` states fewer bytes than [`LEAST_STATED_RECEIVE_BYTES`].
     #[cfg(all(feature = "host-multicast", feature = "stream-socket-buffers"))]
     ReceiveBufferSmall(u32),
-    /// The `multicast-loopback` policy is off and this host's socket option is the receiver's, so no
-    /// socket keeps what a node sends from the other members on its host.
-    #[cfg(all(feature = "host-multicast", feature = "multicast-loopback"))]
-    LoopbackOffUnheld,
     /// No step of the rule `#iface=` names found an interface on this host.
     #[cfg(feature = "interface-rule")]
     RuleFoundNone,
@@ -290,10 +286,6 @@ impl PlanError {
         }
         #[cfg(all(feature = "host-multicast", feature = "stream-socket-buffers"))]
         if matches!(self, Self::ReceiveBufferSmall(_)) {
-            return true;
-        }
-        #[cfg(all(feature = "host-multicast", feature = "multicast-loopback"))]
-        if matches!(self, Self::LoopbackOffUnheld) {
             return true;
         }
         matches!(
@@ -349,11 +341,6 @@ impl fmt::Display for PlanError {
                 f,
                 "#so_rcvbuf={bytes} is under {LEAST_STATED_RECEIVE_BYTES}, the least that holds \
                  what a group's members send while a reader comes late"
-            ),
-            #[cfg(all(feature = "host-multicast", feature = "multicast-loopback"))]
-            Self::LoopbackOffUnheld => f.write_str(
-                "multicast-loopback is off, which this host cannot carry out: its option is the \
-                 receiver's, so it would not keep what this node sends from the members on its host",
             ),
             #[cfg(feature = "interface-rule")]
             Self::RuleFoundNone => f.write_str(
@@ -1688,8 +1675,6 @@ fn lay_link_told<S: MulticastSocket>(
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
     #[cfg(all(feature = "host-multicast", feature = "stream-socket-buffers"))]
     receive_stated_holds(cfg)?;
-    #[cfg(all(feature = "host-multicast", feature = "multicast-loopback"))]
-    loopback_held(cfg.loopback, S::LOOPBACK_OFF_KEEPS_SENDS)?;
     let mut plan = Plan::unpinned(group);
     let hops = plan.link_into(cfg)?;
     // Read ahead of the joins, so an address given again while they are made is not the link's.
@@ -1726,6 +1711,14 @@ fn lay_link_told<S: MulticastSocket>(
     // Told once for the link: the system's maximum is every socket's of it.
     #[cfg(feature = "host-multicast")]
     tell_receive_room(cfg, short);
+    #[cfg(all(feature = "host-multicast", feature = "multicast-loopback"))]
+    if off_is_the_receivers(cfg.loopback, S::LOOPBACK_OFF_KEEPS_SENDS) {
+        wz_session_core::diag_warn!(
+            "multicast-loopback is off, which on this system is the receiver's choice: this node \
+             hears nothing from members on its own host, and two members of one host that both \
+             state off do not hear each other"
+        );
+    }
     #[cfg(not(feature = "host-multicast"))]
     let _ = short;
     // The link sends on this socket alone, so it alone is marked, as upstream's link marks its own.
@@ -1867,14 +1860,12 @@ fn receive_stated_holds(cfg: &SocketConfig<'_>) -> Result<(), PlanError> {
     }
 }
 
-/// Refuse `loopback` off on a host whose option does not keep what a node sends from the other
-/// members on it (`keeps_sends`): of a group's link and of a scout's ask sockets alike.
+/// Whether `loopback` off chooses what this host's sockets hear and not what they send, as it does
+/// where the option is the receiver's (`keeps_sends` false): a meaning of its own, which the open
+/// of a group's link tells.
 #[cfg(all(feature = "host-multicast", feature = "multicast-loopback"))]
-pub fn loopback_held(loopback: Loopback, keeps_sends: bool) -> Result<(), PlanError> {
-    match loopback {
-        Loopback::Off if !keeps_sends => Err(PlanError::LoopbackOffUnheld),
-        _ => Ok(()),
-    }
+fn off_is_the_receivers(loopback: Loopback, keeps_sends: bool) -> bool {
+    matches!(loopback, Loopback::Off) && !keeps_sends
 }
 
 /// Tell what the joined socket of a link holds short of a group's need: a stated size under
@@ -5005,8 +4996,9 @@ mod tests {
 
     wz_runtime_coop::with_heap_link_seams! {
         /// A socket of no host, which keeps each membership it is asked for and the interface it is
-        /// told to leave by, and refuses a membership on [`Self::GONE`].
-        struct NoHost {
+        /// told to leave by, and refuses a membership on [`Self::GONE`]. Its loopback option is the
+        /// sender's, or with `KEEPS_SENDS` false the receiver's.
+        struct NoHost<const KEEPS_SENDS: bool = true> {
             joins: core::cell::RefCell<Vec<(IpAddr, GroupInterface)>>,
             /// The code a membership is refused with, 0 for none.
             refuses: core::cell::Cell<c_int>,
@@ -5030,7 +5022,7 @@ mod tests {
                 const { core::cell::RefCell::new(Vec::new()) };
         }
 
-        impl NoHost {
+        impl<const KEEPS_SENDS: bool> NoHost<KEEPS_SENDS> {
             /// The code this stack refuses a member's second join with.
             const MEMBER: c_int = libc::EADDRINUSE;
             /// A number of no open socket, which no egress is stated of.
@@ -5040,7 +5032,7 @@ mod tests {
             const GONE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 66);
         }
 
-        impl DatagramSocket for NoHost {
+        impl<const KEEPS_SENDS: bool> DatagramSocket for NoHost<KEEPS_SENDS> {
             type Error = PosixNetError;
             type Carried = wz_runtime_coop::erased_socket::Present;
             type Waits = wz_runtime_coop::session_drive::NoWaits;
@@ -5108,7 +5100,10 @@ mod tests {
             }
         }
 
-        impl MulticastSocket for NoHost {
+        impl<const KEEPS_SENDS: bool> MulticastSocket for NoHost<KEEPS_SENDS> {
+            #[cfg(feature = "multicast-loopback")]
+            const LOOPBACK_OFF_KEEPS_SENDS: bool = KEEPS_SENDS;
+
             fn bind_shared(_at: SocketAddr) -> Result<Self, PosixNetError> {
                 Ok(Self {
                     joins: core::cell::RefCell::default(),
@@ -5390,9 +5385,9 @@ mod tests {
                 .collect();
             for (refuses, sender, returns) in [
                 (0, SENDER, true),
-                (NoHost::MEMBER, SENDER, true),
+                (<NoHost>::MEMBER, SENDER, true),
                 (libc::ENODEV, SENDER, false),
-                (0, NoHost::CLOSED, false),
+                (0, <NoHost>::CLOSED, false),
             ] {
                 let case = alloc::format!("{refuses} {sender}");
                 LEFT_BY.take();
@@ -5442,7 +5437,7 @@ mod tests {
         fn a_joined_socket_is_widened_to_two_messages_and_never_narrowed() {
             let widened = |holds, allows| {
                 let [read, write] = [(); 2].map(|()| {
-                    let socket = NoHost::bind_shared(SocketAddr::from((GROUP, 7446)));
+                    let socket = <NoHost>::bind_shared(SocketAddr::from((GROUP, 7446)));
                     NoHost {
                         receives: core::cell::Cell::new(holds),
                         allows,
@@ -5474,7 +5469,7 @@ mod tests {
             const { assert!(GROUP_RECEIVE_BYTES >= 1_310_720) };
             let widened = |holds: u32, refuses_past| {
                 let [read, write] = [(); 2].map(|()| {
-                    let socket = NoHost::bind_shared(SocketAddr::from((GROUP, 7446)));
+                    let socket = <NoHost>::bind_shared(SocketAddr::from((GROUP, 7446)));
                     NoHost {
                         receives: core::cell::Cell::new(Some(holds)),
                         allows: Some(u32::MAX),
@@ -5540,19 +5535,37 @@ mod tests {
             assert_eq!(short_of_need(None), None, "CONTROL: none stated");
         }
 
-        /// Off is refused where the socket option is the receiver's, which would keep nothing of what
-        /// this node sends from the members on its host, and on and the system's own are taken there.
-        /// Turned red by off set on the sockets of such a host.
+        /// Off is the receiver's choice, which the open tells, only where the socket option is the
+        /// receiver's: on and the system's own are told nowhere, and neither is off where the option
+        /// is the sender's (the CONTROL). Turned red by off told of on a host whose option is the
+        /// sender's.
         #[cfg(feature = "multicast-loopback")]
         #[test]
-        fn loopback_off_is_refused_where_the_option_is_the_receivers() {
-            let refused = Err(PlanError::LoopbackOffUnheld);
-            assert_eq!(loopback_held(Loopback::Off, false), refused);
-            assert_eq!(loopback_held(Loopback::Off, true), Ok(()), "CONTROL");
+        fn loopback_off_is_the_receivers_choice_where_the_option_is() {
+            assert!(off_is_the_receivers(Loopback::Off, false));
+            assert!(!off_is_the_receivers(Loopback::Off, true), "CONTROL");
             for loopback in [Loopback::On, Loopback::OsDefault] {
-                assert_eq!(loopback_held(loopback, false), Ok(()), "{loopback:?}");
+                assert!(!off_is_the_receivers(loopback, false), "{loopback:?}");
             }
-            assert!(PlanError::LoopbackOffUnheld.lasts());
+        }
+
+        /// A link under loopback off is laid on a host of either option: where it is the receiver's,
+        /// off means what that host's option does, which the open tells and does not refuse. Turned
+        /// red by off refused for the option's side.
+        #[cfg(feature = "multicast-loopback")]
+        #[test]
+        fn a_link_under_loopback_off_is_laid_where_the_option_is_the_receivers() {
+            let cfg = SocketConfig {
+                iface: Some(LOOPBACK_IFACE),
+                loopback: Loopback::Off,
+                ..SocketConfig::default()
+            };
+            let group = IpAddr::V4(GROUP);
+            assert_eq!(
+                lay_link::<NoHost<false>>(group, 7446, &cfg).err(),
+                None
+            );
+            assert_eq!(lay_link::<NoHost>(group, 7446, &cfg).err(), None, "CONTROL");
         }
 
         /// A link whose locator states a buffer is refused for good on a stack that sizes no socket,
@@ -5599,7 +5612,7 @@ mod tests {
                     .map(|on| (IpAddr::V4(GROUP), GroupInterface::V4(*on)))
                     .collect()
             };
-            let named = [first, NoHost::GONE, second];
+            let named = [first, <NoHost>::GONE, second];
             let on = named.map(MulticastInterface::from);
             assert_eq!(
                 heard(IpAddr::V4(GROUP), AnswerOn::Named(&on)),

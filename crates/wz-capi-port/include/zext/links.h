@@ -126,8 +126,13 @@ typedef uint8_t zext_group_loopback_t;
                                                          system's default */
 #define ZEXT_GROUP_LOOPBACK_ON ((zext_group_loopback_t)2)  /* what the session
                           sends to the group reaches the members on its host */
-#define ZEXT_GROUP_LOOPBACK_OFF ((zext_group_loopback_t)3) /* it does not; a
-                              Windows host cannot carry this out (z_open) */
+#define ZEXT_GROUP_LOOPBACK_OFF ((zext_group_loopback_t)3) /* the system's
+                      option off, whose side is the system's: on Linux the
+                      sender's, so no member on this host hears what this
+                      session sends; on Windows the receiver's, so this session
+                      hears nothing from its own host, and two members on one
+                      host that both state it do not hear each other (z_open
+                      tells so in the log) */
 
 /* Which end opened a link (zext_link_facts_t). */
 typedef uint8_t zext_link_role_t;
@@ -925,12 +930,8 @@ ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options
  * the session's MAX_SESSION_GROUPS admits (zext/limits states it, up to the
  * build's), a group joined twice, a batch past the session's multicast batch
  * and a receive buffer stated under 400000 for a group on the system's
- * sockets, the listen key's among them; with ZEXT_ERR_UNSUPPORTED, on Windows,
- * a loopback off, stated for such a group or the session's, since the socket
- * option there is the receiver's and cannot keep what this node sends from the
- * other members on its host (a scout's ask sockets are refused it the same,
- * so z_scout and the look an open makes with no locator ask nobody there);
- * with ZEXT_ERR_GROUP_DESTINATION_UNKNOWN two groups on one port whose
+ * sockets, the listen key's among them; with
+ * ZEXT_ERR_GROUP_DESTINATION_UNKNOWN two groups on one port whose
  * datagrams the links cannot tell apart (errors.h states which are told
  * apart); with ZEXT_ERR_UNSUPPORTED a loopback stated
  * for a group that rides the program's transport, whose sockets are the
