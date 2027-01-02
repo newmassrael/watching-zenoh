@@ -4236,8 +4236,19 @@ impl State {
             return None;
         }
         let let_go = state.went.take(SourceState::LET_GO);
+        // Nothing of it went on, and its own get is over while every publisher's history is asked still,
+        // which asks again by itself and ever more seldom: one more of its own at each live sample would
+        // have a cache that goes on with the newest question alone begin again each time.
+        #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+        let asked = !state.delivers()
+            && state.marks.has(SourceState::ASKED_FIRST)
+            && !state.went.has(SourceState::WAITED)
+            && self.every.out != 0
+            && self.every.owes() == Owes::ANSWER;
+        #[cfg(not(all(feature = "engine-host", feature = "advanced-history")))]
+        let asked = false;
         let asks = if state.held.len() != 0 {
-            recovers || let_go
+            recovers && !asked || let_go
         } else {
             // Asked in vain from here before, it is told by the number of the next that comes.
             let next = state.last_sn().map(|last| last.wrapping_add(1));
