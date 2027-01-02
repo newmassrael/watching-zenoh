@@ -363,14 +363,15 @@ fn a_group_whose_stack_is_full_is_due_no_step_until_it_has_room() {
     });
 }
 
-/// A member's Interest whose second declaration the socket refuses is owed, with no Final
-/// sent: begun again apart from what else is told, as what left of it is not known
-/// (`answer_awaited`), it finds room for none. Once the socket takes datagrams again, the refused
-/// declaration leaves from where the group kept it, and the next walk goes on with the answer, as a
-/// link's does: each told once from then on, its one Final last. Nothing of it is counted as dropped. CONTROL: the first declaration left before the socket
-/// filled. Turned red by an answer that sends its Final past the refusal (`MemberAnswer::step`), by an
-/// owed answer no walk goes on with (`GroupNotes::answer_owed`), by one a walk writes from its first
-/// row, or by a refusal counted as a drop.
+/// A member's Interest whose second declaration the socket refuses is owed, with no Final sent. Once the
+/// socket takes datagrams again, the refused declaration leaves from where the group kept it, and the
+/// answer goes on past it, as a link's does: its one Final last. Where a member's Interest is kept until
+/// it is answered (`interest-answer`) each declaration is told once; where it is not, the answer was
+/// begun again apart from what else is told, as what left of it is not known, and those before the
+/// refusal are told twice. Nothing of it is counted as dropped. CONTROL: the first declaration left
+/// before the socket filled. Turned red by an answer that sends its Final past the refusal
+/// (`MemberAnswer::step`), by an owed answer no step goes on with (`GroupNotes::answers_go_on`), by one
+/// written again from its first row, or by a refusal counted as a drop.
 #[cfg(feature = "group-answer-resume")]
 #[test]
 fn an_answer_the_socket_refuses_part_of_is_owed_and_goes_on_with_one_final() {
@@ -404,16 +405,16 @@ fn an_answer_the_socket_refuses_part_of_is_owed_and_goes_on_with_one_final() {
             said(&network, since, Some(INTEREST)).contains(&Said::Final)
         });
         read_on(&turns);
+        let twice = if cfg!(feature = "interest-answer") {
+            0
+        } else {
+            2
+        };
+        let mut whole = vec![Said::Subscriber; 3 + twice];
+        whole.push(Said::Final);
         assert_eq!(
             declarations(&said(&network, since, Some(INTEREST))),
-            [
-                Said::Subscriber,
-                Said::Subscriber,
-                Said::Subscriber,
-                Said::Subscriber,
-                Said::Subscriber,
-                Said::Final
-            ],
+            whole,
             "the refused declaration as the socket took it, then the answer, one Final"
         );
         assert_eq!(

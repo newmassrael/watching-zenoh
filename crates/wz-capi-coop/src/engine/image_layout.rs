@@ -210,7 +210,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     #[cfg(feature = "node-clock")]
     engine.push(("node_clock", offset_of!(Engine, node_clock)));
     #[cfg(feature = "ticker")]
-    engine.push(("next_local", offset_of!(Engine, next_local)));
+    engine.push(("jobs_fns", offset_of!(Engine, jobs_fns)));
     #[cfg(feature = "threads")]
     engine.push(("reader", offset_of!(Engine, reader)));
     #[cfg(feature = "threads")]
@@ -537,7 +537,7 @@ fn the_registry_follows_what_lies_ahead_where_the_block_is_committed_in_parts() 
 }
 
 /// What an open writes whole ahead of the registry lies on the block's first page, the planes of the
-/// state's places last: the places of the faces' rooms, which it leaves unwritten, lie past them.
+/// state's places last: the place of a lone face's room, which it leaves unwritten, lies past them.
 /// Turned red by a field the open writes declared after those, or by fields that no longer leave the
 /// planes the page.
 #[cfg(wz_rows_apart)]

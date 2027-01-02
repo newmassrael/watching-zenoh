@@ -249,6 +249,36 @@ pub trait HostChannel: 'static {
     fn drop_reason(error: wz_runtime_coop::tls_stream::PolicyError<Self::Policy>) -> (u64, u32);
 }
 
+/// The maker of `H`'s policy of a pre-shared key ([`HostChannel::psk`]), as a caller that carries
+/// pre-shared keys hands it; `None` for one that carries none, whose endpoint that states a key is
+/// refused. What the maker reaches is linked only into a program that hands one.
+#[cfg(feature = "link-tls-psk")]
+pub type PreSharedKeys<H> =
+    Option<fn(&TlsPsk) -> Result<<H as HostChannel>::Policy, ChannelError<H>>>;
+/// A build with no pre-shared keys has no maker to hand.
+#[cfg(not(feature = "link-tls-psk"))]
+pub type PreSharedKeys<H> = Option<core::marker::PhantomData<fn() -> H>>;
+
+/// The policy of the key `psk` by `keys`, refused where the caller carries no pre-shared keys.
+#[cfg(feature = "link-tls-psk")]
+fn named_key<H: HostChannel>(
+    keys: PreSharedKeys<H>,
+    psk: &TlsPsk,
+) -> Result<H::Policy, ChannelError<H>> {
+    let make = keys.ok_or(HostTlsError::Config(
+        "a pre-shared key is stated and the session names no pre-shared keys",
+    ))?;
+    make(psk)
+}
+
+/// Every key maker this build has: what a caller that does not choose its behaviours hands.
+pub fn own_keys<H: HostChannel>() -> PreSharedKeys<H> {
+    #[cfg(feature = "link-tls-psk")]
+    return Some(H::psk);
+    #[cfg(not(feature = "link-tls-psk"))]
+    None
+}
+
 /// The `tls/` dial of a host stack: the secure channel `H` seals over the streams `D` connects,
 /// under the material a config resolved.
 ///
@@ -397,8 +427,16 @@ where
         clock: &C,
     ) -> Result<Self, ChannelError<H>> {
         let mut place = MaybeUninit::uninit();
-        let dial = SessionDial::Stated;
-        Self::from_config_in(inner, config, dial, accept_timeout_ms, clock, &mut place)?;
+        let (dial, keys) = (SessionDial::Stated, own_keys::<H>());
+        Self::from_config_in(
+            inner,
+            config,
+            dial,
+            keys,
+            accept_timeout_ms,
+            clock,
+            &mut place,
+        )?;
         // SAFETY: written whole by the `Ok` above.
         Ok(unsafe { place.assume_init() })
     }
@@ -411,6 +449,7 @@ where
         inner: D,
         config: &CapiTlsConfig,
         dial: SessionDial,
+        keys: PreSharedKeys<H>,
         accept_timeout_ms: u64,
         clock: &C,
         place: &'p mut MaybeUninit<Self>,
@@ -419,14 +458,17 @@ where
             ensure_started::<H>()?;
         }
         let (dialer, dial_roots) = match dial {
-            SessionDial::Stated => Self::dial_of(inner.clone(), config)?,
-            SessionDial::Found => left_out(Self::dial_of(inner.clone(), config), |refused| {
-                wz_session_core::diag_warn!("a tls/ dial is refused as it is made: {refused}");
-            })?,
+            SessionDial::Stated => Self::dial_of(inner.clone(), config, keys)?,
+            SessionDial::Found => {
+                left_out(Self::dial_of(inner.clone(), config, keys), |refused| {
+                    wz_session_core::diag_warn!("a tls/ dial is refused as it is made: {refused}");
+                })?
+            }
             SessionDial::Unread => (None, None),
         };
-        let (listener, listen_roots) = Self::listen_of(inner, config, accept_timeout_ms, clock)?
-            .map_or((None, None), |(l, r)| (Some(l), r));
+        let (listener, listen_roots) =
+            Self::listen_of(inner, config, keys, accept_timeout_ms, clock)?
+                .map_or((None, None), |(l, r)| (Some(l), r));
         Ok(place.write(Self {
             dialer,
             dial_roots,
@@ -457,7 +499,16 @@ where
             SessionDial::Unread
         };
         let mut place = MaybeUninit::uninit();
-        Self::from_config_in(inner, config, dial, accept_timeout_ms, clock, &mut place)?;
+        let keys = own_keys::<H>();
+        Self::from_config_in(
+            inner,
+            config,
+            dial,
+            keys,
+            accept_timeout_ms,
+            clock,
+            &mut place,
+        )?;
         // SAFETY: written whole by the `Ok` above.
         Ok(unsafe { place.assume_init() })
     }
@@ -477,17 +528,19 @@ where
         clock: &C,
     ) -> Result<Self, ChannelError<H>> {
         let mut place = MaybeUninit::uninit();
-        Self::from_session_in(inner, tls, accept_timeout_ms, clock, &mut place)?;
+        let keys = own_keys::<H>();
+        Self::from_session_in(inner, tls, keys, accept_timeout_ms, clock, &mut place)?;
         // SAFETY: written whole by the `Ok` above.
         Ok(unsafe { place.assume_init() })
     }
 
     /// [`Self::from_session`] written at `place`, where its maker keeps it, so no frame holds a
     /// copy of it on its way there: `Ok` once it lies there whole, and `Err` with nothing left
-    /// there.
+    /// there. A key an endpoint or the session states is made by `keys`.
     pub fn from_session_in(
         inner: D,
         tls: &SessionTls,
+        keys: PreSharedKeys<H>,
         accept_timeout_ms: u64,
         clock: &C,
         place: &mut MaybeUninit<Self>,
@@ -496,12 +549,13 @@ where
             inner.clone(),
             &tls.session,
             tls.dial,
+            keys,
             accept_timeout_ms,
             clock,
             place,
         )?;
         if let Err(refused) =
-            made.add_endpoints(inner, &tls.endpoints, accept_timeout_ms, clock, false)
+            made.add_endpoints(inner, &tls.endpoints, keys, accept_timeout_ms, clock, false)
         {
             // SAFETY: written whole above, reached through nothing else, and read by nothing
             // after.
@@ -526,7 +580,8 @@ where
         let mut made =
             Self::from_config_at_link(inner.clone(), &tls.session, accept_timeout_ms, clock, dials)
                 .map_err(LinkRefused::session)?;
-        made.add_endpoints(inner, &tls.endpoints, accept_timeout_ms, clock, true)?;
+        let keys = own_keys::<H>();
+        made.add_endpoints(inner, &tls.endpoints, keys, accept_timeout_ms, clock, true)?;
         Ok(made)
     }
 
@@ -536,6 +591,7 @@ where
         &mut self,
         inner: D,
         endpoints: &[EndpointTls],
+        keys: PreSharedKeys<H>,
         accept_timeout_ms: u64,
         clock: &C,
         at_link: bool,
@@ -559,10 +615,11 @@ where
                     let made = if !own.dials {
                         (None, None)
                     } else if at_link {
-                        left_out(Self::dial_of(inner.clone(), &own.tls), |_| ())
+                        left_out(Self::dial_of(inner.clone(), &own.tls, keys), |_| ())
                             .map_err(LinkRefused::session)?
                     } else {
-                        Self::dial_of(inner.clone(), &own.tls).map_err(LinkRefused::session)?
+                        Self::dial_of(inner.clone(), &own.tls, keys)
+                            .map_err(LinkRefused::session)?
                     };
                     let dial = match made {
                         (Some(dial), roots) => Some((dial, roots)),
@@ -574,7 +631,7 @@ where
                 }
                 TlsRole::Listen => {
                     let timeout_ms = own.handshake_timeout_ms.unwrap_or(accept_timeout_ms);
-                    let listen = Self::listen_of(inner.clone(), &own.tls, timeout_ms, clock)
+                    let listen = Self::listen_of(inner.clone(), &own.tls, keys, timeout_ms, clock)
                         .map_err(|refused| LinkRefused {
                             listener: Some(own.row),
                             refused,
@@ -589,14 +646,20 @@ where
     }
 
     /// The dial `config` states and the roots it verifies against; none without roots.
-    fn dial_of(inner: D, config: &CapiTlsConfig) -> Result<DialHalf<D, H>, ChannelError<H>> {
+    fn dial_of(
+        inner: D,
+        config: &CapiTlsConfig,
+        keys: PreSharedKeys<H>,
+    ) -> Result<DialHalf<D, H>, ChannelError<H>> {
         // A pre-shared key is the whole of the link's material: no chain is verified or
         // presented, so no roots are asked for.
         #[cfg(feature = "link-tls-psk")]
         if let Some(psk) = config.psk.get() {
-            let dial = TlsDial::new(inner, H::psk(psk)?);
+            let dial = TlsDial::new(inner, named_key::<H>(keys, psk)?);
             return Ok((Some(dial), None));
         }
+        #[cfg(not(feature = "link-tls-psk"))]
+        let _ = keys;
         let mutual = config.require_client_auth;
 
         // The dial verifies the server against the roots the config names, or the library's own
@@ -629,18 +692,21 @@ where
     fn listen_of(
         inner: D,
         config: &CapiTlsConfig,
+        keys: PreSharedKeys<H>,
         accept_timeout_ms: u64,
         clock: &C,
     ) -> Result<Option<OwnListen<D, C, H>>, ChannelError<H>> {
         // A listener of a pre-shared key presents no chain and verifies none.
         #[cfg(feature = "link-tls-psk")]
         if let Some(psk) = config.psk.get() {
-            let dial = TlsDial::new(inner, H::psk(psk)?).with_accept(ClockedAccept {
+            let dial = TlsDial::new(inner, named_key::<H>(keys, psk)?).with_accept(ClockedAccept {
                 clock: clock.clone(),
                 timeout_ms: accept_timeout_ms,
             });
             return Ok(Some((dial, None)));
         }
+        #[cfg(not(feature = "link-tls-psk"))]
+        let _ = keys;
         let mutual = config.require_client_auth;
 
         // The listen presents the `listen_*` pair; under mutual TLS it also requires a client

@@ -49,7 +49,7 @@ fn a_droppable_put_behind_a_put_that_waits_for_the_groups_room_ends_at_its_own_w
         let sim = Sim::new(seed);
         let member = full_member(&sim, u64::MAX);
         let behind = Rc::new(Cell::new(None));
-        sim.beside_idle_wait(|| true, {
+        sim.beside_withheld_room({
             let (member, clock, behind) = (member.clone(), sim.clock(), Rc::clone(&behind));
             move || behind.set(Some(answer_on(&clock, &member, CongestionControl::Drop)))
         });
@@ -79,7 +79,7 @@ fn a_droppable_put_behind_a_put_the_groups_room_comes_for_is_sent() {
         let member = full_member(sim, FULL_FOR);
         let sent = sim.sent_to_group(GROUP_AT);
         let waits = Arc::new(Parker::new());
-        sim.beside_idle_wait(|| true, {
+        sim.beside_withheld_room({
             let (waits, clock) = (Arc::clone(&waits), sim.clock());
             move || {
                 clock.advance_ms(FULL_FOR.div_ceil(1_000));

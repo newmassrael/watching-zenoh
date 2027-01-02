@@ -956,6 +956,13 @@ impl Cut {
             assert_eq!(so_far(), (held, 0), "CONTROL: {what}: a node may come");
             sim.advance_ms(1);
             rest();
+        } else if !ended {
+            // A get that ends beside another has the subscriber told of it first, and that nobody comes
+            // at the step after, which waits for nothing before.
+            sim.spend_idle_waits();
+            let since_us = sim.clock().now_us();
+            sim.reads_until(&engine, "what came before the loss", || so_far().1 != 0);
+            assert_eq!(sim.clock().now_us(), since_us, "{what}: at once");
         }
         assert_eq!(so_far(), (vec![1, 2, 3], 1), "{what}");
         sim.advance_ms(4 * Self::WAITS_MS);

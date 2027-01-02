@@ -51,6 +51,8 @@ use crate::channel::{
 };
 #[cfg(feature = "psk")]
 use crate::channel::{Psk, PskVersions};
+#[cfg(feature = "psk")]
+use crate::ffi;
 #[cfg(feature = "vendored")]
 use crate::refusal::Refusal;
 
@@ -374,7 +376,9 @@ enum Policy<P: Keeps> {
     Pinned(&'static Identity),
     Chain(ChainTrust<P::In<Identity>>),
     #[cfg(feature = "psk")]
-    Psk(P::In<Psk>, PskVersions),
+    // What configures its sessions is held beside the key, so a program that makes no policy of a
+    // key links none of that.
+    Psk(P::In<Psk>, PskVersions, ffi::PskConfigure),
 }
 
 // Not derived: a derive would ask `Clone` of what the values are kept in.
@@ -384,7 +388,7 @@ impl<P: Keeps> Clone for Policy<P> {
             Self::Pinned(identity) => Self::Pinned(identity),
             Self::Chain(chain) => Self::Chain(chain.clone()),
             #[cfg(feature = "psk")]
-            Self::Psk(psk, versions) => Self::Psk(psk.clone(), *versions),
+            Self::Psk(psk, versions, configure) => Self::Psk(psk.clone(), *versions, *configure),
         }
     }
 }
@@ -401,8 +405,8 @@ impl<P: Keeps> Policy<P> {
             #[cfg(feature = "psk")]
             // SAFETY: the session takes the key's bytes as it opens and borrows nothing of them,
             // and this policy holds the key across that call.
-            Policy::Psk(psk, versions) => {
-                Answer::Psk(unsafe { held_value::<P, Psk>(psk) }, *versions)
+            Policy::Psk(psk, versions, configure) => {
+                Answer::Psk(unsafe { held_value::<P, Psk>(psk) }, *versions, *configure)
             }
             Policy::Chain(chain) => {
                 // A mutual policy missing a half is a configuration error, not a plain TLS end:
@@ -515,7 +519,7 @@ impl MbedPolicy {
     /// The policy whose ends prove the pre-shared key `psk` on one of `versions`.
     #[cfg(feature = "psk")]
     pub const fn psk(psk: &'static Psk, versions: PskVersions) -> Self {
-        Self::of(Policy::Psk(psk, versions))
+        Self::of(Policy::Psk(psk, versions, ffi::wz_tls_conf_psk))
     }
 }
 
@@ -535,7 +539,7 @@ impl<P: Keeps> MbedPolicy<P> {
     /// the policy as `P` holds it.
     #[cfg(all(feature = "psk", feature = "host-lock", feature = "alloc"))]
     pub fn psk_held(psk: P::In<Psk>, versions: PskVersions) -> Self {
-        Self::of(Policy::Psk(psk, versions))
+        Self::of(Policy::Psk(psk, versions, ffi::wz_tls_conf_psk))
     }
 }
 

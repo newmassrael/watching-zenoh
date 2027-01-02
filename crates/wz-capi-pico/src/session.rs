@@ -85,9 +85,13 @@ use wz_capi_port::ReadTaskStartRefused;
 ))]
 use wz_platform::tls_material::SessionTls;
 use wz_session_core::endpoint::read_endpoint;
+#[cfg(all(feature = "os-host", feature = "multicast-transport"))]
+use wz_session_core::group_locator::{parse_group_locator, LEAST_STATED_RECEIVE_BYTES};
 use wz_session_core::group_locator::{udp_link_of, OpenSide, PairRule, UdpLink};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::placed::{place_within, ValuePlace, ValueWritten};
+#[cfg(all(feature = "os-host", feature = "multicast-transport"))]
+use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::policy::{
     AggregateFilterMatch, HandshakeCookie, Original, SessionPolicy, SnResolution,
     TxExpiryKeepsSession,
@@ -1548,6 +1552,20 @@ pub unsafe extern "C" fn z_open(
     config: *mut z_moved_config_t,
     options: *const z_open_options_t,
 ) -> ZResult {
+    // Every behaviour: pico's open names none of them.
+    crate::config::ConfigState::state_every(config);
+    open_stated(zs, config, options)
+}
+
+/// [`z_open`] of a config that already states what its open carries (`crate::carried`).
+///
+/// # Safety
+/// As [`z_open`]'s.
+pub(crate) unsafe fn open_stated(
+    zs: *mut z_owned_session_t,
+    config: *mut z_moved_config_t,
+    options: *const z_open_options_t,
+) -> ZResult {
     guarded(|| {
         let _told = crate::ffi::HandsOn;
         match taken_config(zs, config) {
@@ -1732,6 +1750,38 @@ fn is_programs(cfg: &ConfigState, locator: &str) -> bool {
     }
 }
 
+/// The code `z_open` refuses the group `endpoint` with where its link is opened on the host's own
+/// sockets, for what those sockets could not carry out: a receive buffer stated too small for a
+/// burst of the group's members, and `loopback` off where the socket option is the receiver's
+/// (Windows). `loopback` is the group's own, its row's or the session's. `None` where the open goes
+/// on, and for a text that names no group, which the open's reading of it refuses. A group that
+/// rides the program's transport is not asked: its sockets are the program's.
+#[cfg(all(feature = "os-host", feature = "multicast-transport"))]
+fn host_group_refused(endpoint: &str, loopback: MulticastLoopback) -> Option<ZResult> {
+    let group = parse_group_locator(endpoint, PairRule::OF_THE_BUILD).ok()?;
+    let udp = group.udp()?;
+    let shown = wz_session_core::endpoint::ShownEndpoint(endpoint);
+    if let Some(bytes) = udp.receive_stated_too_small() {
+        wz_session_core::diag_warn!(
+            "z_open: the endpoint {shown} is refused: its so_rcvbuf of {bytes} bytes is under \
+             {LEAST_STATED_RECEIVE_BYTES}, the least that holds what a group's members send while \
+             its reader comes late"
+        );
+        return Some(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+    }
+    #[cfg(all(windows, feature = "multicast-loopback"))]
+    if loopback == MulticastLoopback::Off {
+        wz_session_core::diag_warn!(
+            "z_open: the endpoint {shown} is refused: multicast-loopback is off, and this system's \
+             socket option is the receiver's, so it cannot keep what this node sends from the \
+             members on its host"
+        );
+        return Some(crate::result::ZEXT_ERR_UNSUPPORTED);
+    }
+    let _ = loopback;
+    None
+}
+
 /// Whether the address of `group`, the one the config's keys name to join, is one the stack that
 /// carries it joins ([`crate::endpoint::group_judged`]), or the code the open is refused with. The
 /// address of a group a row names is read by the row's door, which takes numbers alone
@@ -1861,6 +1911,9 @@ pub(crate) struct JudgedOpen<'t, 'cfg> {
     /// The behaviours the session is opened without (`crate::behaviours`).
     #[cfg(feature = "open-named")]
     unnamed: u32,
+    /// What carries out the behaviours the open states (`crate::carried`).
+    #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+    carried: crate::carried::Carried,
     /// The share of each listen address stated, whether the open kept it or not.
     #[cfg(feature = "listen-set")]
     listen_shares: &'t wz_session_core::listen_shares::ListenShares,
@@ -1939,6 +1992,8 @@ impl<'t, 'cfg> JudgedOpen<'t, 'cfg> {
             peer_slots: cfg.peer_slots,
             #[cfg(feature = "open-named")]
             unnamed: cfg.unnamed,
+            #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+            carried: cfg.carried,
             #[cfg(feature = "listen-set")]
             listen_shares: &cfg.listen_shares,
             #[cfg(feature = "link-settings")]
@@ -2205,6 +2260,10 @@ pub(crate) enum OpenRefused {
     /// session admits, one joined twice, or an option the session or its stack cannot carry out.
     #[cfg(feature = "session-groups")]
     Groups(ZResult),
+    /// A group whose sockets on the host could not carry out what it states
+    /// ([`host_group_refused`]).
+    #[cfg(all(feature = "os-host", feature = "multicast-transport"))]
+    GroupSockets(ZResult),
     /// A session the application drives asked for what waits or for a task of the library's
     /// ([`judge_drive`]).
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
@@ -2228,6 +2287,8 @@ impl OpenRefused {
             Self::LinkSettings(code) => code,
             #[cfg(feature = "session-groups")]
             Self::Groups(code) => code,
+            #[cfg(all(feature = "os-host", feature = "multicast-transport"))]
+            Self::GroupSockets(code) => code,
             #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
             Self::Drive(code) => code,
             #[cfg(any(
@@ -2569,6 +2630,16 @@ fn read_asked<'cfg>(
         );
         return Err(OpenRefused::UnpinnedGroup);
     }
+    // What the host's sockets of the group the keys name could not carry out.
+    #[cfg(all(feature = "os-host", feature = "multicast-transport"))]
+    if let Some(code) = reading
+        .group
+        .filter(|group| !is_programs(cfg, group))
+        .and_then(|group| host_group_refused(group, policy.multicast_loopback()))
+    {
+        cold_path();
+        return Err(OpenRefused::GroupSockets(code));
+    }
     // A build without the multicast transport has no link for a group.
     #[cfg(not(feature = "multicast-transport"))]
     if reading.group.is_some() {
@@ -2583,17 +2654,28 @@ fn read_asked<'cfg>(
     // The groups the config's rows join beside the group the keys name, judged against it and the
     // session's limits (`crate::session_groups`).
     #[cfg(feature = "session-groups")]
-    if let Some(tables) = reading
-        .tables
-        .as_mut()
-        .filter(|_| crate::session_groups::states_a_row(cfg))
-    {
-        tables.groups = or_refuse!(
-            crate::session_groups::admit_at_open(cfg, reading.group, limits, |endpoint| {
-                crate::session_groups::rides_program(cfg, endpoint)
-            }),
-            OpenRefused::Groups
-        );
+    if let (Some(tables), Some(admit)) = (
+        reading.tables.as_mut(),
+        crate::session_groups::admission(cfg),
+    ) {
+        tables.groups = or_refuse!(admit(cfg, reading.group, limits), OpenRefused::Groups);
+        // The rows' groups, as the keys' group above.
+        #[cfg(all(feature = "os-host", feature = "multicast-transport"))]
+        if let Some(code) = tables
+            .groups
+            .iter()
+            .filter(|row| !is_programs(cfg, &row.endpoint))
+            .find_map(|row| {
+                let loopback = row.options.loopback;
+                host_group_refused(
+                    &row.endpoint,
+                    loopback.unwrap_or_else(|| policy.multicast_loopback()),
+                )
+            })
+        {
+            cold_path();
+            return Err(OpenRefused::GroupSockets(code));
+        }
     }
     // A group row a set names by id is read as the slot the session gives that row's group, so the
     // rows are composed before the sets are judged: a row the session has not refuses the set.
@@ -8887,6 +8969,8 @@ unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
                 feature = "link-dtls"
             ))]
             tls: &reading.tls,
+            #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+            carried: judged.carried,
             #[cfg(feature = "transport-link-quic")]
             quic,
             policy,
@@ -9225,6 +9309,10 @@ struct LinkSources<'a> {
         feature = "link-dtls"
     ))]
     tls: &'a wz_platform::tls_material::SessionTls,
+    /// What carries out the behaviours the open states (`crate::carried`), which the secure
+    /// channels are made with.
+    #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+    carried: crate::carried::Carried,
     /// The TLS the `quic/` links run under.
     // Behind a pointer: rustls' configs of the two roles are longer than all else the parts hold, which
     // lie in the open's room (`OpenRoom::MOST`).
@@ -9391,6 +9479,7 @@ impl LinkSources<'_> {
         wz_capi_coop::tls::HostTls::<crate::coop_host::TcpDial, SessionClockOf>::from_session_in(
             crate::coop_host::tcp_dial(self.policy),
             self.tls,
+            self.carried.pre_shared_keys,
             self.limits.pico_accept_timeout_ms() as u64,
             clock,
             // SAFETY: a field of the caller's place, which nothing else reaches.
@@ -9402,7 +9491,8 @@ impl LinkSources<'_> {
         // is let go of where it lies.
         #[cfg(feature = "link-dtls")]
         {
-            let dtls = crate::coop_host::dtls(self.tls, clock).map_err(|refused| {
+            let calls = self.carried.dtls;
+            let dtls = crate::coop_host::dtls(self.tls, clock, calls).map_err(|refused| {
                 // SAFETY: written whole above, reached by nothing else, and read by nothing after.
                 unsafe { (*core::ptr::addr_of_mut!((*at).tls)).assume_init_drop() };
                 material_refused(refused.is_out_of_memory(), refused)
@@ -9552,6 +9642,8 @@ fn session_links(
             feature = "link-dtls"
         ))]
             tls: _,
+        #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+            carried: _,
         #[cfg(feature = "transport-link-quic")]
         quic,
         policy,
@@ -10028,6 +10120,8 @@ mod host_channel_tests {
         let sources = LinkSources {
             limits: &limits,
             tls,
+            #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+            carried: crate::carried::Carried::every(),
             #[cfg(feature = "transport-link-quic")]
             quic: Box::new(
                 wz_capi_coop::quic::quic_tls(&CapiTlsConfig::default())
@@ -13817,6 +13911,73 @@ mod static_dispatch_tests {
             TypeId::of::<wz_capi_coop::either_links::EitherLinks<super::HostLinks, super::AppLinks>>(
             )
         );
+    }
+}
+
+/// The sizes of the links a session of the host or the program's transport holds, which the
+/// replacement of the choosing type must not grow (`docs/size/steps/stated-app-transport.md`).
+#[cfg(all(
+    test,
+    target_pointer_width = "64",
+    feature = "app-transport",
+    feature = "time-base",
+    not(feature = "transport-link-quic")
+))]
+mod stated_transport_size_tests {
+    use super::{AppLinks, HostLinks, PicoLinks};
+    use core::mem::size_of;
+    use wz_capi_coop::LinkCount;
+    use wz_runtime_coop::session_drive::SessionLinks;
+
+    /// The bytes of the links' type, the host's, the program's, a listener and the waits. Turned
+    /// red by a word added to a link, a listener or the waits to find the program's behaviour by.
+    #[test]
+    fn the_links_listener_and_waits_hold_no_word_more_than_they_did() {
+        type Listener = <PicoLinks as SessionLinks<LinkCount>>::Listener;
+        type Waits = <PicoLinks as SessionLinks<LinkCount>>::Waits;
+        let measured = [
+            size_of::<PicoLinks>(),
+            size_of::<HostLinks>(),
+            size_of::<AppLinks>(),
+            size_of::<Listener>(),
+            size_of::<Waits>(),
+        ];
+        let stated = match (
+            cfg!(feature = "transport-link-tls"),
+            cfg!(feature = "link-settings"),
+        ) {
+            (false, false) => [200, 144, 192, 168, 48],
+            (false, true) => [360, 160, 192, 168, 64],
+            (true, false) => [328, 320, 192, 1504, 48],
+            (true, true) => [568, 368, 192, 1504, 64],
+        };
+        assert_eq!(measured, stated);
+    }
+
+    /// The bytes of the other values that hold a transport of the program's: a link, the place of
+    /// its socket, a dial, a group and its receiving half. Turned red by a word added to any of them.
+    #[test]
+    fn the_parts_of_a_link_hold_no_word_more_than_they_did() {
+        type Links = PicoLinks;
+        type Body = <Links as SessionLinks<LinkCount>>::Body;
+        type Dial = <Links as SessionLinks<LinkCount>>::Dial;
+        type Group = <Links as SessionLinks<LinkCount>>::Group;
+        type Receive = <Group as wz_runtime_coop::group_transport::SplitGroup>::Receive;
+        let measured = [
+            size_of::<super::BuildPlace>(),
+            size_of::<Body>(),
+            size_of::<Dial>(),
+            size_of::<Group>(),
+            size_of::<Receive>(),
+        ];
+        let stated = match (
+            cfg!(feature = "transport-link-tls"),
+            cfg!(feature = "link-settings"),
+        ) {
+            (false, _) => [112, 472, 248, 48, 224],
+            (true, _) => [1312, 1672, 1416, 48, 224],
+        };
+        assert_eq!(measured, stated);
     }
 }
 

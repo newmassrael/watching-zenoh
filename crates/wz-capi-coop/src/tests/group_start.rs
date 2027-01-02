@@ -2564,7 +2564,7 @@ fn a_value_put_as_a_group_returns_goes_behind_the_tokens_its_node_holds() {
 }
 
 /// What member 2 of `network` said past the first `sent` datagrams, in order: a JOIN as `join`, a value as
-/// `value`, a get as `get`, and a token by its key.
+/// `value`, a get as `get`, a reply as `reply`, a token by its key and the end of one as `gone`.
 #[cfg(all(
     feature = "multicast-beside-unicast",
     feature = "push",
@@ -2585,12 +2585,15 @@ fn said_since(network: &Network, sent: usize) -> Vec<String> {
         walk_datagram(datagram, |message| match message {
             Some(NetworkMessage::Push(_)) => said.push("value".to_owned()),
             Some(NetworkMessage::Request(_)) => said.push("get".to_owned()),
-            Some(NetworkMessage::Declare(declare)) => {
-                if let DeclareVariantIn::CodecZenohDeclToken(token) = &declare.body {
+            Some(NetworkMessage::Response(_)) => said.push("reply".to_owned()),
+            Some(NetworkMessage::Declare(declare)) => match &declare.body {
+                DeclareVariantIn::CodecZenohDeclToken(token) => {
                     let (_, key) = id_and_suffix(&token.keyexpr.body);
                     said.extend(key.map(str::to_owned));
                 }
-            }
+                DeclareVariantIn::CodecZenohUndeclToken(_) => said.push("gone".to_owned()),
+                _ => {}
+            },
             _ => {}
         });
     }
@@ -3728,6 +3731,533 @@ fn a_member_that_was_silent_for_its_lease_joins_ahead_of_its_first_value() {
             for session in &opened {
                 SessionDrive::close(&**session);
             }
+        }
+    });
+}
+
+/// A group's lease in the scenes of a node silent past it.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+const SILENT_LEASE_MS: u64 = 4_000;
+
+/// How long their puts that may be dropped wait for room.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+const SILENT_DROP_US: u64 = 10_000;
+
+/// A node that holds a token on each of `keys`, whose socket took nothing for longer than its lease at the
+/// address it had and takes datagrams again from here on, before the node steps: the member that stayed
+/// and let go of it, the node, and how many datagrams were sent as its room came. Each declares first what
+/// `declares` has it, which may open more members, and the one that stayed does `tells` as the silence ends.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+fn silent_past_its_lease(
+    turns: &Turns,
+    network: &Arc<Network>,
+    keys: &[&str],
+    declares: impl FnOnce(&WorldMember, &EngineHold<WorldMember>),
+    tells: impl FnOnce(&WorldMember),
+) -> ([EngineHold<WorldMember>; 2], usize) {
+    use wz_capi_port::PeerLists;
+
+    let [stays, node] = [1, 2].map(|member| {
+        let mut config = member_config(member, GROUP);
+        config.tx_queue.wait_before_drop_us = SILENT_DROP_US;
+        config.groups[0].profile.join_interval_ms = SILENT_LEASE_MS / 4;
+        config.groups[0].profile.lease_ms = SILENT_LEASE_MS;
+        (turns.open(network, member, config)).expect("the member joins")
+    });
+    declares(&stays, &node);
+    for key in keys {
+        says(&node, key);
+    }
+    turns.until("the members to meet", || {
+        !stays.group_member_zids().is_empty() && !node.group_member_zids().is_empty()
+    });
+    turns.for_ms(OPENING_MS);
+    let met = stays.group_member_zids().len();
+    network.full.lock().unwrap().push(2);
+    turns.for_ms(2 * SILENT_LEASE_MS);
+    assert_eq!(
+        stays.group_member_zids().len(),
+        met - 1,
+        "CONTROL: let go of"
+    );
+    tells(&stays);
+    let sent = network.datagrams.lock().unwrap().len();
+    network.full.lock().unwrap().clear();
+    network.writable(2);
+    ([stays, node], sent)
+}
+
+/// A get that ends a node's silence past its lease, whose send the JOIN goes ahead of, leaves behind the
+/// tokens the node holds, blocking or droppable. The CONTROL is that it was issued. Turned red by a JOIN
+/// that ends such a silence and has nothing wait for the tokens (`GroupTx::join_at_once`), or by a get that
+/// gives a group up where its own JOIN has it wait. Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+#[test]
+fn a_get_that_ends_a_silence_past_the_lease_goes_behind_the_tokens_its_node_holds() {
+    use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    const KEYS: [&str; 2] = ["demo/alive/1", "demo/alive/2"];
+    each_seed(|seed| {
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            let case = format!("{congestion:?}, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            turns.spend_idle_waits();
+            let network = Arc::new(Network::default());
+            let (sessions, sent) =
+                silent_past_its_lease(&turns, &network, &KEYS, |_, _| {}, |_| {});
+            let mut opts = QueryOptions::get().with_congestion_control(congestion);
+            opts.allowed_destination = Locality::Remote;
+            opts.timeout_ms = 1_000;
+            let issued = sessions[1].issue_get(
+                &GetOrder::plain("demo/asked", &WireKey::literal(), GetOf::Query(opts.ask())),
+                None,
+                ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+            );
+            assert_eq!(issued, Ok(1), "CONTROL: it leaves, {case}");
+            let mut said = said_since(&network, sent);
+            said.retain(|said| said != "join");
+            assert_eq!(said, ["demo/alive/1", "demo/alive/2", "get"], "{case}");
+            for session in sessions {
+                SessionDrive::close(&*session);
+            }
+        }
+    });
+}
+
+/// What a node says first once its socket takes datagrams again, silent for longer than its lease at the
+/// address it had, so that the others let go of it, is the JOIN they know it anew by, the tokens it holds
+/// and then its first value: one its program puts before the node steps again, one a callback puts in
+/// that step, and one put behind it. The value is sent, heard once and counted lost nowhere. The
+/// CONTROLs are the node let go of, and a node that holds no token, whose value goes right behind the
+/// JOIN. Turned red by a JOIN that ends such a silence and has nothing wait for the tokens
+/// (`GroupTx::join_at_once`), or by a put that sends that JOIN and is dropped behind it
+/// (`GroupTx::settle_join`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+#[test]
+fn a_node_silent_past_its_lease_says_its_tokens_ahead_of_its_first_value() {
+    use wz_capi_port::{FanoutError, SubscriberSink};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::sink::SampleRef;
+
+    const KEYS: [&str; 2] = ["demo/alive/1", "demo/alive/2"];
+    const VALUE: &str = "demo/value";
+    const TELLS: &str = "demo/tells";
+
+    /// Who ends the silence.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Ends {
+        Program,
+        Callback,
+        Step,
+    }
+
+    fn put(session: &WorldMember, key: &str, congestion: CongestionControl) -> Option<FanoutError> {
+        let options = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(congestion);
+        let sent = session.publish_on_wire_all(key, &WireKey::literal(), &[1], &options);
+        sent.err()
+    }
+    each_seed(|seed| {
+        let mut wrong = Vec::new();
+        for (ends, congestion, holds) in [Ends::Program, Ends::Callback, Ends::Step]
+            .into_iter()
+            .flat_map(|ends| {
+                [CongestionControl::Drop, CongestionControl::Block].map(|of| (ends, of))
+            })
+            .flat_map(|(ends, of)| [true, false].map(|holds| (ends, of, holds)))
+        {
+            let case = format!("{ends:?}, {congestion:?}, holds {holds}, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            turns.spend_idle_waits();
+            let network = Arc::new(Network::default());
+            let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let answered: Arc<Mutex<Option<Option<FanoutError>>>> = Arc::default();
+            let keys = if holds { &KEYS[..] } else { &[] };
+            let declares = |stays: &WorldMember, node: &EngineHold<WorldMember>| {
+                let into = Arc::clone(&heard);
+                let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().extend_from_slice(sample.payload);
+                });
+                let ask = ListenerAsk::subscriber(Locality::Any, sink);
+                (stays.declare_entity_on_wire(VALUE, WireKey::literal(), None, ask))
+                    .expect("a session with ids left declares");
+                let (told, session) = (Arc::clone(&answered), EngineHold::downgrade(node));
+                let sink = SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    let node = session.upgrade().expect("it is open");
+                    *told.lock().unwrap() = Some(put(&node, VALUE, congestion));
+                });
+                let ask = ListenerAsk::subscriber(Locality::Any, sink);
+                (node.declare_entity_on_wire(TELLS, WireKey::literal(), None, ask))
+                    .expect("a session with ids left declares");
+            };
+            let tells = |stays: &WorldMember| {
+                if ends == Ends::Callback {
+                    let sent = put(stays, TELLS, CongestionControl::Block);
+                    assert_eq!(sent, None, "CONTROL: {case}");
+                }
+            };
+            let ([stays, node], sent) =
+                silent_past_its_lease(&turns, &network, keys, declares, tells);
+            #[cfg(feature = "link-facts")]
+            let lost = lost_by(&node);
+            let answer = match ends {
+                Ends::Program => put(&node, VALUE, congestion),
+                Ends::Callback => {
+                    turns.turn();
+                    answered.lock().unwrap().take().expect("CONTROL: it ran")
+                }
+                Ends::Step => {
+                    turns.turn();
+                    put(&node, VALUE, congestion)
+                }
+            };
+            turns.for_ms(SILENT_LEASE_MS / 2);
+
+            let said = said_since(&network, sent);
+            let value = said.iter().position(|said| said == "value");
+            let ahead = said[..value.unwrap_or(said.len())].iter();
+            let held = keys.iter().copied();
+            let ordered = said.first().is_some_and(|said| said == "join")
+                && ahead
+                    .map(String::as_str)
+                    .filter(|said| *said != "join")
+                    .eq(held);
+            #[cfg(feature = "link-facts")]
+            let lost = lost_by(&node) - lost;
+            #[cfg(not(feature = "link-facts"))]
+            let lost = 0;
+            let heard = heard.lock().unwrap().clone();
+            if !ordered || answer.is_some() || heard != [1] || lost != 0 {
+                wrong.push(format!(
+                    "{said:?}, answered {answer:?}, heard {heard:?}, lost {lost}: {case}"
+                ));
+            }
+            for session in [stays, node] {
+                SessionDrive::close(&*session);
+            }
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    });
+}
+
+/// A reply a callback makes in the step that ends its node's silence past the lease leaves once, behind
+/// the JOIN and the tokens the node holds. The CONTROLs are a node that holds none, and the query, which a
+/// group with a third member is asked. Turned red by a JOIN that
+/// ends such a silence and has nothing wait for the tokens (`GroupTx::join_at_once`), or by a reply lost
+/// behind it. Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+#[test]
+fn a_reply_that_ends_a_silence_past_the_lease_goes_behind_the_tokens_its_node_holds() {
+    use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::query_sink::{AnswerParts, QueryRef, ReplyOut};
+    use wz_session_core::reply_sink::ReplyRef;
+
+    const KEYS: [&str; 2] = ["demo/alive/1", "demo/alive/2"];
+    const SERVED: &str = "demo/served";
+    each_seed(|seed| {
+        for keys in [&KEYS[..], &[]] {
+            let case = format!("{keys:?}, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            turns.spend_idle_waits();
+            let network = Arc::new(Network::default());
+            let third = Mutex::new(None);
+            let declares = |_: &WorldMember, node: &EngineHold<WorldMember>| {
+                let opened = turns.open(&network, 3, member_config(3, GROUP));
+                *third.lock().unwrap() = Some(opened.expect("the member joins"));
+                let answer = |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+                    (out.send(AnswerParts::keyed(query.keyexpr, b"served")))
+                        .expect("a reply on the query's own key");
+                };
+                let sink = super::answering(node, answer);
+                let ask = ListenerAsk::queryable(Locality::Remote, false, false, sink);
+                (node.declare_entity_on_wire(SERVED, WireKey::literal(), None, ask))
+                    .expect("the engine has queryables");
+            };
+            let asks = |stays: &WorldMember| {
+                let mut opts = QueryOptions::get();
+                opts.allowed_destination = Locality::Remote;
+                opts.timeout_ms = 1_000;
+                let issued = stays.issue_get(
+                    &GetOrder::plain(SERVED, &WireKey::literal(), GetOf::Query(opts.ask())),
+                    None,
+                    ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+                );
+                assert_eq!(issued, Ok(1), "CONTROL: {case}");
+            };
+            let (sessions, sent) = silent_past_its_lease(&turns, &network, keys, declares, asks);
+            turns.for_ms(SILENT_LEASE_MS / 2);
+            let mut said = said_since(&network, sent);
+            assert_eq!(said.first().map(String::as_str), Some("join"), "{case}");
+            said.retain(|said| said != "join");
+            let mut expected = keys.to_vec();
+            expected.push("reply");
+            // The tokens are said once more behind a beacon to come, for a member that lost them.
+            said.truncate(expected.len());
+            assert_eq!(said, expected, "{case}");
+            let third = third.lock().unwrap().take();
+            for session in sessions.into_iter().chain(third) {
+                SessionDrive::close(&*session);
+            }
+        }
+    });
+}
+
+/// A reply leaves once, at whichever of its reads of the clock its node finds itself kept from running for
+/// longer than its lease: one that says the JOIN itself is held back by no token behind it. The CONTROL is
+/// how many reads were tried. Turned red by a reply its own JOIN holds back (`GroupTx::goes_once`).
+#[cfg(all(
+    wz_group_beside,
+    wz_keeps_between,
+    feature = "keep-alive-after-send",
+    feature = "listen",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "query-replies-with-final",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+#[test]
+fn a_reply_leaves_at_whichever_read_of_the_clock_a_silence_past_the_lease_ends() {
+    use wz_capi_port::{GetOf, GetOrder, PeerLists, ReplyCallback};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::query_sink::{AnswerParts, QueryRef, ReplyOut};
+    use wz_session_core::reply_sink::ReplyRef;
+
+    const SERVED: &str = "demo/served";
+    let turns = Turns::new(wz_host_test_support::seeds::SEEDS[0]);
+    let network = Arc::new(Network::default());
+    let sessions = [1, 2].map(|member| {
+        (turns.open(&network, member, member_config(member, GROUP))).expect("the member joins")
+    });
+    let [asks, node] = &sessions;
+    says(node, "demo/alive/1");
+    // What the program was told of each: the end of an answer short of one says so by an Err of its own.
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let into = Arc::clone(&told);
+    let answer = move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+        let sent = out.send(AnswerParts::keyed(query.keyexpr, b"served"));
+        into.lock().unwrap().push(sent);
+    };
+    let sink = super::answering(node, answer);
+    let ask = ListenerAsk::queryable(Locality::Remote, false, false, sink);
+    (node.declare_entity_on_wire(SERVED, WireKey::literal(), None, ask))
+        .expect("the engine has queryables");
+    let (mut reads, mut wrong) = (0, Vec::new());
+    loop {
+        turns.until("the members to meet", || {
+            sessions.iter().all(|of| of.group_member_zids().len() == 1)
+        });
+        // Nothing under way, and the get before this one over.
+        turns.for_ms(1_700);
+        let sent = network.datagrams.lock().unwrap().len();
+        let mut opts = QueryOptions::get();
+        opts.allowed_destination = Locality::Remote;
+        opts.timeout_ms = 1_000;
+        let issued = asks.issue_get(
+            &GetOrder::plain(SERVED, &WireKey::literal(), GetOf::Query(opts.ask())),
+            None,
+            ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+        );
+        assert_eq!(issued, Ok(1), "CONTROL: {reads}");
+        let came = turns.turns_stalled(6, reads, 25_000);
+        turns.for_ms(200);
+        let said = said_since(&network, sent);
+        let told = core::mem::take(&mut *told.lock().unwrap());
+        if told != [Ok(())] || said.iter().filter(|said| *said == "reply").count() != 1 {
+            wrong.push((reads, told, said));
+        }
+        if !came {
+            break;
+        }
+        reads += 1;
+    }
+    assert!(reads > 10, "CONTROL: {reads}");
+    assert!(wrong.is_empty(), "of {reads}: {wrong:?}");
+    for session in sessions {
+        SessionDrive::close(&*session);
+    }
+}
+
+/// A token declared in a silence past its node's lease, which the full socket refused, is said once, by the
+/// put that ends the silence, and its end as it is undeclared before the node steps: the group holds what
+/// was said ahead of a value as told. Turned red by a walk that says a token the group was never told and
+/// leaves it untold (`replay::tell_group_again`), whose end no member hears, or which the row says anew.
+/// Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+#[test]
+fn a_token_declared_in_a_silence_past_the_lease_is_said_once_and_ended() {
+    use wz_session_core::publish_options::PublishOptions;
+
+    const KEYS: [&str; 2] = ["demo/alive/1", "demo/alive/2"];
+    const NEW: &str = "demo/alive/3";
+    each_seed(|seed| {
+        for ends in [true, false] {
+            let case = format!("undeclared {ends}, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            turns.spend_idle_waits();
+            let network = Arc::new(Network::default());
+            let (held, row) = (Mutex::new(None), Mutex::new(None));
+            let (sessions, sent) = silent_past_its_lease(
+                &turns,
+                &network,
+                &KEYS,
+                |_, node| *held.lock().unwrap() = Some(EngineHold::downgrade(node)),
+                |_| {
+                    let node = held.lock().unwrap().take().expect("it was lent");
+                    let node = node.upgrade().expect("it is open");
+                    let ask = ListenerAsk::token(());
+                    let token = node.declare_entity_on_wire(NEW, WireKey::literal(), None, ask);
+                    *row.lock().unwrap() = Some(token.expect("the engine has liveliness").id);
+                },
+            );
+            let node = &sessions[1];
+            let options = PublishOptions::put();
+            (node.publish_on_wire_all("demo/value", &WireKey::literal(), &[1], &options))
+                .expect("it is sent");
+            let mut expected = vec!["join", KEYS[0], KEYS[1], NEW, "value"];
+            assert_eq!(said_since(&network, sent), expected, "{case}");
+            if ends {
+                node.undeclare_entity(row.lock().unwrap().take().expect("it was declared"));
+                // An end is said behind its declaration, for a member that lost that.
+                expected.extend([NEW, "gone"]);
+            }
+            turns.for_ms(OPENING_MS);
+            expected.retain(|said| *said != "join");
+            let mut said = said_since(&network, sent);
+            said.retain(|said| said != "join");
+            // Every token that stands is said once more behind a beacon to come, for a member that lost it.
+            said.truncate(expected.len());
+            assert_eq!(said, expected, "{case}");
+            for session in sessions {
+                SessionDrive::close(&*session);
+            }
+        }
+    });
+}
+
+/// A put that may be dropped, made in a silence past its node's lease, whose socket has room only as the
+/// put's wait ends: the JOIN goes, and the put, which has no wait left for the tokens behind it, is told
+/// dropped and counted so once, and the next goes behind them. The CONTROL is the time the put took.
+/// Turned red by a put offered the link behind the JOIN that held it back, counted there and again as it
+/// is given up (`GroupTx::settle_join`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+#[test]
+fn a_put_given_up_behind_the_join_that_ends_a_silence_is_counted_once() {
+    use wz_capi_port::FanoutError;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    const KEYS: [&str; 2] = ["demo/alive/1", "demo/alive/2"];
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        turns.spend_idle_waits();
+        let network = Arc::new(Network::default());
+        let (sessions, sent) = silent_past_its_lease(&turns, &network, &KEYS, |_, _| {}, |_| {});
+        let node = &sessions[1];
+        network.full.lock().unwrap().push(2);
+        turns.room_comes_after(SILENT_DROP_US, &network, 2);
+        let put = || {
+            let options = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop);
+            node.publish_on_wire_all("demo/value", &WireKey::literal(), &[1], &options)
+        };
+        #[cfg(feature = "link-facts")]
+        let lost = lost_by(node);
+        #[cfg(feature = "transport-stats")]
+        let dropped = node.transport_stats().tx.n_dropped;
+        let from_us = turns.now_us();
+        let given_up = put();
+        assert_eq!(
+            turns.now_us() - from_us,
+            SILENT_DROP_US,
+            "CONTROL: {seed:#x}"
+        );
+        assert_eq!(given_up, Err(FanoutError::HeldConduit), "{seed:#x}");
+        #[cfg(feature = "link-facts")]
+        assert_eq!(lost_by(node) - lost, 1, "{seed:#x}");
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(
+            node.transport_stats().tx.n_dropped - dropped,
+            1,
+            "{seed:#x}"
+        );
+        assert_eq!(said_since(&network, sent), ["join"], "{seed:#x}");
+        assert_eq!(put(), Ok(0), "{seed:#x}");
+        let said = said_since(&network, sent);
+        let expected = ["join", "demo/alive/1", "demo/alive/2", "value"];
+        assert_eq!(said, expected, "{seed:#x}");
+        for session in sessions {
+            SessionDrive::close(&*session);
         }
     });
 }

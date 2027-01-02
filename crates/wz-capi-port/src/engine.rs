@@ -810,6 +810,18 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         Err(crate::AfterRefused::Over)
     }
 
+    /// To how many links a put through the write filter `filter` would go now, those `left_by` passes
+    /// over for a node not among them, each group's link once. The provided answer is of an engine
+    /// that puts on none it can count.
+    #[cfg(feature = "replay-cache")]
+    fn links_a_put_reaches(
+        &self,
+        _filter: crate::FilterId,
+        _left_by: Option<crate::LeftPut>,
+    ) -> u32 {
+        0
+    }
+
     /// The word of the calling thread as the engine names the one a node's run is on, which
     /// `AfterLink::let_go_here` asks: zero, the provided answer, of an engine that runs none.
     #[cfg(feature = "replay-cache")]

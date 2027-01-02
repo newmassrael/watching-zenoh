@@ -15,3 +15,11 @@ after = ["ONE-group"]
 # inlined into their callers, so R3.1's copies are no symbol to take back and making them one out of
 # line adds a call to the put's path. No measured gain for R3.1. R3.2 is not started: pump_wait's
 # stack frame is not in any receipt and reading it takes a build of the delivered form.
+# R3.1 (room-wait-row-1) is a part of R3.1: it leaves the three bodies of the list above standing,
+# and one builder of what a wait sleeps on waits with R3.2: the link's arm has one body already
+# (room_named), and what is left twice is the group's arm, which ONE-group's send changes.
+# sleep_reading_on keeps
+# what a wait that reads on holds out of every other wait's frame: folding it deepens them.
+# rest_for_group goes round sleep_for_room already and keeps a get's own deadline apart from its
+# spent wait. rest_for_room takes the session by the close's holders, stands in no line and reads
+# the bell before it looks who owes. R3.2 waits for ONE-group's send and for pump_wait's frame.

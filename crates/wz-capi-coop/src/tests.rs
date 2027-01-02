@@ -9307,6 +9307,15 @@ mod group_key_form;
     feature = "multicast-beside-unicast"
 ))]
 mod group_start;
+// Answers longer than a datagram, in both forms of the engine's calls.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "interest-answer",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast"
+))]
+mod group_long_answers;
 #[cfg(all(
     feature = "group",
     feature = "app-transport",

@@ -551,6 +551,60 @@ impl Bridge {
     }
 }
 
+/// A put a node's read routes to its group reaches the member once, at whichever of its reads of the clock
+/// the node finds itself kept from running for longer than its lease: the JOIN that ends the silence goes
+/// ahead of it, whoever sends that. The CONTROL is how many reads were tried. Turned red by a relay that
+/// lets go of the group's sends ahead of that JOIN alone, which holds them anew (`GroupTx::relay`).
+#[cfg(all(
+    wz_group_beside,
+    wz_keeps_between,
+    feature = "keep-alive-after-send",
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "query-replies-with-final"
+))]
+#[test]
+fn a_put_routed_as_a_silence_past_the_lease_ends_reaches_the_member() {
+    const DOWN: &str = "demo/grp/down";
+    let config = node_config(vec![join(GROUP, 0)]);
+    let policy = crate::engine::resolve_policy(&config);
+    let of_member = crate::engine::resolve_policy(&member_config(Side::Member.id(), GROUP));
+    let bridge = Bridge::open(config, policy, of_member, crate::OpenKeyIds::none);
+    let heard = hear(&bridge.member, DOWN);
+    put_until_heard(
+        &bridge.turns,
+        &bridge.client,
+        DOWN,
+        b"0",
+        &heard,
+        "the client's put did not reach the member",
+    );
+    let remote = PublishOptions::put().with_locality(Locality::Remote);
+    let (mut reads, mut wrong) = (0, Vec::new());
+    loop {
+        // The members met anew, and nothing under way.
+        bridge.turns.for_ms(1_700);
+        heard.lock().unwrap().clear();
+        (bridge.client)
+            .publish_on_wire_all(DOWN, &WireKey::literal(), b"1", &remote)
+            .expect("a put the transport carries");
+        let came = bridge.turns.turns_stalled(2, reads, 25_000);
+        bridge.turns.for_ms(200);
+        let heard = heard.lock().unwrap();
+        if *heard != [b"1".to_vec()] {
+            wrong.push((reads, heard.clone()));
+        }
+        if !came {
+            break;
+        }
+        reads += 1;
+    }
+    assert!(reads > 10, "CONTROL: {reads}");
+    assert!(wrong.is_empty(), "of {reads}: {wrong:?}");
+}
+
 /// What the router hands a group whose send place another send holds, for as long as its chain takes.
 #[cfg(wz_read_leaves)]
 mod behind_a_send {

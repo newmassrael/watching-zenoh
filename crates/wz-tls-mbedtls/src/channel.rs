@@ -699,8 +699,9 @@ impl Psk {
         }
     }
 
-    /// The key and its identity as the C side reads them, borrowed from this value.
-    fn raw(&self) -> ffi::PskRef {
+    /// The key and its identity as the C side reads them, borrowed from this value, beside what
+    /// configures a session of them.
+    fn raw(&self, configure: ffi::PskConfigure) -> ffi::PskRef {
         ffi::PskRef {
             key: self.key.bytes.as_ptr(),
             key_len: self.key.len,
@@ -708,6 +709,7 @@ impl Psk {
             identity_len: self.identity.len,
             #[cfg(feature = "psk-legacy-suite")]
             tls12: 0,
+            configure,
         }
     }
 
@@ -955,7 +957,7 @@ pub(crate) enum Answer<'id, 'n> {
     },
     /// A pre-shared key both ends prove, on one of the versions ([`Session::open_psk`]).
     #[cfg(feature = "psk")]
-    Psk(&'n Psk, PskVersions),
+    Psk(&'n Psk, PskVersions, ffi::PskConfigure),
 }
 
 /// The bytes of `at` in network order, as a certificate's IP address holds them, and how many
@@ -1036,7 +1038,7 @@ impl<'id, T: Handed> Session<'id, T> {
     /// [`TlsError::NoPeerCertificate`]): the key it proved is the verdict.
     #[cfg(feature = "psk")]
     pub fn open_psk(role: Role, psk: &Psk, versions: PskVersions) -> Result<Self, TlsError> {
-        Self::open_by(role, Answer::Psk(psk, versions))
+        Self::open_by(role, Answer::Psk(psk, versions, ffi::wz_tls_conf_psk))
     }
 
     /// A stream session of `role` that answers who the peer is by `answer`: the one opening every
@@ -1077,8 +1079,8 @@ impl<'id, T: Handed> Session<'id, T> {
                 how.name = raw_name.as_ref().map_or(ptr::null(), ptr::from_ref);
             }
             #[cfg(feature = "psk")]
-            Answer::Psk(psk, versions) => {
-                key = versions.stated_of(psk.raw());
+            Answer::Psk(psk, versions, configure) => {
+                key = versions.stated_of(psk.raw(configure));
                 how.answer = ffi::BY_PSK;
                 how.psk = &key;
             }
@@ -1097,7 +1099,7 @@ impl<'id, T: Handed> Session<'id, T> {
     where
         T: Datagrams,
     {
-        let raw = psk.raw();
+        let raw = psk.raw(ffi::wz_tls_conf_psk);
         let server = server.map(|(cookies, peer)| ffi::DtlsServer {
             cookies: cookies.raw.as_ptr().cast_const(),
             peer: peer.as_ptr(),

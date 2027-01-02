@@ -141,6 +141,10 @@ mod os_host {
     #[cfg(feature = "link-dtls")]
     pub(crate) type HostDtls<C> = wz_capi_coop::tls::dtls::HostDtls<DtlsDatagram, C>;
 
+    /// What makes the sessions and ports of [`HostDtls`].
+    #[cfg(feature = "link-dtls")]
+    pub(crate) type DtlsCalls<C> = wz_capi_coop::tls::dtls::DtlsCalls<DtlsDatagram, C>;
+
     /// The links `S` with `dtls/` links over the host's UDP sockets beside them.
     #[cfg(feature = "link-dtls")]
     pub(crate) type WithDtls<S, C> = wz_capi_coop::tls::dtls::WithDtls<S, DtlsDatagram, C>;
@@ -148,11 +152,13 @@ mod os_host {
     /// The sessions the `dtls/` links beside the host's sockets open over its UDP sockets, each
     /// made of the key its endpoint states in `tls`, a dial bound on every interface of the peer's
     /// family, its handshake's flights timed on `clock`: what `with_dtls` wraps links with.
-    /// `Err`, as the log is told it, when the library refused a key.
+    /// Dials and ports of these are made by `calls`. `Err`, as the log is told it, when the library
+    /// refused a key.
     #[cfg(feature = "link-dtls")]
     pub(crate) fn dtls<C>(
         tls: &wz_platform::tls_material::SessionTls,
         clock: &C,
+        calls: DtlsCalls<C>,
     ) -> Result<HostDtls<C>, wz_capi_coop::tls::dtls::DtlsRefused>
     where
         C: wz_capi_coop::ClockSource + Clone + 'static,
@@ -162,6 +168,7 @@ mod os_host {
             core::net::IpAddr::V4(core::net::Ipv4Addr::UNSPECIFIED),
             tls,
             clock.clone(),
+            calls,
         )
     }
 

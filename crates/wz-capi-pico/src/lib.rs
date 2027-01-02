@@ -548,6 +548,8 @@ pub mod capability;
 // and read by an open table, which names the build that made it.
 #[cfg(any(feature = "conformance-digest", feature = "open-table"))]
 pub mod conformance;
+// What carries out the behaviours an open states, a pointer each.
+mod carried;
 // What the cooperative engine is given by the system the build runs on.
 mod coop_host;
 pub mod revision;

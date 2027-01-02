@@ -10523,6 +10523,67 @@ mod mapped {
         });
     }
 
+    /// A member whose stack drops what it has no room for comes to hear what is put by the number of
+    /// every key, though those declared take more datagrams than its stack holds: the keys it did not
+    /// hear of are told it a datagram a step. Turned red by an answer written at once
+    /// (`GroupTx::in_turn`), of which such a stack drops the same keys each time it is asked for.
+    #[test]
+    fn a_member_whose_stack_drops_hears_what_is_put_by_every_number() {
+        use wz_session_core::publish_options::PublishOptions;
+        const KEYS: usize = 100;
+        const LAPS: u8 = 6;
+        each_seed(|seed| {
+            for batch in [1_040, 1_056] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let open = |member| {
+                    let mut config = mapped_config(member);
+                    config.groups[0].profile.batch_size = batch;
+                    turns
+                        .open(&network, member, config)
+                        .expect("the member joins")
+                };
+                let (first, second) = (open(1), open(2));
+                members_know_each_other(&turns, &first, &second);
+                let heard = subscribe(&second, "demo/mapped/**");
+                turns.for_ms(6_000);
+                let key = |nth: usize| format!("demo/mapped/k{nth:03}");
+                let held: Vec<_> = (0..KEYS)
+                    .map(|nth| first.acquire_keyexpr(&key(nth)).expect("a row is free"))
+                    .collect();
+                let laps: Vec<usize> = (0..LAPS)
+                    .map(|lap| {
+                        for (nth, held) in held.iter().enumerate() {
+                            let wire = WireKey::aliased(crate::tests::held_mapping(held), None);
+                            first
+                                .publish_on_wire_all(
+                                    &key(nth),
+                                    &wire,
+                                    &[lap],
+                                    &PublishOptions::put().with_locality(Locality::Remote),
+                                )
+                                .expect("a put the group carries");
+                            turns.for_ms(1);
+                        }
+                        turns.for_ms(2_000);
+                        let heard = heard.lock().unwrap();
+                        heard.iter().filter(|of| ***of == [lap]).count()
+                    })
+                    .collect();
+                assert_eq!(
+                    laps[usize::from(LAPS / 2)..],
+                    [KEYS; (LAPS - LAPS / 2) as usize],
+                    "batches of {batch}, seed {seed:#x}: {laps:?}"
+                );
+                for held in held {
+                    held.release(&*first);
+                }
+                SessionDrive::close(&*second);
+                SessionDrive::close(&*first);
+            }
+        });
+    }
+
     /// A member that asks the group for its keyexprs as it comes up has not admitted the member it
     /// asks yet, and drops a frame of a member it has not admitted: the answer reaches it because
     /// a JOIN of the member asked leaves between the ask and the answer. Read off the order the
@@ -11680,6 +11741,19 @@ mod woken {
             SessionDrive::read(&*member, false).expect("the session is open");
             stack.sent.lock().unwrap().len() >= opening
         });
+        // CONTROL: no due ends the read this test times, so only the datagram can.
+        #[cfg(any(
+            feature = "multicast-send-hold",
+            all(feature = "app-transport", feature = "liveliness")
+        ))]
+        {
+            let due_us = member.group_row_due_us().expect("the group's row");
+            let left_us = due_us.saturating_sub(host::Clock.now_us());
+            assert!(
+                left_us > 60_000_000,
+                "CONTROL: nothing is due within a minute, but something is {left_us} us on"
+            );
+        }
         let waits_before = member.takes.polls.load(Ordering::SeqCst);
         let reading = {
             let member = member.clone();

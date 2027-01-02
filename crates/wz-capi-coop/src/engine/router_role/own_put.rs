@@ -331,7 +331,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let given_up = match by {
                     OwedBy::Put { .. } => spent,
                     #[cfg(feature = "query")]
-                    OwedBy::Get(_) => spent || wait.is_over() || self.waits_for_no_room(),
+                    OwedBy::Get(_) => spent || wait.is_over() || self.waits_for_no_room_rarely(),
                 };
                 report.left_waiting(no_room, given_up);
             }

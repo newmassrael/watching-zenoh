@@ -875,6 +875,26 @@ impl Turns {
         Ok(engine)
     }
 
+    /// `turns` turns of every member, the read of the clock behind `reads` more in which finds `ms` gone:
+    /// whether that read came (`Sim::stall_at_read`).
+    #[cfg(all(
+        any(feature = "router", all(wz_group_tokens_first, wz_owes_answers)),
+        wz_group_beside,
+        wz_keeps_between,
+        feature = "keep-alive-after-send",
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "query-replies-with-final",
+        feature = "multicast-beside-unicast"
+    ))]
+    pub(super) fn turns_stalled(&self, turns: usize, reads: usize, ms: u64) -> bool {
+        self.sim.stall_at_read(reads, ms, || {});
+        (0..turns).for_each(|_| self.turn());
+        self.sim.stalled()
+    }
+
     /// The world's clock, which a callback that takes its time moves.
     #[cfg(all(wz_keeps_between, feature = "threads", feature = "app-transport"))]
     pub(super) fn clock(&self) -> super::sim::SetClock {
@@ -918,6 +938,28 @@ impl Turns {
     #[cfg(all(feature = "multicast-beside-unicast", feature = "liveliness"))]
     pub(super) fn passes_us(&self, us: u64) {
         self.sim.advance_us(us);
+    }
+
+    /// Have the next wait at rest last `us`, and member `member` of `network` have room again as it ends:
+    /// what the last pass of a send finds that none before it did.
+    #[cfg(all(
+        feature = "multicast-beside-unicast",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        wz_group_tokens_first,
+        wz_owes_answers
+    ))]
+    pub(super) fn room_comes_after(&self, us: u64, network: &Arc<Network>, member: u8) {
+        let (clock, network) = (self.sim.clock(), Arc::clone(network));
+        self.sim.beside_idle_wait(
+            || true,
+            move || {
+                clock.advance_us(us);
+                network.full.lock().unwrap().retain(|of| *of != member);
+                network.writable(member);
+            },
+        );
     }
 
     /// Step every member once, a closed one not at all, and move the clock on.

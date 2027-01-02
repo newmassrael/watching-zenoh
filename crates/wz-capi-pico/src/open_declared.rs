@@ -27,7 +27,7 @@ use crate::pubsub::{
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::session::{open_before_links, BeforeLinks};
 use crate::session::{
-    z_close, z_close_options_t, z_internal_session_null, z_loaned_session_t, z_open,
+    open_stated, z_close, z_close_options_t, z_internal_session_null, z_loaned_session_t,
     z_open_options_t, z_owned_session_t, z_subscriber_options_t,
 };
 
@@ -1019,6 +1019,21 @@ pub unsafe extern "C" fn zext_open(
     options: *const z_open_options_t,
     ext: *const zext_open_options_t,
 ) -> ZResult {
+    // Every behaviour: this open names none of them.
+    crate::config::ConfigState::state_every(config);
+    zext_open_stated(session, config, options, ext)
+}
+
+/// [`zext_open`] of a config that already states what its open carries (`crate::carried`).
+///
+/// # Safety
+/// As [`zext_open`]'s.
+pub(crate) unsafe fn zext_open_stated(
+    session: *mut z_owned_session_t,
+    config: *mut z_moved_config_t,
+    options: *const z_open_options_t,
+    ext: *const zext_open_options_t,
+) -> ZResult {
     let refuse = |code| {
         forgo_open(session, config, ext);
         code
@@ -1038,7 +1053,7 @@ pub unsafe extern "C" fn zext_open(
     };
     let later = stated.starts_later();
     if stated.count == 0 && later == Ok(false) {
-        return z_open(session, config, options);
+        return open_stated(session, config, options);
     }
     crate::ffi::guarded(|| {
         let _told = crate::ffi::HandsOn;

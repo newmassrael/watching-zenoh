@@ -10,13 +10,13 @@
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{SubscriberSink, WireKey};
-use wz_session_core::caps::PICO_UNICAST_BATCH_BYTES;
 use wz_session_core::locality::Locality;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::sink::SampleRef;
+use wz_session_core::WhatAmI;
 
 use super::super::sim::{each_seed, IpEngine, Sim, StandIn, STAND_IN_AT};
-use super::super::{config_zid, CatchAll, Command, Stated, ROUTER_ZID};
+use super::super::{config_zid, params, CatchAll, Command, Stated, ROUTER_ZID};
 use super::{declare, reply_own};
 use crate::EngineHold;
 
@@ -263,8 +263,10 @@ fn a_put_known_by_the_ones_before_the_query_is_heard_behind_it() {
 fn a_put_in_fragments_behind_a_query_that_waits_is_heard_whole_after_it() {
     each_seed(|seed| {
         let waits = Waits::new(seed);
-        // Past a frame, whatever the ends agreed on, with room for its head and key in the store.
-        waits.puts(1, PICO_UNICAST_BATCH_BYTES);
+        // The batch the router advertises: the ends agree on no more, so the put with its head and
+        // key is past a frame, and it stays a message the session rejoins and the store keeps.
+        let past_a_frame = usize::from(params(WhatAmI::Router, ROUTER_ZID).batch_size);
+        waits.puts(1, past_a_frame);
         waits.puts(2, 8);
         assert!(waits.read_all(), "CONTROL: seed {seed:#x}: both were read");
         assert_eq!(waits.heard(), [], "seed {seed:#x}: the query waits");

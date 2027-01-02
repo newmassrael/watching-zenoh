@@ -1,0 +1,13 @@
+title = "an open states what it runs: the pre-shared keys' channel is made through a pointer"
+design = "docs/design/stated-behaviours.md"
+section = "2"
+status = "branch"
+branch = "size-d6-stated-secure"
+change = "I581dbd4288943511564c4d530ea5ebff91b2a827"
+families = ["open-close"]
+cases = ["*"]
+owner = "size-030"
+# Only a static program that takes zext_open_named and leaves the keys unnamed links less; every
+# other open states every pointer. No image of the gate takes the named open, so no cell moves.
+# In a build with dtls/ links the C setup of a key stays linked until that behaviour is stated too.
+deletes = ["HostTls::dial_of calling HostChannel::psk directly", "HostTls::listen_of calling HostChannel::psk directly"]

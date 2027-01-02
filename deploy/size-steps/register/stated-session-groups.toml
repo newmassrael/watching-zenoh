@@ -1,0 +1,14 @@
+title = "a config's group rows are admitted through the pointer the rows state"
+design = "docs/design/stated-behaviours.md"
+section = "4"
+status = "branch"
+branch = "size-030-d5-d7-stated-policies"
+change = "Ic316a0c932dc9ea1a82171966ffd6e94cb14da5b"
+families = ["open-close"]
+cases = ["*"]
+owner = "size-030"
+# A program that calls no door that states a group row links no body of the rows' admission. Read
+# from the source, not measured: no image was built for this step. The session does not change; each
+# set of rows a config holds (the door's, the document's, the listen list's) holds one pointer more
+# while the config lives.
+deletes = ["session_groups::states_a_row", "the open's direct call of session_groups::admit_at_open"]

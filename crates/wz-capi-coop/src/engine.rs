@@ -430,6 +430,13 @@ mod get_room;
 #[cfg(wz_asks_again)]
 mod unasked;
 
+// The periodic jobs' functions, named by a job's start alone.
+#[cfg(feature = "ticker")]
+mod jobs;
+// Where a session keeps the table a behaviour's door states.
+#[cfg(feature = "ticker")]
+mod stated;
+
 // The registry of the session's transports its admin space's metrics leg is written from.
 #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
 mod face_stats;
@@ -735,7 +742,7 @@ type JobMoves = wz_session_core::periodic_jobs::MoveCount;
 type JobMoves = wz_session_core::periodic_jobs::NoMoves;
 /// The session's periodic jobs ([`wz_capi_port::Tickers::start_ticker`]), a relation of its state.
 #[cfg(feature = "ticker")]
-type Tickers = wz_session_core::periodic_jobs::PeriodicJobs<
+type Tickers = wz_session_core::periodic_jobs::JobTable<
     Tick,
     JobHold,
     JobMoves,
@@ -3811,10 +3818,9 @@ pub struct Session<
     /// which counts no holder of the clock.
     #[cfg(feature = "node-clock")]
     node_clock: wz_node_time::node_clock::PlacedNodeHlc,
-    /// The ids of what the session holds for the program and never names to a peer: its periodic
-    /// jobs. A space of their own, so they are not refused when the entity ids are spent.
+    /// The periodic jobs' table of functions, null until a job starts (`jobs`).
     #[cfg(feature = "ticker")]
-    next_local: AtomicU64,
+    jobs_fns: stated::Stated<jobs::JobsFns<L, C, Abi>>,
     #[cfg(feature = "threads")]
     reader: Mutex<Option<ReadTask>>,
     /// The run of read tasks, one past each stop, above the bits that say a read task runs in it
@@ -6256,7 +6262,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
     #[inline(always)]
     fn stood_up(&self) {
-        self.rooms.pass_ended();
+        self.rooms.pass_ended_past_a_fence();
     }
 
     // A thread another keeps from running may hold the session, and the one that tells here may be its
@@ -6966,8 +6972,9 @@ impl RoomTable {
     }
 }
 
-/// The places of the table of rooms, one for each set of face tables, laid in the session's region
-/// (`StatePlaces::rooms`) and of the lent policy whichever policy the registry's rows are of.
+/// The places of the table of rooms, one for each set of face tables: a row of the session's arena
+/// where faces come and go (`ArenaPlan::lay_face_rows`), and elsewhere a field of its region
+/// (`StatePlaces::rooms`). Of the lent policy whichever policy the registry's rows are of.
 pub(crate) type RoomPlaces = wz_session_core::bounded::BoundedVec<
     Option<RoomPlace>,
     { crate::arena::MAX_FACE_SETS },
@@ -7864,6 +7871,14 @@ impl<W: LinkWaits> LinkRooms<W> {
     #[inline(always)]
     pub(crate) fn pass_ended(&self) {
         crate::atomic::fence(Ordering::SeqCst);
+        self.pass_ended_past_a_fence();
+    }
+
+    /// [`Self::pass_ended`] of a caller that made a fence of the one order (`Ordering::SeqCst`) after
+    /// the last write of the pass, which pairs with the wait's as the one made there does.
+    #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+    #[inline(always)]
+    pub(crate) fn pass_ended_past_a_fence(&self) {
         if self.watched.load(Ordering::Relaxed) != 0 {
             cold_path();
             self.ring();
@@ -17012,7 +17027,7 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// Say the group whose row lies at `at`, through `push`, the tokens its sends wait for, where they
     /// wait for some: whether they go from here on (`group::GroupTx::say_tokens_first`).
     #[cfg(wz_group_tokens_first)]
-    fn let_group_send(&self, at: usize, push: &group::GroupTx<SinkOf<L>, C>) -> bool
+    fn let_group_send(&mut self, at: usize, push: &group::GroupTx<SinkOf<L>, C>) -> bool
     where
         C: Clone;
 
@@ -17425,11 +17440,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 
     #[cfg(wz_group_tokens_first)]
-    fn let_group_send(&self, at: usize, push: &group::GroupTx<SinkOf<L>, C>) -> bool
+    fn let_group_send(&mut self, at: usize, push: &group::GroupTx<SinkOf<L>, C>) -> bool
     where
         C: Clone,
     {
-        !push.holds_sends() || push.say_tokens_first(tables(&self.app), self.says_tokens_first(at))
+        if !push.holds_sends() {
+            return true;
+        }
+        let holds = self.says_tokens_first(at);
+        push.say_tokens_first(tables_mut(&mut self.app), holds)
     }
 
     #[cfg(feature = "group")]
@@ -22717,6 +22736,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).waits_owed).write(AtomicBool::new(false));
             #[cfg(any(wz_asks_again, wz_beats_wait))]
             addr_of_mut!((*at).looks_owed).write(owed::Marks::none());
+            #[cfg(feature = "ticker")]
+            addr_of_mut!((*at).jobs_fns).write(stated::Stated::none());
             #[cfg(wz_joins_apart)]
             addr_of_mut!((*at).owes_parts).write(AtomicBool::new(false));
             #[cfg(all(wz_send_lock, not(wz_in_place)))]
@@ -22732,8 +22753,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).close_call).write(AtomicBool::new(false));
             #[cfg(feature = "held-close")]
             addr_of_mut!((*at).close_until_ms).write(AtomicU64::new(0));
-            #[cfg(feature = "ticker")]
-            addr_of_mut!((*at).next_local).write(AtomicU64::new(1));
             #[cfg(feature = "threads")]
             os::mutex_in(
                 NonNull::new_unchecked(addr_of_mut!((*at).reader)),
@@ -22958,6 +22977,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     waits_owed: _,
                 #[cfg(any(wz_asks_again, wz_beats_wait))]
                     looks_owed: _,
+                #[cfg(feature = "ticker")]
+                    jobs_fns: _,
                 #[cfg(wz_joins_apart)]
                     owes_parts: _,
                 #[cfg(all(wz_send_lock, not(wz_in_place)))]
@@ -22973,8 +22994,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     close_call: _,
                 #[cfg(feature = "held-close")]
                     close_until_ms: _,
-                #[cfg(feature = "ticker")]
-                    next_local: _,
                 #[cfg(feature = "threads")]
                     reader: _,
                 #[cfg(feature = "threads")]
@@ -25580,6 +25599,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Run the periodic jobs that are due, where this session started one ([`Self::run_due_jobs`]).
+    #[cfg(feature = "ticker")]
+    #[inline(always)]
+    fn run_due_tickers(&self, started_ms: u64) {
+        if let Some(jobs) = self.jobs_stated() {
+            (jobs.run)(self, started_ms);
+        }
+    }
+
     /// Run the periodic jobs that are due, with no lock held: what a job does (a beacon is a
     /// publish) takes the session's lock itself. One is taken at a time, so a job that stops
     /// another finds it not yet started, and each is put back a period after its run ended. What
@@ -25591,7 +25619,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// nothing due takes the lock for its jobs not at all. The first due job is taken under one
     /// take, and a job that ran is put back and the next taken under one more.
     #[cfg(feature = "ticker")]
-    fn run_due_tickers(&self, started_ms: u64) {
+    fn run_due_jobs(&self, started_ms: u64) {
         // The job that ran last, and whether it goes on.
         let mut ran = None;
         loop {
@@ -27244,6 +27272,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// waits for wakes it. The one end of every kind's call, as zenoh-pico's last drop of a
     /// subscription's record frees it (`vendor/zenoh-pico/src/session/subscription.c` @
     /// `_z_subscription_rc_drop(sub);`).
+    // In line: each call of an entity ends here, and all but the last of a retired row do nothing. The
+    // rest is a body of its own (`Self::let_go_over`), which a call of this one would carry to them.
+    #[inline(always)]
     fn entity_call_ended(&self, end: CallEnd) {
         self.call_ended(end, |tables, at| tables.release_entity_over(at));
     }
@@ -29873,6 +29904,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // The get waits for the tokens as a put does, and says them itself.
                         #[cfg(wz_group_tokens_first)]
                         if let Some(tx) = place.as_mut().and_then(|place| place.tx()) {
+                            let _ = tx.join_if_awaited();
                             let _ = core.let_group_send(at, tx);
                         }
                         let reached = core
@@ -30787,7 +30819,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !group.answers_as(generation) {
                     return Ok(true);
                 }
-                through_group::<L, C, Abi>(group, tx, |push| own.answer_group(push));
+                #[cfg(wz_group_tokens_first)]
+                let group = {
+                    self.say_group_first(core, at);
+                    group_at(&core.faces, at).ok_or(at)?
+                };
+                through_group::<L, C, Abi>(group, tx, |push| {
+                    #[cfg(wz_group_tokens_first)]
+                    push.goes_once(|| own.answer_group(push));
+                    #[cfg(not(wz_group_tokens_first))]
+                    own.answer_group(push);
+                });
                 return Ok(false);
             }
             #[cfg(not(wz_told_at_once))]
@@ -31475,12 +31517,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// The id of something the session holds and never names to a peer (`next_local`).
-    #[cfg(feature = "ticker")]
-    fn next_local_id(&self) -> u64 {
-        self.next_local.fetch_add(1, Ordering::Relaxed)
-    }
-
     /// Spend every interest id of the session of each face whose link is up, as a session that
     /// has asked `u32::MAX` Interests has.
     #[cfg(all(test, feature = "std", feature = "liveliness-get"))]
@@ -34300,7 +34336,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Late, as a put its link took in part is there.
         #[cfg(wz_room_asks)]
-        if self.waits_for_no_room() {
+        if self.waits_for_no_room_rarely() {
             return Some(true);
         }
         let Some(until) = until_us.or_else(|| self.written_until_us()) else {
@@ -34547,7 +34583,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             // Late, as a put its link took in part is there.
             #[cfg(wz_room_asks)]
-            if self.waits_for_no_room() {
+            if self.waits_for_no_room_rarely() {
                 return true;
             }
             let left_us = until_us.saturating_sub(now_us);
@@ -36172,6 +36208,55 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(())
     }
 
+    /// The session's [`SessionApi::links_a_put_reaches`]: judged as a put judges its faces, with
+    /// nothing sent.
+    #[cfg(all(feature = "replay-cache", feature = "push"))]
+    pub(crate) fn links_a_put_reaches(
+        &self,
+        id: FilterId,
+        left_by: Option<wz_capi_port::LeftPut>,
+    ) -> u32 {
+        let published = self.published();
+        let Some(core) = self.live() else {
+            return 0;
+        };
+        let core = &core.0;
+        let Some(row) = row_of(id).and_then(|at| tables(&core.app).write_filter(at)) else {
+            return 0;
+        };
+        if Self::holds_back_in(core, published, id) {
+            return 0;
+        }
+        let keyexpr = row.key();
+        let reach = Reach::new(row.links(), Self::row_match(core, row, keyexpr, None));
+        #[cfg(feature = "link-history-gate")]
+        let reach = reach.gated(
+            core.engine
+                .history_gates
+                .gated_by(row_of(id), || core.engine.now_us()),
+        );
+        let mut links = 0_u32;
+        for (at, face) in core.faces.placed() {
+            if FaceRec::up_wire(face).is_none() || !core.reaches_face(&reach, at, face) {
+                continue;
+            }
+            // A build whose sends wait in place keeps no node that passes a link over.
+            #[cfg(wz_owes_answers)]
+            if left_by.is_some_and(|put| self.passes_over_face(put, at)) {
+                continue;
+            }
+            links = links.saturating_add(1);
+        }
+        #[cfg(not(wz_owes_answers))]
+        let _ = left_by;
+        #[cfg(feature = "group")]
+        for group in groups_of(&core.faces).joins() {
+            let face = core.faces.get(group.at()).map(|place| &*place.row);
+            links = links.saturating_add(u32::from(reach.group(face)));
+        }
+        links
+    }
+
     /// The session's [`SessionApi::write_filter_links`].
     // A build without the answer by link (`filter-links`, over `link-sets`) has none.
     #[cfg(feature = "filter-links")]
@@ -37475,7 +37560,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "ticker")]
     pub(crate) fn start_ticker(&self, period_ms: u64, tick: Tick) -> Result<TickerId, Declined> {
         let mut core = self.live().ok_or(Declined::Closed)?;
-        let id = self.next_local_id();
+        // Stated before the job is in the table, so a thread that finds it due finds its run.
+        self.state_jobs();
+        // An id of the jobs' own space, so a job is not refused when the entity ids are spent.
+        let id = core.0.engine.tickers.next_id();
         let now_ms = core.0.engine.clock.now_us() / 1000;
         // A job a subscriber's column owns holds the column's place in its row while it stands.
         #[cfg(feature = "advanced")]
@@ -37513,12 +37601,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The session's [`wz_capi_port::Tickers::stop_ticker`].
+    /// The session's [`wz_capi_port::Tickers::stop_ticker`]. A session that started no job holds
+    /// none to stop.
+    #[cfg(feature = "ticker")]
+    #[inline(always)]
+    pub(crate) fn stop_ticker(&self, id: TickerId) {
+        if let Some(jobs) = self.jobs_stated() {
+            (jobs.stop)(self, id);
+        }
+    }
+
+    /// [`Self::stop_ticker`] of a session that started a job.
     // Out of line, as the table operations below are: every place an entity's periodic job is
     // let go of calls this one body rather than holding the table's walk of its own.
     #[cfg(feature = "ticker")]
     #[inline(never)]
-    pub(crate) fn stop_ticker(&self, id: TickerId) {
+    fn stop_job(&self, id: TickerId) {
         #[cfg(feature = "app-transport")]
         if self.leaves(let_go_later::LetGoLater::Ticker(id)) {
             return;
@@ -38021,6 +38119,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<(), wz_capi_port::AfterRefused> {
         // SAFETY: the caller's.
         unsafe { Session::after_answer_link(self, row, node, filter) }
+    }
+
+    #[cfg(all(feature = "replay-cache", feature = "push"))]
+    #[inline(always)]
+    fn links_a_put_reaches(&self, filter: FilterId, left_by: Option<wz_capi_port::LeftPut>) -> u32 {
+        Session::links_a_put_reaches(self, filter, left_by)
     }
 
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]

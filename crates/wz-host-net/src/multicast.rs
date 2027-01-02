@@ -624,6 +624,14 @@ impl Plan {
         let on = match policy {
             Loopback::OsDefault => return Ok(()),
             Loopback::On => true,
+            // Winsock's option is the receiver's: set here it would stop this node hearing its host,
+            // and keep nothing of what it sends from the members on it.
+            Loopback::Off if cfg!(windows) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "multicast-loopback is off, which a Windows host cannot carry out",
+                ))
+            }
             Loopback::Off => false,
         };
         match self {
@@ -828,8 +836,10 @@ fn raw_socket(socket: &Socket) -> wz_dgram_dest::RawSocket {
 /// the scouting senders that share this constructor are not links and keep `#iface=` or the
 /// kernel's choice.
 ///
-/// `IP_MULTICAST_LOOP` is a property of the SENDING socket, so the policy belongs here as much as
-/// on the joined socket; `OsDefault` sets nothing on either.
+/// On a Unix host `IP_MULTICAST_LOOP` is a property of the SENDING socket, and Winsock's is the
+/// receiving socket's, so the policy is set here and on the joined socket; `OsDefault` sets nothing
+/// on either. A Windows host cannot keep what this node sends from the members on its host, so it
+/// refuses `Off` (`Plan::loop_back`).
 pub fn bind_sender(
     group: IpAddr,
     port: u16,
