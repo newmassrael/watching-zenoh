@@ -552,12 +552,14 @@ impl Bridge {
 }
 
 /// A put the node's read routes to its group, which ends a silence of the node past its lease, reaches the
-/// member behind the JOIN that goes ahead of it. The CONTROL is one routed before the silence. Turned red by
+/// member behind the JOIN that goes ahead of it: the read hands a slow callback a put ahead of it, so no
+/// step says the JOIN. The CONTROLs are one routed before the silence, and the callback. Turned red by
 /// a relay that lets go of the group's sends ahead of that JOIN alone, which holds them anew
 /// (`GroupTx::relay`).
 #[test]
 fn a_put_routed_as_a_silence_past_the_lease_ends_reaches_the_member() {
     const DOWN: &str = "demo/grp/down";
+    const SLOW: &str = "demo/slow";
     let config = node_config(vec![join(GROUP, 0)]);
     let policy = crate::engine::resolve_policy(&config);
     let of_member = crate::engine::resolve_policy(&member_config(Side::Member.id(), GROUP));
@@ -571,15 +573,27 @@ fn a_put_routed_as_a_silence_past_the_lease_ends_reaches_the_member() {
         &heard,
         "CONTROL: the client's put did not reach the member",
     );
+    let called = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (calls, clock) = (Arc::clone(&called), bridge.turns.clock());
+    let sink = SubscriberSink::shared(move |_: &SampleRef<'_>| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        clock.advance_ms(25_000);
+    });
+    let ask = wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink);
+    (bridge
+        .node
+        .declare_entity_on_wire(SLOW, WireKey::literal(), None, ask))
+    .expect("the subscriber is declared");
     bridge.turns.for_ms(200);
     heard.lock().unwrap().clear();
     let remote = PublishOptions::put().with_locality(Locality::Remote);
-    bridge
-        .client
-        .publish_on_wire_all(DOWN, &WireKey::literal(), b"1", &remote)
-        .expect("a put the transport carries");
-    bridge.turns.passes(25_000);
+    for key in [SLOW, DOWN] {
+        (bridge.client)
+            .publish_on_wire_all(key, &WireKey::literal(), b"1", &remote)
+            .expect("a put the transport carries");
+    }
     bridge.turns.for_ms(200);
+    assert_eq!(called.load(Ordering::SeqCst), 1, "CONTROL");
     assert_eq!(*heard.lock().unwrap(), [b"1".to_vec()]);
 }
 
