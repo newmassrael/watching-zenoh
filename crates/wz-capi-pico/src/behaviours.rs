@@ -700,7 +700,7 @@ pub unsafe extern "C" fn zext_open_named(
     crate::ffi::guarded(|| {
         let _told = crate::ffi::HandsOn;
         match judged(config, options, behaviours, behaviour_count, refused) {
-            Ok(()) => crate::ffi::step(|| zext_open(session, config, options, ext)),
+            Ok(()) => crate::ffi::step(|| zext_open_stated(session, config, options, ext)),
             Err(code) => {
                 forgo_open(session, config, ext);
                 code
